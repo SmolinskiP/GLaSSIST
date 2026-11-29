@@ -210,6 +210,7 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
         self._tts_played = False
         self._tts_completed = False
         self._tts_end_received = False
+        self._tts_stream_failed = False
         self._playback_cancel = None
         self._ignore_cancelled_events = False
         self._continue_conversation = False
@@ -297,6 +298,7 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
         self._tts_played = False
         self._tts_completed = False
         self._tts_end_received = False
+        self._tts_stream_failed = False
         self._continue_conversation = False
         utils.processing_sound_loop.stop()
         media_ducker.restore()
@@ -387,6 +389,7 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
             self._tts_played = False
             self._tts_completed = False
             self._tts_end_received = False
+            self._tts_stream_failed = False
             self._continue_conversation = False
             self._pipeline_active = True
             self._is_streaming_audio = True
@@ -436,7 +439,8 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
         elif event_type == VoiceAssistantEventType.VOICE_ASSISTANT_TTS_END:
             self._tts_url = data.get("url")
             self._tts_end_received = True
-            self._play_tts()
+            # Some agents answer without INTENT_PROGRESS while HA still serves the audio as it is made (#74).
+            self._play_tts(streaming=not (self._tts_override or self._tts_stream_failed))
 
         elif event_type == VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END:
             utils.processing_sound_loop.stop()
@@ -505,6 +509,7 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
         self._tts_played = False
         self._tts_completed = False
         self._tts_end_received = False
+        self._tts_stream_failed = False
         self._continue_conversation = False
 
         try:
@@ -601,6 +606,7 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
                 # Streaming failed; play the final TTS_END audio instead.
                 self._playback_cancel = None
                 self._tts_played = False
+                self._tts_stream_failed = True
                 if self._tts_end_received:
                     self._play_tts()
                 if self._playback_cancel is None and not self._pipeline_active:

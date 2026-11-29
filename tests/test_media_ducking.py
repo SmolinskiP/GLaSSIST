@@ -210,6 +210,19 @@ def test_failed_early_stream_plays_final_tts_audio(tts_end_before_failure):
         protocol._on_tts_finished.assert_called_once()
 
 
+def test_tts_end_without_intent_progress_streams_and_falls_back():
+    protocol = make_protocol()
+    with patch("satellite_protocol.media_ducker"), patch("utils.processing_sound_loop"):
+        protocol._handle_voice_event(EventType.VOICE_ASSISTANT_RUN_START, {})
+        protocol._handle_voice_event(EventType.VOICE_ASSISTANT_TTS_END, {"url": "http://ha/final.mp3"})
+        streamed = protocol._on_tts_url.call_args
+        assert streamed.args[0] == "http://ha/final.mp3" and streamed.kwargs["streaming"]
+        streamed.kwargs["done_callback"](False)
+        retry = protocol._on_tts_url.call_args
+        assert protocol._on_tts_url.call_count == 2
+        assert retry.args[0] == "http://ha/final.mp3" and not retry.kwargs["streaming"]
+
+
 def test_stream_failing_after_run_end_still_plays_final_audio():
     protocol = make_protocol()
     with patch("satellite_protocol.media_ducker"), patch("utils.processing_sound_loop"):
