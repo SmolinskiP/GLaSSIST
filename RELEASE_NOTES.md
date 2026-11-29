@@ -1,3 +1,17 @@
+## 🎙️ GLaSSIST 3.11.0 — Microphone on demand and faster ESPHome replies
+
+### ✨ New features
+
+- **Microphone only during conversations** ([#72](https://github.com/SmolinskiP/GLaSSIST/issues/72)). New option `HA_MIC_ON_DEMAND` (Settings → Wake Word Activation → "Open the microphone only during conversations"), available when the wake word is off. The microphone opens when the hotkey or tray starts a conversation and closes when it ends, so Windows no longer shows it as in use the whole time. In ESPHome mode it stays open through follow-up questions.
+
+### 🐛 Bug fixes
+
+- **ESPHome replies start playing right away with more agents** ([#74](https://github.com/SmolinskiP/GLaSSIST/issues/74)). Replies that arrive only with `TTS_END`, for example from Gemini Live, used to download completely before playback. They now stream like other replies and fall back to the full download if streaming fails.
+
+### 🔧 Other
+
+- **Groundwork for Smart App Control** ([#73](https://github.com/SmolinskiP/GLaSSIST/issues/73)). Windows Smart App Control blocked two compiled modules of the ESPHome library bundled with GLaSSIST, so the installer now ships their pure-Python versions. GLaSSIST.exe itself is still blocked until code signing is in place, which is in progress.
+
 ## 🏗️ GLaSSIST 3.10.1 — Installer built by GitHub
 
 ### 🏗️ Windows installer built by GitHub
