@@ -3,6 +3,7 @@
 import os
 import runpy
 
+import aioesphomeapi
 import onnxruntime
 import openwakeword
 from PyInstaller.utils.hooks import collect_all
@@ -55,6 +56,19 @@ a = Analysis(
     noarchive=False,
     optimize=0,
 )
+
+# Smart App Control blocks some of aioesphomeapi's unsigned Cython modules (#73), and signing
+# GLaSSIST.exe doesn't cover them. Ship their pure-Python sources instead; pack has none and
+# aioesphomeapi falls back to struct.pack without it.
+site_packages = os.path.dirname(os.path.dirname(aioesphomeapi.__file__))
+compiled = [entry for entry in a.binaries
+            if entry[0].replace('\\', '/').startswith('aioesphomeapi/') and entry[0].endswith('.pyd')]
+a.binaries = [entry for entry in a.binaries if entry not in compiled]
+for dest, _, _ in compiled:
+    module = os.path.join(os.path.dirname(dest), os.path.basename(dest).split('.')[0] + '.py')
+    if os.path.exists(os.path.join(site_packages, module)):
+        a.datas.append((module, os.path.join(site_packages, module), 'DATA'))
+
 pyz = PYZ(a.pure)
 
 exe = EXE(
