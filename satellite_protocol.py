@@ -196,6 +196,8 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
         self._on_tts_finished = on_tts_finished  # callback() — called when TTS done
         self._pipeline_id = pipeline_id
         self._feedback_enabled = feedback_enabled
+        # Read once: mic_needed is polled by the audio thread and get_env reads .env each time.
+        self._continue_on_question = utils.get_env_bool("HA_CONTINUE_ON_QUESTION", False)
 
         # Pipeline state
         self._pipeline_active = False
@@ -232,6 +234,12 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
     @property
     def block_wake_words(self) -> bool:
         return self._block_wake_words or self._pipeline_active
+
+    @property
+    def mic_needed(self) -> bool:
+        """A pipeline run is on, or a reply plays and the conversation may continue after it."""
+        may_continue = self._continue_conversation or self._continue_on_question
+        return self._pipeline_active or (self._playback_cancel is not None and may_continue)
 
     @property
     def can_interrupt_response(self) -> bool:
@@ -986,3 +994,7 @@ class SatelliteServer:
     @property
     def is_streaming_audio(self) -> bool:
         return self._protocol is not None and self._protocol.is_streaming_audio
+
+    @property
+    def mic_needed(self) -> bool:
+        return self._protocol is not None and self._protocol.mic_needed

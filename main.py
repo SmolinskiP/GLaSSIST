@@ -38,6 +38,8 @@ from multi_room import rooms_enabled, configured_room_entries, validate_rooms
 
 logger = utils.setup_logger()
 
+MIC_ON_DEMAND_CLOSE_DELAY = 1.0  # seconds without an active conversation before the mic closes
+
 class HAAssistApp:
     """Main application class with enhanced features."""
 
@@ -60,6 +62,7 @@ class HAAssistApp:
         self.connection_mode = utils.get_env("CONNECTION_MODE", "websocket").lower()
         self.animations_enabled = utils.get_env_bool("HA_ANIMATIONS_ENABLED", True)
         self.response_text_enabled = utils.get_env_bool("HA_RESPONSE_TEXT_ENABLED", True)
+        self.mic_on_demand = utils.get_mic_on_demand()
         self.open_settings_on_start = open_settings_on_start
         self._voice_lock = threading.Lock()
         self._voice_cancel = None
@@ -613,7 +616,10 @@ class HAAssistApp:
             
             if not self.audio_manager:  # Only init if not already initialized
                 audio_manager.init_audio()
-            
+            else:
+                # No-op unless the microphone opens on demand.
+                audio_manager.open_stream()
+
             if not await ha_client.connect():
                 logger.error("Failed to connect to Home Assistant")
                 self.animation_server.change_state("error", "Cannot connect to Home Assistant")
@@ -685,7 +691,10 @@ class HAAssistApp:
                         logger.warning("Error ending audio")
 
                 logger.info(f"⏱️ TIMING record-start +{(_timing.monotonic() - _t0) * 1000:.0f}ms (dead window before mic)")
-                if await audio_manager.record_audio(on_audio_chunk, on_audio_end):
+                recorded = await audio_manager.record_audio(on_audio_chunk, on_audio_end)
+                if self.mic_on_demand and not continue_on_question:
+                    audio_manager.close_stream()
+                if recorded:
                     logger.info("Audio sent successfully")
 
                     logger.info("=== RECEIVING RESPONSE ===")
@@ -820,7 +829,9 @@ class HAAssistApp:
                     logger.debug("Temp audio manager closed")
                 except Exception as e:
                     logger.error(f"Error closing temp audio manager: {e}")
-                
+            elif audio_manager is not None and self.mic_on_demand:
+                audio_manager.close_stream()
+
             if ha_client is not None:
                 try:
                     await ha_client.close()
@@ -1079,9 +1090,24 @@ class HAAssistApp:
         def _audio_stream_thread():
             import time
             logger.info("ESPHome audio stream thread started")
+            # This thread alone opens and closes the stream, so it never closes it mid-read.
+            on_demand = self.mic_on_demand
+            idle_since = None
             while self.is_running:
+                if on_demand and self.audio_manager:
+                    if self.satellite_server and self.satellite_server.mic_needed:
+                        idle_since = None
+                        if not self.audio_manager.stream and not self.audio_manager.open_stream():
+                            time.sleep(5)
+                            continue
+                    elif self.audio_manager.stream:
+                        # A short grace period keeps it open between follow-up runs.
+                        idle_since = idle_since or time.monotonic()
+                        if time.monotonic() - idle_since >= MIC_ON_DEMAND_CLOSE_DELAY:
+                            self.audio_manager.close_stream()
+                            idle_since = None
                 if not self.audio_manager or not self.audio_manager.stream:
-                    time.sleep(0.1)
+                    time.sleep(0.02 if on_demand else 0.1)
                     continue
                 try:
                     data = self.audio_manager.read_chunk()
@@ -1142,7 +1168,9 @@ class HAAssistApp:
             try:
                 if not self.multi_room_enabled:
                     self.audio_manager = AudioManager()
-                    self.audio_manager.init_audio()
+                    self.audio_manager.init_audio(open_stream=not self.mic_on_demand)
+                    if self.mic_on_demand:
+                        logger.info("Microphone opens only during conversations (HA_MIC_ON_DEMAND)")
                 logger.info("✅ Audio manager initialized")
             except Exception as e:
                 logger.error(f"❌ Failed to initialize audio manager: {e}")

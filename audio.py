@@ -68,11 +68,20 @@ class AudioManager:
         
         return microphones
 
-    def init_audio(self):
-        """Initialize PyAudio and microphone stream."""
+    def init_audio(self, open_stream=True):
+        """Initialize PyAudio and, unless the microphone opens on demand, its stream."""
         try:
             self.audio = pyaudio.PyAudio()
-            
+        except Exception as e:
+            logger.exception(f"Audio initialization error: {e}")
+            return False
+        return self.open_stream() if open_stream else True
+
+    def open_stream(self):
+        """Open the microphone stream if it isn't open yet."""
+        if self.stream:
+            return True
+        try:
             mic_device_index = self._find_best_microphone()
             
             if mic_device_index is None:
@@ -146,8 +155,8 @@ class AudioManager:
         
         return default_device if default_device is not None else best_device
     
-    def close_audio(self):
-        """Close audio stream and PyAudio."""
+    def close_stream(self):
+        """Close the microphone stream, keeping PyAudio for the next open_stream()."""
         if self.stream:
             try:
                 self.stream.stop_stream()
@@ -156,7 +165,11 @@ class AudioManager:
             except Exception as e:
                 logger.error(f"Audio stream closing error: {e}")
             self.stream = None
-        
+
+    def close_audio(self):
+        """Close audio stream and PyAudio."""
+        self.close_stream()
+
         if self.audio:
             try:
                 self.audio.terminate()

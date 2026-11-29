@@ -153,6 +153,7 @@ class FletSettingsApp:
             'ANIMATION_PORT': utils.get_env('ANIMATION_PORT', '8765'),
             'HA_WAKE_WORD_ENABLED': utils.get_env('HA_WAKE_WORD_ENABLED', 'false'),
             'HA_WAKE_WORD_INTERRUPT': utils.get_env_bool('HA_WAKE_WORD_INTERRUPT', False),
+            'HA_MIC_ON_DEMAND': utils.get_env_bool('HA_MIC_ON_DEMAND', False),
             'HA_WAKE_WORD_MODELS': utils.get_env('HA_WAKE_WORD_MODELS', 'alexa'),
             'HA_WAKE_WORD_THRESHOLD': utils.get_env('HA_WAKE_WORD_THRESHOLD', 0.5, float),
             'HA_WAKE_WORD_VAD_THRESHOLD': utils.get_env('HA_WAKE_WORD_VAD_THRESHOLD', 0.3, float),
@@ -826,7 +827,13 @@ class FletSettingsApp:
             value=current_settings["HA_WAKE_WORD_INTERRUPT"],
             active_color=ft.Colors.GREEN_600,
         )
-        
+        self.mic_on_demand_switch = ft.Switch(
+            label="Open the microphone only during conversations",
+            tooltip="Only with wake word detection off. The microphone takes a moment to open after activation.",
+            value=current_settings["HA_MIC_ON_DEMAND"],
+            active_color=ft.Colors.GREEN_600,
+        )
+
         # Check openWakeWord status
         try:
             import openwakeword
@@ -905,6 +912,7 @@ class FletSettingsApp:
                             ft.Text("🎤 Wake Word Activation", size=18, weight=ft.FontWeight.BOLD),
                             self.wake_word_enabled,
                             self.wake_word_interrupt_switch,
+                            self.mic_on_demand_switch,
                             ft.Text(
                                 "Allows voice activation using words like 'Alexa', 'Hey Jarvis', etc.",
                                 color=ft.Colors.GREY_600, size=12
@@ -1490,7 +1498,8 @@ class FletSettingsApp:
         
         for control in controls:
             control.disabled = not enabled
-        
+        self.mic_on_demand_switch.disabled = enabled
+
         # Also disable the selected models
         for control in self.selected_models_column.controls:
             if hasattr(control, 'trailing') and hasattr(control.trailing, 'disabled'):
@@ -1624,7 +1633,7 @@ class FletSettingsApp:
         try:
             def get_mics():
                 temp_audio = AudioManager()
-                temp_audio.init_audio()
+                temp_audio.init_audio(open_stream=False)
                 mics = temp_audio.get_available_microphones()
                 temp_audio.close_audio()
                 return mics
@@ -2305,6 +2314,7 @@ class FletSettingsApp:
                 # Wake word settings
                 'HA_WAKE_WORD_ENABLED': 'true' if self.wake_word_enabled.value else 'false',
                 'HA_WAKE_WORD_INTERRUPT': 'true' if self.wake_word_interrupt_switch.value else 'false',
+                'HA_MIC_ON_DEMAND': 'true' if self.mic_on_demand_switch.value else 'false',
                 'HA_WAKE_WORD_MODELS': ','.join(selected_models),
                 'HA_WAKE_WORD_THRESHOLD': str(round(self.wake_threshold_slider.value, 2)),
                 'HA_WAKE_WORD_VAD_THRESHOLD': str(round(self.vad_threshold_slider.value, 2)),
@@ -2412,6 +2422,7 @@ class FletSettingsApp:
 
             env_content += "\n# === WAKE WORD DETECTION ===\n"
             env_content += f"HA_WAKE_WORD_INTERRUPT={settings.get('HA_WAKE_WORD_INTERRUPT', 'false')}\n"
+            env_content += f"HA_MIC_ON_DEMAND={settings.get('HA_MIC_ON_DEMAND', 'false')}\n"
             env_content += f"HA_WAKE_WORD_ENABLED={settings['HA_WAKE_WORD_ENABLED']}\n"
             env_content += f"HA_WAKE_WORD_MODELS={settings['HA_WAKE_WORD_MODELS']}\n"
             env_content += f"HA_WAKE_WORD_THRESHOLD={settings['HA_WAKE_WORD_THRESHOLD']}\n"

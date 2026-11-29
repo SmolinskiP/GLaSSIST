@@ -235,6 +235,8 @@
   "Requires a Home Assistant pipeline that streams speech.": "Wymaga potoku Home Assistant obsługującego strumieniowanie mowy.",
   "Let the wake word interrupt replies (ESPHome)": "Pozwól przerwać odpowiedź słowem wybudzającym (ESPHome)",
   "Works best with a microphone that cancels speaker echo.": "Działa najlepiej z mikrofonem, który tłumi echo z głośnika.",
+  "Open the microphone only during conversations": "Otwieraj mikrofon tylko na czas rozmowy",
+  "Only with wake word detection off. The microphone takes a moment to open after activation.": "Tylko przy wyłączonym słowie wybudzającym. Mikrofon potrzebuje chwili na otwarcie po aktywacji.",
   "WebSocket — GLaSSIST connects to HA": "WebSocket — GLaSSIST łączy się z HA",
   "ESPHome Satellite — HA connects to GLaSSIST": "Satelita ESPHome — HA łączy się z GLaSSIST",
   "✅ openWakeWord installed and ready": "✅ openWakeWord zainstalowany i gotowy",

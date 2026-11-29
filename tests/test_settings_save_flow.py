@@ -60,6 +60,7 @@ def test_save_button_writes_rooms_or_reports_disk_error(tmp_path, disk_failure):
         setattr(app, name, ft.Switch(value=False))
     app.tts_streaming_switch = ft.Switch(value=False)
     app.wake_word_interrupt_switch = ft.Switch(value=True)
+    app.mic_on_demand_switch = ft.Switch(value=True)
     for name, value in {'silence_slider': 0.8, 'vad_slider': 3, 'wake_threshold_slider': 0.5,
                         'vad_threshold_slider': 0.3, 'target_volume_slider': 0.3,
                         'conversation_timeout_slider': 300}.items():
@@ -92,6 +93,7 @@ def test_save_button_writes_rooms_or_reports_disk_error(tmp_path, disk_failure):
     assert json.loads(values['HA_ROOMS']) == [room]
     assert values['HA_LANGUAGE'] == 'pl'
     assert values['HA_WAKE_WORD_SAVE_DETECTIONS'] == 'true'
+    assert values['HA_MIC_ON_DEMAND'] == 'true'
     dialog = app.page.open.call_args.args[0]
     assert dialog.title.value == 'Settings Saved'
 
@@ -114,6 +116,7 @@ def test_esphome_controls_follow_mode_and_parent_switches():
     assert app.processing_sound_start_dropdown.disabled
     assert app.tts_streaming_switch.disabled
     assert app.wake_word_interrupt_switch.disabled
+    assert not app.mic_on_demand_switch.disabled
 
     app.connection_mode_dropdown.value = "esphome"
     app._on_esphome_audio_setting_changed(None)
@@ -126,6 +129,7 @@ def test_esphome_controls_follow_mode_and_parent_switches():
     asyncio.run(app._on_wake_word_toggle(None))
     assert not app.processing_sound_start_dropdown.disabled
     assert not app.wake_word_interrupt_switch.disabled
+    assert app.mic_on_demand_switch.disabled
     assert app.processing_sound_start_dropdown.value == 'stt_end'
     assert app.tts_streaming_switch.value is False
     assert app.wake_word_interrupt_switch.value is True

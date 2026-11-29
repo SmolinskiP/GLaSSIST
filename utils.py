@@ -98,6 +98,13 @@ def _read_from_env_file(key):
     
     return None
 
+def get_mic_on_demand():
+    """Open the microphone only during conversations (#72).
+
+    The wake word needs a live microphone, so this applies only with it disabled.
+    """
+    return get_env_bool("HA_MIC_ON_DEMAND", False) and not get_env_bool("HA_WAKE_WORD_ENABLED", False)
+
 def get_output_device_index():
     """Return configured output device index or None for automatic selection."""
     output_device = get_env("HA_OUTPUT_DEVICE_INDEX", -1, int)
