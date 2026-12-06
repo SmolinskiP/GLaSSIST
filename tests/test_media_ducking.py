@@ -162,6 +162,15 @@ def test_hotkey_cancels_pipeline_and_discards_late_events():
         assert protocol.is_streaming_audio
 
 
+def test_pipeline_start_keeps_audio_at_full_volume():
+    protocol = make_protocol()
+    with patch("satellite_protocol.media_ducker"), patch("utils.processing_sound_loop"):
+        protocol.toggle_conversation()
+    request = protocol.send_messages.call_args.args[0][0]
+    assert request.start
+    assert request.audio_settings.volume_multiplier == 1.0
+
+
 @pytest.mark.parametrize("interrupt", [False, True])
 def test_wake_word_can_interrupt_streaming_reply(interrupt):
     protocol = make_protocol()

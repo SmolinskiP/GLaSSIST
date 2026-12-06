@@ -496,6 +496,8 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
 
     def _start_pipeline_run(self) -> None:
         request = VoiceAssistantRequest(start=True)
+        # HA 2026.12+ applies these to the audio; left unset, the multiplier is 0 and STT hears silence (#75).
+        request.audio_settings.volume_multiplier = 1.0
         if self._pipeline_id:
             # pipeline_id is passed via HA configuration, not the protobuf message,
             # but we set it here for completeness if the field exists
