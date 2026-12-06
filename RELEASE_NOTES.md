@@ -1,3 +1,9 @@
+## 🩹 GLaSSIST 3.11.1 — ESPHome mode works again with Home Assistant 2026.12
+
+### 🐛 Bug fixes
+
+- **Home Assistant 2026.12 heard only silence in ESPHome mode** ([#75](https://github.com/SmolinskiP/GLaSSIST/issues/75)). The wake word was detected and the pipeline started, but speech-to-text always ended with "No text recognized" after 15 seconds. Starting with 2026.12, Home Assistant applies the satellite's audio settings, and GLaSSIST didn't send a volume, so the audio was multiplied by zero. GLaSSIST now sends the volume explicitly. WebSocket mode was not affected.
+
 ## 🎙️ GLaSSIST 3.11.0 — Microphone on demand and faster ESPHome replies
 
 ### ✨ New features
