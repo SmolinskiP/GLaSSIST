@@ -6,6 +6,7 @@ import json
 import asyncio
 from unittest.mock import Mock, patch, AsyncMock
 import client
+from conversation_manager import ConversationManager
 
 
 RUN_START = {
@@ -452,6 +453,37 @@ class TestHomeAssistantClient:
         assert results[0]["event"]["type"] == "stt-end"
         assert results[1]["event"]["type"] == "intent-end"
         assert ha_client.websocket.recv.call_count == 2
+
+    async def test_announcement_does_not_turn_next_command_into_a_reply(self, monkeypatch):
+        monkeypatch.setenv('HA_MEDIA_PLAYER_ENTITIES', '')
+        ha = client.HomeAssistantClient()
+        manager = ConversationManager(ha, None, Mock(current_state='hidden'))
+        manager._app_instance = Mock(animation_server=None)
+        handshake = [
+            '{"type":"auth_required"}', '{"type":"auth_ok"}',
+            '{"id":1,"type":"result","success":true,"result":{"pipelines":[]}}',
+        ]
+        tts, command = AsyncMock(), AsyncMock()
+        tts.recv.side_effect = handshake + [json.dumps(RUN_START)]
+        command.recv.side_effect = handshake
+        with patch('websockets.connect', AsyncMock(side_effect=[tts, command])), \
+             patch('utils.play_audio_from_url', return_value=True) as play:
+            await manager._process_interactive_prompt({
+                'message': 'Laundry finished', 'wait_for_response': False
+            })
+            assert await ha.connect()
+        play.assert_called_once()
+        manager._app_instance.on_voice_command_trigger.assert_not_called()
+
+        command.send.reset_mock()
+        events = [
+            {'type': 'event', 'event': {'type': 'stt-end', 'data': {'stt_output': {'text': 'Lights on'}}}},
+            {'type': 'event', 'event': {'type': 'intent-end', 'data': {}}},
+        ]
+        command.recv.side_effect = [json.dumps(event) for event in events]
+        results = await ha.receive_response()
+        command.send.assert_not_awaited()  # No extra conversation.process call.
+        assert results == events
 
     async def test_receive_response_captures_conversation_id(self):
         """Test that the conversation_id from intent-end is stored for the next turn."""

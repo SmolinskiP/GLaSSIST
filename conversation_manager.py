@@ -174,15 +174,11 @@ class ConversationManager:
                 # Close temp client
                 await temp_ha_client.close()
             
-            # 2. Store context and original question for voice command
-            self.ha_client._conversation_context = context
-            self.ha_client._original_question = message
-            logger.info(f"🔖 Context stored: '{context}'")
-            logger.info(f"🔖 Original question stored: '{message}'")
-            
-            # 3. Start listening for user response - only if wait_for_response is True
+            # Only a prompt that starts listening should supply context for the next command.
             if wait_for_response:
                 if hasattr(self, '_app_instance') and self._app_instance:
+                    self.ha_client._conversation_context = context
+                    self.ha_client._original_question = message
                     logger.info("🎯 Now listening for user response...")
                     self._app_instance.on_voice_command_trigger()
                 else:
