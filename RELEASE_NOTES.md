@@ -1,3 +1,15 @@
+## 🎨 GLaSSIST 3.12.0 — 70 animation themes
+
+### ✨ New features
+
+- **70 animation themes.** Pick one in Settings → Advanced → Animation theme, or keep the classic ring. Every theme reacts to your voice and shows the same states as the classic ring (listening, processing, responding, errors). It also shows the response text. A few of them: Ember, Campfire, Black Hole, Aurora, Jellyfish, Thunderstorm, Radar, Plasma Globe, Tarot Card, Eclipse and Nebula.
+- **Animation size.** A slider sets the size from 50% to 150% of the theme's standard size.
+- **Show animation.** Previews the selected theme and size right in Settings, before you save. Save and restart GLaSSIST to use the new theme in conversations.
+
+### 🐛 Bug fixes
+
+- **The overlay window no longer stays in the taskbar on slower PCs** ([#75](https://github.com/SmolinskiP/GLaSSIST/issues/75)). GLaSSIST used to try to hide it from the taskbar only once, 2 seconds after start. If the window wasn't ready by then, it stayed in the taskbar. It now keeps trying for up to 20 seconds. Thanks to @danionescu17 for the analysis.
+
 ## 🩹 GLaSSIST 3.11.1 — ESPHome mode works again with Home Assistant 2026.12
 
 ### 🐛 Bug fixes
