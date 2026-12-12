@@ -105,41 +105,14 @@ class WakeWordDetector:
                 if self.noise_suppression:
                     logger.warning("Noise suppression requested but not available")
             
-            # Try to load specific models first
-            model_paths = self._get_model_paths()
-            if model_paths:
-                onnx_paths = [p for p in model_paths if p.endswith('.onnx')]
-                tflite_paths = [p for p in model_paths if p.endswith('.tflite')]
-                
-                # Platform-specific model preference
-                if platform.system() == "Linux":
-                    # Linux: prefer .tflite models when the runtime exists (better performance)
-                    if tflite_paths and _tflite_runtime_available():
-                        model_kwargs['wakeword_models'] = tflite_paths
-                        logger.info(f"Loading TFLite models on Linux: {', '.join(self.selected_models)}")
-                    elif onnx_paths:
-                        model_kwargs['wakeword_models'] = onnx_paths
-                        model_kwargs['inference_framework'] = 'onnx'
-                        logger.info(f"Loading ONNX models on Linux: {', '.join(self.selected_models)}")
-                    else:
-                        logger.info("No usable custom models found, using defaults")
-                        if not _tflite_runtime_available():
-                            model_kwargs['inference_framework'] = 'onnx'
-                else:
-                    # Windows: prefer ONNX, avoid TFLite due to compatibility issues
-                    if onnx_paths:
-                        model_kwargs['wakeword_models'] = onnx_paths
-                        model_kwargs['inference_framework'] = 'onnx'
-                        logger.info(f"Loading ONNX models on Windows: {', '.join(self.selected_models)}")
-                    elif tflite_paths:
-                        logger.warning("Found .tflite models but tflite-runtime not reliable on Windows")
-                        logger.info("Falling back to default openWakeWord models")
-                    else:
-                        logger.info("Using default openWakeWord models")
+            framework = self._inference_framework()
+            model_kwargs['inference_framework'] = framework
+            wakeword_models = self._wakeword_models(framework, openwakeword.MODELS)
+            if wakeword_models:
+                model_kwargs['wakeword_models'] = wakeword_models
+                logger.info(f"Loading {framework.upper()} models: {', '.join(self.selected_models)}")
             else:
                 logger.info("Using default openWakeWord models")
-                if platform.system() == "Linux" and not _tflite_runtime_available():
-                    model_kwargs['inference_framework'] = 'onnx'
 
             print(f"DEBUG: About to create Model with kwargs: {model_kwargs}")
             
@@ -179,34 +152,33 @@ class WakeWordDetector:
             self.enabled = False
             return False
     
-    def _get_model_paths(self):
-        """Get full paths to selected model files with Linux preference."""
-        paths = []
-        
-        for model_name in self.selected_models:
-            model_found = False
-            
-            # On Linux, prefer .tflite first (only when the runtime is importable)
-            if platform.system() == "Linux" and _tflite_runtime_available():
-                extensions = ['.tflite', '.onnx']
+    def _local_model(self, name, ext):
+        path = os.path.join(self.models_dir, name + ext)
+        return path if os.path.exists(path) else None
+
+    def _inference_framework(self):
+        """ONNX everywhere, except Linux with the tflite runtime when every local model has a .tflite file."""
+        if platform.system() == "Linux" and _tflite_runtime_available():
+            if all(self._local_model(name, '.tflite') or not self._local_model(name, '.onnx')
+                   for name in self.selected_models):
+                return 'tflite'
+        return 'onnx'
+
+    def _wakeword_models(self, framework, bundled_models):
+        """Local model files and openWakeWord's bundled model names, in the selected order."""
+        ext = '.tflite' if framework == 'tflite' else '.onnx'
+        models = []
+        for name in self.selected_models:
+            local_path = self._local_model(name, ext)
+            if local_path:
+                logger.info(f"Found local model: {local_path}")
+                models.append(local_path)
+            elif name in bundled_models:
+                models.append(name)
             else:
-                extensions = ['.onnx', '.tflite']
-            
-            for ext in extensions:
-                model_file = f"{model_name}{ext}"
-                local_path = os.path.join(self.models_dir, model_file)
-                
-                if os.path.exists(local_path):
-                    paths.append(local_path)
-                    logger.info(f"Found local model: {local_path}")
-                    model_found = True
-                    break
-            
-            if not model_found:
-                logger.info(f"Model '{model_name}' not found locally, using default if available")
-        
-        return paths
-    
+                logger.warning(f"Wake word model '{name}' not found ({ext})")
+        return models
+
     def start_detection(self):
         """Start wake word detection in background thread."""
         if not self.enabled or not self.model:

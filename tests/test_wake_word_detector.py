@@ -20,6 +20,7 @@ def clean_ha_env(monkeypatch):
 def mock_model_class():
     """Fake openwakeword package so tests never import onnxruntime or load models."""
     package = Mock()
+    package.MODELS = {'alexa': {}, 'hey_jarvis': {}}
     with patch.dict(sys.modules, {'openwakeword': package, 'openwakeword.model': package.model}):
         yield package.model.Model
 
@@ -122,15 +123,42 @@ class TestWakeWordDetector:
             inference_framework='onnx'
         )
 
-    def test_init_openwakeword_defaults_when_no_local_models(self, tmp_path, mock_model_class):
-        """Without local model files openWakeWord is asked for its default models."""
+    def test_init_openwakeword_bundled_model_by_name(self, tmp_path, mock_model_class):
+        """A selected model without a local file is loaded from openWakeWord by name."""
         detector = make_detector()
         detector.models_dir = str(tmp_path)
+        detector.selected_models = ['alexa']
 
         with patch('wake_word_detector.platform.system', return_value='Windows'):
             assert detector._init_openwakeword() is True
 
-        mock_model_class.assert_called_once_with(vad_threshold=0.3)
+        mock_model_class.assert_called_once_with(
+            vad_threshold=0.3, wakeword_models=['alexa'], inference_framework='onnx')
+
+    def test_init_openwakeword_mixes_bundled_and_local_models(self, tmp_path, mock_model_class):
+        """A local model doesn't drop a bundled one selected next to it."""
+        touch(tmp_path, 'Scarlett.onnx')
+        detector = make_detector()
+        detector.models_dir = str(tmp_path)
+        detector.selected_models = ['hey_jarvis', 'Scarlett']
+
+        with patch('wake_word_detector.platform.system', return_value='Windows'):
+            detector._init_openwakeword()
+
+        kwargs = mock_model_class.call_args.kwargs
+        assert kwargs['wakeword_models'] == ['hey_jarvis', str(tmp_path / 'Scarlett.onnx')]
+        assert kwargs['inference_framework'] == 'onnx'
+
+    def test_init_openwakeword_defaults_when_no_model_found(self, tmp_path, mock_model_class):
+        """Without any known model openWakeWord falls back to its defaults."""
+        detector = make_detector()
+        detector.models_dir = str(tmp_path)
+        detector.selected_models = ['nonexistent']
+
+        with patch('wake_word_detector.platform.system', return_value='Windows'):
+            assert detector._init_openwakeword() is True
+
+        mock_model_class.assert_called_once_with(vad_threshold=0.3, inference_framework='onnx')
 
     def test_init_openwakeword_linux_without_tflite_uses_onnx(self, tmp_path, mock_model_class):
         """On Linux without the tflite runtime ONNX models are used."""
@@ -186,60 +214,49 @@ class TestWakeWordDetector:
         assert detector.model is None
         assert detector.enabled is False
 
-    def test_get_model_paths_success(self, tmp_path):
-        """Test getting model paths successfully."""
-        touch(tmp_path, 'alexa.onnx', 'jarvis.tflite', 'other.txt')
+    def test_wakeword_models_keep_selected_order(self, tmp_path):
+        """Local files and bundled names come back in the selected order; unknown models are skipped."""
+        touch(tmp_path, 'Scarlett.onnx', 'other.txt')
         detector = make_detector()
         detector.models_dir = str(tmp_path)
-        detector.selected_models = ['alexa', 'jarvis']
+        detector.selected_models = ['Scarlett', 'nonexistent', 'alexa']
 
-        paths = detector._get_model_paths()
+        models = detector._wakeword_models('onnx', {'alexa': {}})
 
-        assert paths == [str(tmp_path / 'alexa.onnx'), str(tmp_path / 'jarvis.tflite')]
+        assert models == [str(tmp_path / 'Scarlett.onnx'), 'alexa']
 
-    def test_get_model_paths_prefers_onnx_on_windows(self, tmp_path):
-        """Windows prefers ONNX when both formats exist."""
-        touch(tmp_path, 'alexa.onnx', 'alexa.tflite')
+    def test_wakeword_models_use_the_chosen_format(self, tmp_path):
+        """Only files in the chosen format are used."""
+        touch(tmp_path, 'jarvis.tflite')
+        detector = make_detector()
+        detector.models_dir = str(tmp_path)
+        detector.selected_models = ['jarvis']
+
+        assert detector._wakeword_models('onnx', {}) == []
+        assert detector._wakeword_models('tflite', {}) == [str(tmp_path / 'jarvis.tflite')]
+
+    def test_framework_is_onnx_on_windows(self, tmp_path):
+        """Windows always uses ONNX."""
+        touch(tmp_path, 'alexa.tflite')
         detector = make_detector()
         detector.models_dir = str(tmp_path)
         detector.selected_models = ['alexa']
 
         with patch('wake_word_detector.platform.system', return_value='Windows'):
-            paths = detector._get_model_paths()
+            assert detector._inference_framework() == 'onnx'
 
-        assert paths == [str(tmp_path / 'alexa.onnx')]
-
-    def test_get_model_paths_prefers_tflite_on_linux_with_runtime(self, tmp_path):
-        """Linux prefers tflite when the runtime is importable."""
-        touch(tmp_path, 'alexa.onnx', 'alexa.tflite')
+    def test_framework_is_tflite_on_linux_when_every_local_model_has_it(self, tmp_path):
+        """Linux with the tflite runtime uses tflite unless a local model exists only as ONNX."""
+        touch(tmp_path, 'alexa.onnx', 'alexa.tflite', 'Scarlett.onnx')
         detector = make_detector()
         detector.models_dir = str(tmp_path)
-        detector.selected_models = ['alexa']
 
         with patch('wake_word_detector.platform.system', return_value='Linux'), \
              patch('wake_word_detector._tflite_runtime_available', return_value=True):
-            paths = detector._get_model_paths()
-
-        assert paths == [str(tmp_path / 'alexa.tflite')]
-
-    def test_get_model_paths_missing_models(self, tmp_path):
-        """Test getting model paths with missing models."""
-        touch(tmp_path, 'alexa.onnx')
-        detector = make_detector()
-        detector.models_dir = str(tmp_path)
-        detector.selected_models = ['alexa', 'nonexistent']
-
-        paths = detector._get_model_paths()
-
-        assert paths == [str(tmp_path / 'alexa.onnx')]
-
-    def test_get_model_paths_no_directory(self, tmp_path):
-        """Test getting model paths when directory doesn't exist."""
-        detector = make_detector()
-        detector.models_dir = str(tmp_path / 'missing')
-        detector.selected_models = ['alexa']
-
-        assert detector._get_model_paths() == []
+            detector.selected_models = ['alexa', 'hey_jarvis']
+            assert detector._inference_framework() == 'tflite'
+            detector.selected_models = ['alexa', 'Scarlett']
+            assert detector._inference_framework() == 'onnx'
 
     def test_find_microphone_uses_configured_index(self):
         """A configured microphone index with input channels is used."""
