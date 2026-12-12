@@ -1,0 +1,909 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>Void — GLaSSIST</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: transparent;
+    overflow: hidden;
+    -webkit-app-region: drag;
+  }
+  html { background: transparent; }
+
+  #container {
+    width: 100vw;
+    height: 100vh;
+    position: relative;
+    background: transparent;
+  }
+  #container canvas {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    display: block;
+    background: transparent;
+  }
+
+  /* Error text */
+  #errorText {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    color: #f44336;
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    font-size: 14px;
+    font-weight: bold;
+    text-align: center;
+    text-shadow: 0 0 10px rgba(244, 67, 54, 0.8);
+    pointer-events: none;
+    z-index: 1000;
+    display: none;
+    max-width: 280px;
+    line-height: 1.4;
+    background: rgba(0, 0, 0, 0.7);
+    padding: 10px 15px;
+    border-radius: 8px;
+    border: 1px solid #f44336;
+    animation: pulse-error 0.7s infinite alternate ease-in-out;
+  }
+
+  /* Success text */
+  #successText {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    color: #4caf50;
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    font-size: 14px;
+    font-weight: bold;
+    text-align: center;
+    text-shadow: 0 0 10px rgba(76, 175, 80, 0.8);
+    pointer-events: none;
+    z-index: 1000;
+    display: none;
+    max-width: 280px;
+    line-height: 1.4;
+    background: rgba(0, 0, 0, 0.7);
+    padding: 10px 15px;
+    border-radius: 8px;
+    border: 1px solid #4caf50;
+  }
+
+  /* Response text */
+  #responseText {
+    position: absolute;
+    bottom: 20%;
+    left: 50%;
+    transform: translateX(-50%);
+    color: #2196f3;
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    font-size: 16px;
+    font-weight: 500;
+    text-align: center;
+    text-shadow: 0 0 10px rgba(33, 150, 243, 0.8);
+    pointer-events: none;
+    z-index: 1000;
+    display: none;
+    max-width: 80%;
+    line-height: 1.5;
+    background: rgba(0, 0, 0, 0.8);
+    padding: 15px 20px;
+    border-radius: 12px;
+    border: 1px solid #2196f3;
+    animation: typewriter 0.8s ease-out;
+  }
+
+  @keyframes pulse-error {
+    from { opacity: 0.8; text-shadow: 0 0 10px rgba(244, 67, 54, 0.8); }
+    to   { opacity: 1.0; text-shadow: 0 0 20px rgba(244, 67, 54, 1.0); }
+  }
+  @keyframes typewriter {
+    from { opacity: 0; transform: translateX(-50%) scale(0.9); }
+    to   { opacity: 1; transform: translateX(-50%) scale(1); }
+  }
+
+  /* --- Tryb demo (?demo=1): tło testowe + panel. Bez parametru nic z tego nie ma. --- */
+  body.demo { background: #0a0d12; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  body.demo.checker {
+    background-color: #14181f;
+    background-image:
+      linear-gradient(45deg, #1d232e 25%, transparent 25%, transparent 75%, #1d232e 75%),
+      linear-gradient(45deg, #1d232e 25%, transparent 25%, transparent 75%, #1d232e 75%);
+    background-size: 28px 28px;
+    background-position: 0 0, 14px 14px;
+  }
+  body.demo.light { background: #e8ebef; }
+  body.demo #container { height: calc(100vh - 148px); }
+  #panel {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
+    -webkit-app-region: no-drag;
+    padding: 10px 14px calc(12px + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)));
+    background: rgba(13, 17, 23, .92); border-top: 1px solid #232b36; color: #c9d4e0;
+    backdrop-filter: blur(8px);
+  }
+  #panel .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: center; }
+  #panel .row + .row { margin-top: 8px; }
+  #panel button {
+    min-height: 36px; padding: 6px 12px; border-radius: 8px; cursor: pointer;
+    border: 1px solid #2b3542; background: #161c25; color: #c9d4e0; font-size: 13px;
+  }
+  #panel button:hover { border-color: #3d4a5c; }
+  #panel button[aria-pressed="true"] { background: #1f3a4d; border-color: #38bdf8; color: #eaf6ff; }
+  #panel label { font-size: 13px; color: #8fa1b5; display: flex; align-items: center; gap: 8px; min-height: 36px; }
+  #panel input[type="range"] { width: 160px; accent-color: #38bdf8; min-height: 36px; }
+  #panel .sep { width: 1px; height: 24px; background: #2b3542; margin: 0 4px; }
+  @media (max-width: 640px) {
+    body.demo #container { height: calc(100vh - 196px); }
+    #panel input[type="range"] { width: 110px; }
+  }
+</style>
+</head>
+<body>
+<div id="container">
+  <canvas id="shell"></canvas>
+  <canvas id="discharge"></canvas>
+  <div id="errorText"></div>
+  <div id="successText"></div>
+  <div id="responseText"></div>
+</div>
+
+<script src="theme-runtime.js"></script>
+<script>
+"use strict";
+/* =====================================================================
+   PUSTKA — motyw nakładki asystenta głosowego GLaSSIST
+   Zamienny frontend (drop-in zamiast index.html z pierścieniem):
+   ten sam protokół WebSocket co oryginał (animation_server.py),
+   tylko zamiast pierścienia przestrzenna powłoka z punktów i włókien
+   + osobna warstwa wyładowań (trzaski na krawędzi przy akcentach).
+
+   Serwer -> klient:
+     {"type":"state_change","state":...,"errorMessage"|"successMessage"}
+     {"type":"audio_data","fft":[32 liczby 0..1]}
+     {"type":"response_text","text":"..."}
+   Klient -> serwer:
+     {"type":"ready"} po połączeniu, {"type":"ping"} co 30 s,
+     {"type":"activate_voice_command"} po kliknięciu w stanie hidden.
+
+   Port: #animation_port=NNNN w hashu, domyślnie 8765.
+   Z ?demo=1: panel testowy w przeglądarce, bez WebSocket.
+   ===================================================================== */
+
+const CFG = {
+  // Kolory stanów dokładnie jak w oryginale [R, G, B]
+  colors: {
+    listening:  [0x4f, 0xc3, 0xf7],  // #4fc3f7
+    processing: [0xff, 0x98, 0x00],  // #ff9800
+    responding: [0x9c, 0x27, 0xb0],  // #9c27b0
+    error:      [0xf4, 0x43, 0x36],  // #f44336
+    success:    [0x4c, 0xaf, 0x50],  // #4caf50
+    connecting: [0xff, 0xeb, 0x3b],  // #ffeb3b
+    update:     [0x00, 0xe5, 0xff],  // #00e5ff
+  },
+  points: 950,            // gęstość punktów na powłoce (800–1200)
+  fiberDist: 0.15,        // maks. odległość sąsiadów łączonych włóknem
+  maxFibers: 2800,        // limit włókien (najkrótsze mają pierwszeństwo)
+  radius: 168,            // promień powłoki w scenie 500×500
+  rotationSpeed: 0.055,   // prędkość obrotu [rad/s]
+  tilt: 0.42,             // nachylenie osi obrotu [rad]
+  waveAmp: 0.065,         // amplituda falowania powierzchni (ułamek promienia)
+  waveSpeed: 1.0,         // prędkość falowania
+  colorLerpMs: 300,       // czas płynnego przejścia koloru między stanami
+  fadeMs: 260,            // czas wygaszania / pojawiania się (hidden)
+  accentDelta: 0.28,      // skok przetworzonego poziomu uznawany za akcent
+  accentMinLevel: 0.5,    // minimalny poziom, od którego akcent ma sens
+  accentCooldownMs: 140,  // minimalny odstęp między trzaskami
+  dischargeMs: 160,       // czas życia trzasku (120–180 ms)
+  voiceGain: 0.07,        // jak mocno poziom głosu pompuje powłokę
+  interiorAlpha: 0.62,    // krycie ciemnego wnętrza
+};
+
+const SCENE = 500;
+const params = new URLSearchParams(location.search);
+const DEMO = params.get("demo") === "1";
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+const shellCanvas = document.getElementById("shell");
+const dischargeCanvas = document.getElementById("discharge");
+const sctx = shellCanvas.getContext("2d");
+const dctx = dischargeCanvas.getContext("2d");
+
+/* ---------- Stan aplikacji (jak w oryginale) ---------- */
+let currentState = "hidden";
+let audioData = [];
+let isAnimating = false;
+let animationFrameId = null;
+let errorMessage = "";
+let successMessage = "";
+let responseTextEnabled = true;
+let currentResponseText = "";
+let responseTextTimeout = null;
+
+/* ---------- Normalizacja audio (jak w oryginale) ---------- */
+let audioBuffer = [];
+const AUDIO_BUFFER_SIZE = 5;  // Smoothing buffer
+let audioBaseline = 0.15;     // Minimum level (for silence)
+let audioMax = 0.5;           // Maximum level (limiter)
+let audioHistory = [];        // History for adaptive normalization
+const HISTORY_SIZE = 100;     // History length for adaptation
+
+/* ---------- Stan wizualny powłoki ---------- */
+let targetColor = CFG.colors.listening.slice();
+let color = targetColor.slice();          // bieżący kolor (lerpowany)
+let visibility = 0, targetVisibility = 0; // 0 = hidden
+let hiddenSince = null;
+let levelBaseline = 0;    // wolna średnia poziomu — punkt odniesienia akcentów
+let lastAccentAt = 0;
+const discharges = [];    // aktywne trzaski na warstwie wyładowania
+
+/* ---------- Geometria powłoki: punkty fibonacciego + włókna ---------- */
+const N = CFG.points;
+const px = new Float32Array(N), py = new Float32Array(N), pz = new Float32Array(N);
+const pTheta = new Float32Array(N), pPhi = new Float32Array(N), pPhase = new Float32Array(N);
+(function buildPoints() {
+  const golden = Math.PI * (3 - Math.sqrt(5));
+  for (let i = 0; i < N; i++) {
+    const y = 1 - (i / (N - 1)) * 2;
+    const r = Math.sqrt(Math.max(0, 1 - y * y));
+    const th = golden * i;
+    px[i] = Math.cos(th) * r; py[i] = y; pz[i] = Math.sin(th) * r;
+    pTheta[i] = th % (Math.PI * 2);
+    pPhi[i] = Math.acos(Math.max(-1, Math.min(1, y)));
+    pPhase[i] = (Math.sin(i * 127.1) * 43758.5453) % 1 * Math.PI * 2; // stała pseudo-losowa faza
+  }
+})();
+
+const fibers = []; // pary [i, j]
+(function buildFibers() {
+  const pairs = [];
+  const maxD2 = CFG.fiberDist * CFG.fiberDist;
+  for (let i = 0; i < N; i++) {
+    for (let j = i + 1; j < N; j++) {
+      const dx = px[i] - px[j], dy = py[i] - py[j], dz = pz[i] - pz[j];
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < maxD2) pairs.push([d2, i, j]);
+    }
+  }
+  pairs.sort((a, b) => a[0] - b[0]);
+  for (let k = 0; k < Math.min(pairs.length, CFG.maxFibers); k++) {
+    fibers.push(pairs[k][1], pairs[k][2]);
+  }
+})();
+
+/* Bufory projekcji (liczone co klatkę) */
+const sx = new Float32Array(N), sy = new Float32Array(N), sz = new Float32Array(N);
+const sBright = new Float32Array(N);
+
+/* ---------- Rozmiar / skalowanie ---------- */
+let viewScale = 1;
+function resize() {
+  const container = document.getElementById("container");
+  const sceneScale = DEMO ? 1 : 0.76 * GLaSSISTOverlay.scale;
+  const size = Math.max(50, Math.min(container.clientWidth, container.clientHeight) * sceneScale);
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  for (const c of [shellCanvas, dischargeCanvas]) {
+    c.style.width = size + "px";
+    c.style.height = size + "px";
+    c.width = Math.round(size * dpr);
+    c.height = Math.round(size * dpr);
+  }
+  viewScale = (size * dpr) / SCENE;
+  if (!isAnimating) { // po resize w hidden nie zostawiaj starej klatki
+    sctx.clearRect(0, 0, shellCanvas.width, shellCanvas.height);
+    dctx.clearRect(0, 0, dischargeCanvas.width, dischargeCanvas.height);
+  }
+}
+window.addEventListener("resize", resize);
+
+/* ---------- Teksty (jak w oryginale) ---------- */
+function showErrorText(message) {
+  const errorElement = document.getElementById("errorText");
+  if (errorElement && message) {
+    errorElement.textContent = message;
+    errorElement.style.display = "block";
+    console.log("Showed error text:", message);
+  }
+}
+function hideErrorText() {
+  const errorElement = document.getElementById("errorText");
+  if (errorElement) errorElement.style.display = "none";
+}
+function showSuccessText(message, colorHex) {
+  const successElement = document.getElementById("successText");
+  if (successElement && message) {
+    successElement.textContent = message;
+    successElement.style.color = colorHex || "#4caf50";
+    successElement.style.borderColor = colorHex || "#4caf50";
+    successElement.style.textShadow = "0 0 10px " + (colorHex || "#4caf50") + "88";
+    successElement.style.display = "block";
+    console.log("Showed success text:", message);
+  }
+}
+function hideSuccessText() {
+  const successElement = document.getElementById("successText");
+  if (successElement) successElement.style.display = "none";
+}
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  const responseElement = document.getElementById("responseText");
+  if (responseElement) {
+    if (responseTextTimeout) clearTimeout(responseTextTimeout);
+    responseElement.textContent = text;
+    responseElement.style.display = "block";
+    currentResponseText = text;
+    console.log("Showed response text:", text);
+    // Text will stay visible until animation ends (state changes to 'hidden')
+  }
+}
+function hideResponseText() {
+  const responseElement = document.getElementById("responseText");
+  if (responseElement) {
+    responseElement.style.display = "none";
+    currentResponseText = "";
+  }
+  if (responseTextTimeout) {
+    clearTimeout(responseTextTimeout);
+    responseTextTimeout = null;
+  }
+}
+
+/* ---------- Poziom audio (processAudioLevel z oryginału) ---------- */
+function normalizeAudioLevel(rawLevel) {
+  const cappedLevel = Math.min(rawLevel, audioMax);
+  const range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+  if (cappedLevel < audioBaseline) {
+    return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  }
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+
+function processAudioLevel(data) {
+  if (!data || data.length === 0) return 0;
+
+  let avgLevel = 0;
+  let count = 0;
+  const relevantRange = Math.min(data.length, 20);
+  for (let i = 0; i < relevantRange; i++) {
+    const weight = (relevantRange - i) / relevantRange;
+    avgLevel += data[i] * weight;
+    count += weight;
+  }
+  if (count <= 0) return 0;
+  const rawLevel = avgLevel / count;
+
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+
+  if (audioHistory.length > 10) {
+    const sortedHistory = [...audioHistory].sort((a, b) => a - b);
+    const baselineIndex = Math.floor(sortedHistory.length * 0.15);
+    const maxIndex = Math.floor(sortedHistory.length * 0.9);
+    audioBaseline = audioBaseline * 0.9 + sortedHistory[baselineIndex] * 0.1;
+    audioMax = audioMax * 0.9 + sortedHistory[maxIndex] * 0.1;
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+
+  const normalizedLevel = normalizeAudioLevel(rawLevel);
+
+  audioBuffer.push(normalizedLevel);
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+
+  let smoothedLevel = 0;
+  for (let i = 0; i < audioBuffer.length; i++) smoothedLevel += audioBuffer[i];
+  smoothedLevel /= audioBuffer.length;
+  return smoothedLevel;
+}
+
+/* ---------- Warstwa wyładowania: trzaski na krawędzi ---------- */
+function triggerDischarge(strength) {
+  const count = 2 + Math.floor(Math.random() * 3); // 2–4 łuki
+  for (let k = 0; k < count; k++) {
+    const a0 = Math.random() * Math.PI * 2;
+    const span = (0.35 + Math.random() * 0.75) * (Math.random() < 0.5 ? -1 : 1);
+    const segs = 7 + Math.floor(Math.random() * 6);
+    const pts = [];
+    for (let s = 0; s <= segs; s++) {
+      const f = s / segs;
+      const ang = a0 + span * f;
+      // Łamana przy sylwetce: promień jitteruje wokół krawędzi, końce się zwężają.
+      const taper = Math.sin(Math.PI * Math.min(1, Math.max(0, f)));
+      const rad = CFG.radius * (1 + (Math.random() - 0.38) * 0.16 * taper * (0.5 + strength));
+      pts.push([250 + Math.cos(ang) * rad, 250 + Math.sin(ang) * rad]);
+    }
+    discharges.push({
+      pts,
+      born: performance.now(),
+      life: CFG.dischargeMs * (0.75 + Math.random() * 0.5),
+      strength: 0.45 + strength * 0.55,
+    });
+  }
+  if (discharges.length > 24) discharges.splice(0, discharges.length - 24);
+}
+
+function drawDischarges(now) {
+  dctx.setTransform(viewScale, 0, 0, viewScale, 0, 0);
+  dctx.clearRect(0, 0, SCENE, SCENE);
+  if (visibility < 0.02) { discharges.length = 0; return; }
+  dctx.lineJoin = "round";
+  dctx.lineCap = "round";
+  for (let i = discharges.length - 1; i >= 0; i--) {
+    const d = discharges[i];
+    const f = (now - d.born) / d.life;
+    if (f >= 1) { discharges.splice(i, 1); continue; }
+    const fade = (1 - f) * (1 - f) * visibility;
+    const path = () => {
+      dctx.beginPath();
+      dctx.moveTo(d.pts[0][0], d.pts[0][1]);
+      for (let s = 1; s < d.pts.length; s++) dctx.lineTo(d.pts[s][0], d.pts[s][1]);
+    };
+    // Poświata w kolorze stanu
+    path();
+    dctx.strokeStyle = rgba(color, 0.35 * fade * d.strength);
+    dctx.lineWidth = 5.5;
+    dctx.stroke();
+    // Jasny rdzeń
+    path();
+    dctx.strokeStyle = rgba(mixWhite(color, 0.75), 0.95 * fade * d.strength);
+    dctx.lineWidth = 1.6;
+    dctx.stroke();
+  }
+}
+
+/* ---------- Pomocnicze ---------- */
+function rgba(c, a) { return "rgba(" + (c[0] | 0) + "," + (c[1] | 0) + "," + (c[2] | 0) + "," + a + ")"; }
+function mixWhite(c, f) {
+  return [c[0] + (255 - c[0]) * f, c[1] + (255 - c[1]) * f, c[2] + (255 - c[2]) * f];
+}
+const clamp01 = v => v < 0 ? 0 : v > 1 ? 1 : v;
+
+/* ---------- Rysowanie powłoki ----------
+   Zachowanie per stan jak w oryginale: listening/responding reagują na
+   poziom audio, processing pulsuje wolno, error szybko, connecting
+   bardzo wolno, success stała jasność (audioLevel 0.8), update szybki puls. */
+function drawShell(now, t, dt) {
+  sctx.setTransform(viewScale, 0, 0, viewScale, 0, 0);
+  sctx.clearRect(0, 0, SCENE, SCENE);
+  if (visibility < 0.01) return;
+
+  const audioLevel = GLaSSISTOverlay.level ?? processAudioLevel(audioData);
+  let pulse, voiceLevel = 0;
+  switch (currentState) {
+    case "listening":
+    case "responding":
+      voiceLevel = audioLevel;
+      pulse = 0.7 + audioLevel * 0.3;
+      break;
+    case "processing": pulse = 0.6 + 0.4 * Math.sin(t * 2.0); break;
+    case "error":      pulse = 0.6 + 0.4 * Math.sin(t * 6.0); break;
+    case "connecting": pulse = 0.6 + 0.4 * Math.sin(t * 1.0); break;
+    case "update":     pulse = 0.6 + 0.4 * Math.sin(t * 4.5); break;
+    case "success":    pulse = 0.7 + 0.8 * 0.3; break;
+    default:           pulse = 0.7;
+  }
+
+  // Trzask na akcencie: nagły skok przetworzonego poziomu ponad wolną
+  // średnią. FFT jest normalizowane per próbka, więc to przybliżenie.
+  if (currentState === "listening" || currentState === "responding") {
+    if (DEMO && voiceLevel >= CFG.accentMinLevel &&
+        voiceLevel - levelBaseline >= CFG.accentDelta &&
+        now - lastAccentAt >= CFG.accentCooldownMs) {
+      triggerDischarge(Math.min(1, (voiceLevel - levelBaseline) / 0.45));
+      lastAccentAt = now;
+    }
+    levelBaseline += (voiceLevel - levelBaseline) * Math.min(1, dt * 1.6);
+  } else {
+    levelBaseline += (0 - levelBaseline) * Math.min(1, dt * 1.6);
+  }
+
+  // Średnia widma moduluje falowanie powierzchni.
+  let spectrumMean = 0;
+  if (audioData.length) {
+    for (let i = 0; i < audioData.length; i++) spectrumMean += audioData[i];
+    spectrumMean /= audioData.length;
+  }
+
+  const voicePump = (currentState === "responding" || currentState === "listening")
+    ? voiceLevel * CFG.voiceGain : 0;
+  const breathe = Math.sin(t * 0.55) * 0.008;
+  const R = CFG.radius * (1 + voicePump + breathe + (pulse - 0.8) * 0.02);
+  const waveAmp = CFG.waveAmp * (1 + spectrumMean * 0.9 + voiceLevel * 0.35);
+  const brightBase = 0.35 + pulse * 0.75;
+
+  const rot = t * CFG.rotationSpeed * (reducedMotion ? 0.35 : 1);
+  const tilt = CFG.tilt + Math.sin(t * 0.11) * 0.05;
+  const cosR = Math.cos(rot), sinR = Math.sin(rot);
+  const cosT = Math.cos(tilt), sinT = Math.sin(tilt);
+  const wt = t * CFG.waveSpeed;
+
+  // Pasmo jasności obiegające powierzchnię w processing (po długości geograficznej).
+  const bandCenter = (t * 1.15) % (Math.PI * 2);
+
+  for (let i = 0; i < N; i++) {
+    // Falowanie promieniowe: suma sinusów od kierunku i czasu.
+    const wave = Math.sin(3 * pTheta[i] + 2.1 * wt + pPhase[i] * 0.35) * 0.55
+               + Math.sin(5 * pPhi[i] - 1.6 * wt) * 0.30
+               + Math.sin(2 * pTheta[i] - 4 * pPhi[i] + 1.2 * wt) * 0.35;
+    const rr = R * (1 + waveAmp * wave);
+    const x = px[i] * rr, y = py[i] * rr, z = pz[i] * rr;
+    // Obrót wokół Y, potem nachylenie wokół X.
+    const x1 = x * cosR + z * sinR;
+    const z1 = -x * sinR + z * cosR;
+    const y2 = y * cosT - z1 * sinT;
+    const z2 = y * sinT + z1 * cosT;
+    const persp = 620 / (620 - z2); // lekka perspektywa
+    sx[i] = 250 + x1 * persp;
+    sy[i] = 250 + y2 * persp;
+    sz[i] = z2 / R; // -1 tył … +1 front
+
+    const depth = 0.5 + 0.5 * sz[i];
+    const rim = 1 - Math.abs(sz[i]); // jaśniej na krawędzi sylwetki
+    let b = (0.16 + 0.62 * depth * depth + 0.55 * rim * rim + wave * 0.07) * brightBase;
+
+    if (currentState === "processing") {
+      let dAng = Math.atan2(x1, z1) - bandCenter;
+      dAng = Math.atan2(Math.sin(dAng), Math.cos(dAng));
+      b += Math.exp(-dAng * dAng * 5.5) * (0.35 + 0.65 * depth) * 1.15;
+    }
+    sBright[i] = b;
+  }
+
+  /* Ciemne wnętrze */
+  const inner = sctx.createRadialGradient(250, 250, R * 0.1, 250, 250, R * 1.02);
+  inner.addColorStop(0, "rgba(4,6,12," + (CFG.interiorAlpha * visibility) + ")");
+  inner.addColorStop(0.78, "rgba(4,6,12," + (CFG.interiorAlpha * 0.92 * visibility) + ")");
+  inner.addColorStop(1, "rgba(4,6,12,0)");
+  sctx.fillStyle = inner;
+  sctx.beginPath();
+  sctx.arc(250, 250, R * 1.02, 0, Math.PI * 2);
+  sctx.fill();
+
+  /* Włókna — grupowane w kubełki jasności, żeby ograniczyć zmiany stylu. */
+  const BUCKETS = 7;
+  sctx.lineWidth = 1;
+  for (let bucket = 0; bucket < BUCKETS; bucket++) {
+    const lo = bucket / BUCKETS, hi = (bucket + 1) / BUCKETS;
+    const alpha = (0.05 + 0.30 * (bucket / (BUCKETS - 1))) * visibility;
+    sctx.strokeStyle = rgba(color, alpha);
+    sctx.beginPath();
+    let any = false;
+    for (let f = 0; f < fibers.length; f += 2) {
+      const i = fibers[f], j = fibers[f + 1];
+      const b = clamp01((sBright[i] + sBright[j]) * 0.5);
+      if (b < lo || b >= hi) continue;
+      sctx.moveTo(sx[i], sy[i]);
+      sctx.lineTo(sx[j], sy[j]);
+      any = true;
+    }
+    if (any) sctx.stroke();
+  }
+
+  /* Punkty — tył przygaszony i mniejszy, front jaśniejszy i większy. */
+  for (let i = 0; i < N; i++) {
+    const depth = 0.5 + 0.5 * sz[i];
+    const b = clamp01(sBright[i]);
+    if (b < 0.03) continue;
+    const rad = 0.7 + depth * 1.5 + b * 0.7;
+    sctx.fillStyle = rgba(mixWhite(color, b * 0.45), (0.25 + 0.75 * b) * visibility);
+    sctx.beginPath();
+    sctx.arc(sx[i], sy[i], rad, 0, Math.PI * 2);
+    sctx.fill();
+  }
+
+  /* Connecting: jeden jasny punkt krąży po równiku, z krótkim ogonem. */
+  if (currentState === "connecting") {
+    const a = t * 1.5;
+    for (let k = 14; k >= 0; k--) {
+      const ang = a - k * 0.055;
+      const x = Math.cos(ang) * R, y = 0, z = Math.sin(ang) * R;
+      const x1 = x * cosR + z * sinR;
+      const z1 = -x * sinR + z * cosR;
+      const y2 = y * cosT - z1 * sinT;
+      const z2 = y * sinT + z1 * cosT;
+      const persp = 620 / (620 - z2);
+      const depth = 0.5 + 0.5 * (z2 / R);
+      const f = 1 - k / 15;
+      const alpha = f * f * (0.25 + 0.75 * depth) * visibility;
+      sctx.fillStyle = rgba(mixWhite(color, 0.55 * f), alpha);
+      sctx.beginPath();
+      sctx.arc(250 + x1 * persp, 250 + y2 * persp, 1.2 + 3.4 * f * (0.6 + 0.4 * depth), 0, Math.PI * 2);
+      sctx.fill();
+    }
+  }
+}
+
+/* ---------- Pętla animacji (start/stop jak w oryginale) ---------- */
+let lastFrame = performance.now();
+function animate() {
+  if (!isAnimating) return;
+
+  // Linux/WebKitGTK: after 'hidden' keep rendering (transparent)
+  // frames for a grace period so the cleared frame is actually
+  // presented, then stop the loop for real.
+  if (hiddenSince !== null) {
+    if (currentState !== "hidden") {
+      hiddenSince = null;
+    } else if (performance.now() - hiddenSince > 1500) {
+      hiddenSince = null;
+      isAnimating = false;
+      animationFrameId = null;
+      drawShell(performance.now(), performance.now() / 1000, 0);
+      drawDischarges(performance.now());
+      return;
+    }
+  }
+
+  animationFrameId = requestAnimationFrame(animate);
+  const now = performance.now();
+  const dt = Math.min(0.05, (now - lastFrame) / 1000);
+  lastFrame = now;
+
+  // Płynne przejście koloru i widoczności (fade hidden).
+  const kc = 1 - Math.exp(-dt / (CFG.colorLerpMs / 3000));
+  for (let i = 0; i < 3; i++) color[i] += (targetColor[i] - color[i]) * kc;
+  const kv = 1 - Math.exp(-dt / (CFG.fadeMs / 3000));
+  visibility += (targetVisibility - visibility) * kv;
+  if (Math.abs(targetVisibility - visibility) < 0.005) visibility = targetVisibility;
+
+  if (DEMO) demoTick(now, dt);
+  drawShell(now, now / 1000, dt);
+  drawDischarges(now);
+}
+
+function startAnimation() {
+  if (isAnimating) return;
+  isAnimating = true;
+  console.log("Starting animation");
+  lastFrame = performance.now();
+
+  if (currentState !== "hidden") {
+    if (currentState === "error") {
+      showErrorText(errorMessage);
+    } else if (currentState === "success") {
+      showSuccessText(successMessage, "#4caf50");
+    } else if (currentState === "connecting") {
+      showSuccessText(successMessage, "#ffeb3b");
+    } else if (currentState === "update") {
+      showSuccessText(successMessage, "#00e5ff");
+    }
+  }
+  animate();
+}
+
+function stopAnimation() {
+  if (!isAnimating) return;
+  console.log("Stopping animation");
+
+  hideErrorText();
+  hideSuccessText();
+
+  // Linux/WebKitGTK never presents a frame rendered synchronously
+  // after cancelAnimationFrame - the previous state stays frozen on
+  // screen. Keep the loop alive for a grace period instead (see
+  // animate()); it renders transparent frames and stops itself.
+  if (navigator.userAgent.includes("Linux")) {
+    hiddenSince = performance.now();
+    return;
+  }
+
+  isAnimating = false;
+  if (animationFrameId) {
+    cancelAnimationFrame(animationFrameId);
+    animationFrameId = null;
+  }
+  visibility = 0;
+  drawShell(performance.now(), performance.now() / 1000, 0);
+  drawDischarges(performance.now());
+}
+
+/* ---------- Zmiana stanu (jak w oryginale) ---------- */
+function changeState(newState, data) {
+  data = data || {};
+  if (currentState === newState && !data.errorMessage && !data.successMessage) return;
+  console.log("State change: " + currentState + " -> " + newState);
+
+  hideErrorText();
+  hideSuccessText();
+
+  if (newState !== "responding") hideResponseText();
+
+  // Reset audio buffers on state change
+  audioBuffer = [];
+
+  currentState = newState;
+
+  if (newState === "error" && data.errorMessage) {
+    errorMessage = data.errorMessage;
+  }
+  if ((newState === "success" || newState === "connecting" || newState === "update") && data.successMessage) {
+    successMessage = data.successMessage;
+  }
+
+  if (CFG.colors[newState]) targetColor = CFG.colors[newState].slice();
+  targetVisibility = newState === "hidden" ? 0 : 1;
+  if (DEMO) syncDemoButtons();
+
+  if (newState === "hidden") {
+    stopAnimation();
+    return;
+  }
+
+  if (newState === "error") {
+    showErrorText(errorMessage);
+  } else if (newState === "success") {
+    showSuccessText(successMessage, "#4caf50");
+  } else if (newState === "connecting") {
+    showSuccessText(successMessage, "#ffeb3b");
+  } else if (newState === "update") {
+    showSuccessText(successMessage, "#00e5ff");
+  }
+
+  if (!isAnimating) startAnimation();
+}
+
+/* ---------- WebSocket (jak w oryginale) ---------- */
+function initWebSocket() {
+  GLaSSISTOverlay.connect(handleWebSocketMessage, () => currentState, triggerDischarge);
+}
+
+function handleWebSocketMessage(data) {
+  switch (data.type) {
+    case "state_change":
+      changeState(data.state, data);
+      break;
+    case "audio_data":
+      audioData = data.fft || [];
+      break;
+    case "response_text":
+      if (responseTextEnabled) showResponseText(data.text);
+      break;
+    case "pong":
+      break;
+    default:
+      console.log("Unknown message:", data);
+  }
+}
+
+
+/* ---------- Panel testowy (?demo=1, bez WebSocket) ----------
+   Przyciski wysyłają te same komunikaty, co serwer, przez
+   handleWebSocketMessage — testuje się prawdziwą ścieżkę. */
+let demoButtons = {};
+let voiceSim = false;
+let simTarget = 0, simNextChange = 0, simLevel = 0;
+let sliderEl = null;
+
+function syncDemoButtons() {
+  for (const name in demoButtons) {
+    demoButtons[name].setAttribute("aria-pressed", name === currentState ? "true" : "false");
+  }
+}
+
+function demoSendFFT(level) {
+  // 32 biny jak z serwera, normalizowane per próbka (max = 1).
+  const fft = [];
+  for (let i = 0; i < 32; i++) {
+    const shape = Math.exp(-i / 9) * (0.55 + 0.45 * Math.sin(i * 1.7 + performance.now() / 90));
+    fft.push(Math.max(0, Math.min(1, level * shape * (0.7 + Math.random() * 0.5))));
+  }
+  const max = Math.max.apply(null, fft);
+  if (max > 0 && level > 0.02) for (let i = 0; i < 32; i++) fft[i] = fft[i] / max * Math.min(1, level + 0.25);
+  handleWebSocketMessage({ type: "audio_data", fft: fft });
+}
+
+function demoTick(now, dt) {
+  if (voiceSim) {
+    if (now > simNextChange) {
+      const speaking = Math.random() < 0.78;
+      simTarget = speaking ? 0.18 + Math.random() * 0.72 : Math.random() * 0.05;
+      simNextChange = now + 70 + Math.random() * 190;
+    }
+    simLevel += (simTarget - simLevel) * Math.min(1, dt * 22);
+    demoSendFFT(Math.max(0, Math.min(1, simLevel + (Math.random() - 0.5) * 0.05)));
+    if (sliderEl) sliderEl.value = String(Math.round(simLevel * 100));
+  }
+}
+
+function buildDemo() {
+  document.body.classList.add("demo");
+  const panel = document.createElement("div");
+  panel.id = "panel";
+
+  const row1 = document.createElement("div"); row1.className = "row";
+  const demoMessages = {
+    connecting: { successMessage: "Łączenie…" },
+    success: { successMessage: "Połączenie udane" },
+    error: { errorMessage: "Błąd połączenia z Home Assistant" },
+    update: { successMessage: "Dostępna nowa wersja" },
+  };
+  const states = ["hidden", "listening", "processing", "responding",
+                  "connecting", "success", "error", "update"];
+  for (const name of states) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = name;
+    b.setAttribute("aria-pressed", name === currentState ? "true" : "false");
+    b.addEventListener("click", () => {
+      const msg = Object.assign({ type: "state_change", state: name }, demoMessages[name] || {});
+      handleWebSocketMessage(msg);
+      if (name === "responding") {
+        handleWebSocketMessage({ type: "response_text", text: "Włączam światło w salonie." });
+      }
+    });
+    demoButtons[name] = b;
+    row1.appendChild(b);
+  }
+
+  const row2 = document.createElement("div"); row2.className = "row";
+
+  const voiceBtn = document.createElement("button");
+  voiceBtn.type = "button";
+  voiceBtn.textContent = "Symuluj głos";
+  voiceBtn.setAttribute("aria-pressed", "false");
+  voiceBtn.addEventListener("click", () => {
+    voiceSim = !voiceSim;
+    voiceBtn.setAttribute("aria-pressed", voiceSim ? "true" : "false");
+    if (!voiceSim) { simLevel = 0; demoSendFFT(0); if (sliderEl) sliderEl.value = "0"; }
+  });
+  row2.appendChild(voiceBtn);
+
+  const label = document.createElement("label");
+  label.textContent = "Poziom FFT";
+  sliderEl = document.createElement("input");
+  sliderEl.type = "range"; sliderEl.min = "0"; sliderEl.max = "100"; sliderEl.value = "0";
+  sliderEl.setAttribute("aria-label", "Poziom FFT");
+  sliderEl.addEventListener("input", () => {
+    if (voiceSim) { voiceSim = false; voiceBtn.setAttribute("aria-pressed", "false"); }
+    demoSendFFT(sliderEl.value / 100);
+  });
+  label.appendChild(sliderEl);
+  row2.appendChild(label);
+
+  const sep = document.createElement("span"); sep.className = "sep";
+  row2.appendChild(sep);
+
+  const bgs = [["Ciemne", ""], ["Szachownica", "checker"], ["Jasne", "light"]];
+  const bgBtns = [];
+  for (const [text, cls] of bgs) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = text;
+    b.setAttribute("aria-pressed", cls === "" ? "true" : "false");
+    b.addEventListener("click", () => {
+      document.body.classList.remove("checker", "light");
+      if (cls) document.body.classList.add(cls);
+      bgBtns.forEach(x => x.setAttribute("aria-pressed", x === b ? "true" : "false"));
+    });
+    bgBtns.push(b);
+    row2.appendChild(b);
+  }
+
+  panel.appendChild(row1);
+  panel.appendChild(row2);
+  document.body.appendChild(panel);
+}
+
+/* ---------- Start ---------- */
+resize();
+if (DEMO) {
+  buildDemo();
+  resize();
+  handleWebSocketMessage({ type: "state_change", state: "listening" });
+} else {
+  window.addEventListener("load", function () {
+    console.log("Initializing application with error and success text support...");
+    initWebSocket();
+  });
+}
+</script>
+</body>
+</html>

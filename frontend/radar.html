@@ -1,0 +1,954 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+
+<link rel="icon" href="data:," />
+<title>Radar — GLaSSIST</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  html, body { background: transparent; }
+  body {
+    overflow: hidden;
+    -webkit-app-region: drag;
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+  }
+
+  #container {
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    position: relative;
+    background: transparent;
+  }
+  #canvas { display: block; width: 100%; height: 100%; background: transparent; }
+
+  /* Teksty — jak w oryginalnym frontendzie GLaSSIST */
+  #errorText {
+    position: absolute; top: 50%; left: 50%;
+    transform: translate(-50%, -50%);
+    color: #f44336; font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(244, 67, 54, 0.8);
+    pointer-events: none; z-index: 1000; display: none;
+    max-width: 280px; line-height: 1.4;
+    background: rgba(0, 0, 0, 0.7); padding: 10px 15px;
+    border-radius: 8px; border: 1px solid #f44336;
+    animation: pulse-error 0.7s infinite alternate ease-in-out;
+  }
+  #successText {
+    position: absolute; top: 50%; left: 50%;
+    transform: translate(-50%, -50%);
+    color: #4caf50; font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(76, 175, 80, 0.8);
+    pointer-events: none; z-index: 1000; display: none;
+    max-width: 280px; line-height: 1.4;
+    background: rgba(0, 0, 0, 0.7); padding: 10px 15px;
+    border-radius: 8px; border: 1px solid #4caf50;
+  }
+  #responseText {
+    position: absolute; bottom: 20%; left: 50%;
+    transform: translateX(-50%);
+    color: #2196f3; font-size: 16px; font-weight: 500; text-align: center;
+    text-shadow: 0 0 10px rgba(33, 150, 243, 0.8);
+    pointer-events: none; z-index: 1000; display: none;
+    max-width: 80%; line-height: 1.5;
+    background: rgba(0, 0, 0, 0.8); padding: 15px 20px;
+    border-radius: 12px; border: 1px solid #2196f3;
+    animation: typewriter 0.8s ease-out;
+  }
+  @keyframes pulse-error {
+    from { opacity: 0.8; text-shadow: 0 0 10px rgba(244, 67, 54, 0.8); }
+    to   { opacity: 1.0; text-shadow: 0 0 20px rgba(244, 67, 54, 1.0); }
+  }
+  @keyframes typewriter {
+    from { opacity: 0; transform: translateX(-50%) scale(0.9); }
+    to   { opacity: 1; transform: translateX(-50%) scale(1); }
+  }
+
+  /* --- Tylko tryb demo (?demo=1): ciemne tło ekranu radaru i panel testowy --- */
+  body.demo {
+    background:
+      radial-gradient(ellipse 80% 60% at 50% 44%, rgba(46, 204, 113, 0.10), transparent 65%),
+      #020a06;
+  }
+  #demoPanel {
+    display: none;
+    position: absolute; left: 50%; z-index: 2000;
+    bottom: calc(14px + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)));
+    transform: translateX(-50%);
+    width: min(680px, calc(100vw - 20px));
+    padding: 10px 12px;
+    background: rgba(2, 16, 10, 0.88);
+    border: 1px solid rgba(76, 175, 80, 0.45);
+    border-radius: 10px;
+    box-shadow: 0 0 24px rgba(46, 204, 113, 0.20);
+    -webkit-app-region: no-drag;
+  }
+  body.demo #demoPanel { display: block; }
+  #demoPanel .row { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
+  #demoPanel .row + .row { margin-top: 6px; }
+  #demoPanel button {
+    min-height: 36px; padding: 6px 12px;
+    font: 600 13px 'Segoe UI', Tahoma, sans-serif;
+    color: #c8f5d6; background: rgba(8, 60, 34, 0.55);
+    border: 1px solid rgba(76, 175, 80, 0.5); border-radius: 6px;
+    cursor: pointer;
+  }
+  #demoPanel button:hover { background: rgba(14, 90, 50, 0.65); }
+  #demoPanel button.on { background: rgba(76, 200, 110, 0.85); color: #02140a; }
+  #demoPanel .hint {
+    margin-top: 8px; text-align: center;
+    font-size: 12px; color: rgba(180, 240, 200, 0.75);
+  }
+</style>
+</head>
+<body>
+<div id="container">
+  <canvas id="canvas"></canvas>
+  <div id="errorText"></div>
+  <div id="successText"></div>
+  <div id="responseText"></div>
+
+  <div id="demoPanel" aria-label="Panel testowy motywu Radar">
+    <div class="row" id="demoStates"></div>
+    <div class="row">
+      <button type="button" id="demoVoice">Symulacja głosu</button>
+      <button type="button" id="demoCaption">Napis odpowiedzi</button>
+    </div>
+    <p class="hint">Demo motywu Radar — bez serwera nakładka startuje w stanie hidden (przezroczysta) i czeka na GLaSSIST na ws://localhost:8765.</p>
+  </div>
+</div>
+
+<script src="theme-runtime.js"></script>
+<script>
+'use strict';
+/* Motyw Radar (ekran PPI: zamiatająca wiązka i echa kontaktów) dla nakładki
+   GLaSSIST. Protokół, stany, kolory, teksty i normalizacja audio: 1:1
+   z oryginalnego frontend/index.html. Zmieniona jest tylko warstwa rysowania. */
+
+var DEMO = /[?&]demo=1(?:&|$)/.test(window.location.search);
+if (DEMO) document.body.classList.add('demo');
+
+var canvas = document.getElementById('canvas');
+var ctx = canvas.getContext('2d');
+
+var currentState = 'hidden';
+var audioData = [];
+var isAnimating = false;
+var animationFrameId = null;
+var hiddenSince = null;
+var errorMessage = '';
+var successMessage = '';
+var responseTextEnabled = true;
+var currentResponseText = '';
+var responseTextTimeout = null;
+
+/* Normalizacja audio — bez zmian względem oryginału */
+var audioBuffer = [];
+var AUDIO_BUFFER_SIZE = 5;
+var audioBaseline = 0.15;
+var audioMax = 0.5;
+var audioHistory = [];
+var HISTORY_SIZE = 100;
+
+/* Kolory stanów — bez zmian względem oryginału */
+var stateColors = {
+  hidden:     '#000000',
+  listening:  '#4fc3f7',
+  processing: '#ff9800',
+  responding: '#9c27b0',
+  error:      '#f44336',
+  success:    '#4caf50',
+  connecting: '#ffeb3b',
+  update:     '#00e5ff'
+};
+
+/* --- Konfiguracja motywu (tylko wygląd, protokół bez zmian) --- */
+var CFG = {
+  rozmiarEkranu: 0.36,     // promień ekranu względem min(szerokość, wysokość) okna
+  czasWejsciaMs: 300,      // materializacja ekranu po wake wordzie
+  pierscienie: 4,          // pierścienie zasięgu
+  ogonWiazki: 1.9,         // długość fosforowej poświaty za wiązką, w radianach
+  zanikEchaS: 2.4,         // stała czasowa zanikania echa po przejściu wiązki
+  kontakty: 26,            // stałe echa na ekranie
+  kreskiFFT: 32            // liczba kresek = liczba binów FFT z serwera
+};
+
+/* --- Stan rysowania --- */
+var W = 0, H = 0, DPR = 1;
+var sweepAngle = -Math.PI / 2;  // kąt wiązki (0 = wschód, rośnie zgodnie z ruchem wskazówek)
+var prevSweepAngle = sweepAngle;
+var lastFrameAt = 0;
+var stateEnteredAt = 0;
+var enteredFromHidden = false;
+var smoothLevel = 0;
+var prevLevel = 0;
+var accentCooldownUntil = 0;
+var binsSmooth = new Array(32).fill(0);
+var contacts = [];          // echa: {ang, rad, size, bright, drift, id, temp, life}
+var pings = [];             // fale pinga przy responding / akcentach: {r, a}
+var flashes = [];           // pierścienie błysku (success): {r, a, color}
+var lastPingAt = 0;
+var lockAngle = 0;          // znacznik szukania celu przy processing
+var reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/* Szum ekranu: stałe punkty wewnątrz tarczy, rozjaśniane przez wiązkę */
+var noisePoints = [];
+(function () {
+  for (var i = 0; i < 260; i++) {
+    var a = Math.random() * Math.PI * 2;
+    var r = Math.sqrt(Math.random()) * 0.98;
+    noisePoints.push({ ang: a, rad: r, seed: Math.random() * 100 });
+  }
+})();
+
+function seedContacts() {
+  contacts = [];
+  for (var i = 0; i < CFG.kontakty; i++) {
+    /* część kontaktów w luźnych grupach, reszta rozproszona */
+    var clustered = i % 3 === 0;
+    var baseAng = (i * 2.39996) % (Math.PI * 2); /* złoty kąt: równomierny rozkład */
+    contacts.push({
+      ang: baseAng + (clustered ? (Math.random() - 0.5) * 0.5 : Math.random() * 0.9),
+      rad: 0.14 + Math.pow(Math.random(), 0.8) * 0.8,
+      size: 0.7 + Math.random() * 1.1,
+      bright: Math.random() * 0.5,
+      drift: (Math.random() - 0.5) * 0.012,
+      id: 'T' + (100 + i * 7 % 800),
+      temp: false,
+      life: 1
+    });
+  }
+}
+seedContacts();
+
+function hexToRgb(hex) {
+  return {
+    r: parseInt(hex.slice(1, 3), 16),
+    g: parseInt(hex.slice(3, 5), 16),
+    b: parseInt(hex.slice(5, 7), 16)
+  };
+}
+function rgba(hex, a) {
+  var c = hexToRgb(hex);
+  return 'rgba(' + c.r + ',' + c.g + ',' + c.b + ',' + a + ')';
+}
+function mixWhite(hex, t) {
+  var c = hexToRgb(hex);
+  var r = Math.round(c.r + (255 - c.r) * t);
+  var g = Math.round(c.g + (255 - c.g) * t);
+  var b = Math.round(c.b + (255 - c.b) * t);
+  return 'rgb(' + r + ',' + g + ',' + b + ')';
+}
+function normAngle(a) {
+  a = a % (Math.PI * 2);
+  return a < 0 ? a + Math.PI * 2 : a;
+}
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth;
+  H = window.innerHeight;
+  canvas.width = Math.round(W * DPR);
+  canvas.height = Math.round(H * DPR);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  if (!isAnimating) drawFrame(performance.now() * 0.001, 0);
+}
+
+/* --- Teksty (jak w oryginale) --- */
+function showErrorText(message) {
+  var el = document.getElementById('errorText');
+  if (el && message) { el.textContent = message; el.style.display = 'block'; }
+}
+function hideErrorText() {
+  var el = document.getElementById('errorText');
+  if (el) el.style.display = 'none';
+}
+function showSuccessText(message, color) {
+  color = color || '#4caf50';
+  var el = document.getElementById('successText');
+  if (el && message) {
+    el.textContent = message;
+    el.style.color = color;
+    el.style.textShadow = '0 0 10px ' + color + '88';
+    el.style.display = 'block';
+  }
+}
+function hideSuccessText() {
+  var el = document.getElementById('successText');
+  if (el) el.style.display = 'none';
+}
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  var el = document.getElementById('responseText');
+  if (el) {
+    if (responseTextTimeout) clearTimeout(responseTextTimeout);
+    el.textContent = text;
+    el.style.display = 'block';
+    currentResponseText = text;
+  }
+}
+function hideResponseText() {
+  var el = document.getElementById('responseText');
+  if (el) { el.style.display = 'none'; currentResponseText = ''; }
+  if (responseTextTimeout) { clearTimeout(responseTextTimeout); responseTextTimeout = null; }
+}
+
+/* --- Normalizacja audio (jak w oryginale) --- */
+function normalizeAudioLevel(rawLevel) {
+  var cappedLevel = Math.min(rawLevel, audioMax);
+  var range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+  if (cappedLevel < audioBaseline) {
+    return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  }
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+
+function processAudioLevel(data) {
+  if (!data || data.length === 0) return 0;
+  var avgLevel = 0, count = 0;
+  var relevantRange = Math.min(data.length, 20);
+  for (var i = 0; i < relevantRange; i++) {
+    var weight = (relevantRange - i) / relevantRange;
+    avgLevel += data[i] * weight;
+    count += weight;
+  }
+  if (count <= 0) return 0;
+  var rawLevel = avgLevel / count;
+
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+
+  if (audioHistory.length > 10) {
+    var sortedHistory = audioHistory.slice().sort(function (a, b) { return a - b; });
+    var baselineIndex = Math.floor(sortedHistory.length * 0.15);
+    var maxIndex = Math.floor(sortedHistory.length * 0.9);
+    audioBaseline = audioBaseline * 0.9 + sortedHistory[baselineIndex] * 0.1;
+    audioMax = audioMax * 0.9 + sortedHistory[maxIndex] * 0.1;
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+
+  var normalizedLevel = normalizeAudioLevel(rawLevel);
+  audioBuffer.push(normalizedLevel);
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+
+  var smoothedLevel = 0;
+  for (var j = 0; j < audioBuffer.length; j++) smoothedLevel += audioBuffer[j];
+  smoothedLevel /= audioBuffer.length;
+  return smoothedLevel;
+}
+
+/* Parametry stanu — odpowiednik switcha z updateAnimation() oryginału:
+   listening/responding: tryb audio; processing: puls 2.0; error: 6.0;
+   connecting: 1.0; success: stała jasność (audioLevel 0.8); update: 4.5.
+   sweep = prędkość wiązki [rad/s], dim = przygaszenie całego ekranu. */
+function stateParams(time, audioLevel) {
+  switch (currentState) {
+    case 'listening':
+      /* wiązka przyspiesza z głosem, echa jaśnieją */
+      return { pulse: 0.7 + audioLevel * 0.3, level: audioLevel,
+               sweep: 0.85 + audioLevel * 1.7, sweepAlpha: 1, dim: 1 };
+    case 'responding':
+      /* wiązka zwalnia i gaśnie, główną rolę grają fale pinga */
+      return { pulse: 0.7 + audioLevel * 0.3, level: audioLevel,
+               sweep: 0.5, sweepAlpha: 0.45, dim: 1 };
+    case 'processing':
+      /* szybkie zamiatanie + znacznik szukania celu */
+      return { pulse: 0.6 + 0.4 * Math.sin(time * 2.0), level: 0.45,
+               sweep: 2.5, sweepAlpha: 1, dim: 1 };
+    case 'error':
+      /* wiązka prawie stoi i drży, ekran migocze */
+      return { pulse: 0.6 + 0.4 * Math.sin(time * 6.0), level: 0.5,
+               sweep: 0.04, sweepAlpha: 0.8, dim: 1 };
+    case 'connecting':
+      /* powolne, przygaszone przeszukiwanie */
+      return { pulse: 0.6 + 0.4 * Math.sin(time * 1.0), level: 0.35,
+               sweep: 0.38, sweepAlpha: 0.75, dim: 0.68 };
+    case 'success':
+      return { pulse: 0.7 + 0.8 * 0.3, level: 0.8,
+               sweep: 1.1, sweepAlpha: 1, dim: 1 };
+    case 'update':
+      return { pulse: 0.6 + 0.4 * Math.sin(time * 4.5), level: 0.55,
+               sweep: 3.3, sweepAlpha: 1, dim: 1 };
+    default:
+      return { pulse: 0, level: 0, sweep: 0, sweepAlpha: 0, dim: 1 };
+  }
+}
+
+/* Akcent głosu: nowy, chwilowy kontakt wykryty na ekranie */
+function spawnContact() {
+  contacts.push({
+    ang: Math.random() * Math.PI * 2,
+    rad: 0.2 + Math.random() * 0.72,
+    size: 1.1 + Math.random() * 0.9,
+    bright: 1,
+    drift: (Math.random() - 0.5) * 0.03,
+    id: 'T' + Math.floor(100 + Math.random() * 800),
+    temp: true,
+    life: 1
+  });
+  if (contacts.length > 60) {
+    for (var i = 0; i < contacts.length; i++) {
+      if (contacts[i].temp) { contacts.splice(i, 1); break; }
+    }
+  }
+}
+
+function drawScope(time, dt) {
+  var color = stateColors[currentState] || stateColors.hidden;
+  var audioLevel = (GLaSSISTOverlay.level ?? processAudioLevel(audioData));
+  var p = stateParams(time, audioLevel);
+  var motion = reducedMotion ? 0.3 : 1;
+
+  smoothLevel += (p.level - smoothLevel) * Math.min(1, dt * 14);
+
+  var cx = W / 2;
+  var cy = DEMO ? H * 0.44 : H / 2;
+  var R = Math.min(W, H) * CFG.rozmiarEkranu;
+
+  /* Wejście po wake wordzie: ekran materializuje się w 300 ms */
+  var enter = 1;
+  if (enteredFromHidden) {
+    enter = Math.min(1, (performance.now() - stateEnteredAt) / CFG.czasWejsciaMs);
+    enter = 1 - Math.pow(1 - enter, 3);
+  }
+  var scale = 0.92 + 0.08 * enter;
+  var alpha = enter * p.dim;
+  if (currentState === 'error') {
+    /* migotanie zakłóceń */
+    alpha *= 0.82 + 0.18 * Math.sin(time * 37) * Math.sin(time * 13.7);
+  }
+
+  /* Akcent głosu: wykrycie nowego kontaktu + fala pinga */
+  var nowMs = performance.now();
+  if ((currentState === 'listening' || currentState === 'responding') &&
+      audioLevel - prevLevel > 0.16 && audioLevel > 0.45 &&
+      nowMs > accentCooldownUntil) {
+    accentCooldownUntil = nowMs + 300;
+    spawnContact();
+    pings.push({ r: 0.04, a: 0.5, lit: {} });
+  }
+  prevLevel = audioLevel;
+
+  /* Responding: regularne fale pinga ze środka */
+  if (currentState === 'responding' && nowMs - lastPingAt > 950) {
+    lastPingAt = nowMs;
+    pings.push({ r: 0.04, a: 0.42, lit: {} });
+  }
+  if (currentState === 'processing' && nowMs - lastPingAt > 1400) {
+    lastPingAt = nowMs;
+    pings.push({ r: 0.04, a: 0.3, lit: {} });
+  }
+
+  /* Biny FFT wygładzone do kresek na obwodzie */
+  for (var bi = 0; bi < 32; bi++) {
+    var target = (audioData && audioData[bi]) || 0;
+    binsSmooth[bi] += (target - binsSmooth[bi]) * Math.min(1, dt * 18);
+  }
+
+  /* Ruch wiązki; przy error dodatkowo szarpane drżenie */
+  prevSweepAngle = sweepAngle;
+  sweepAngle += p.sweep * motion * dt;
+  var drawSweep = sweepAngle;
+  if (currentState === 'error') {
+    drawSweep += (Math.random() - 0.5) * 0.05;
+  }
+  lockAngle -= 1.6 * motion * dt;
+
+  /* Kontakty: wiązka zapala echo, gdy przechodzi przez jego namiar;
+     potem echo zanika jak fosfor. Fala pinga zapala kontakty na swojej drodze. */
+  var sweepStep = normAngle(sweepAngle - prevSweepAngle);
+  var decay = Math.exp(-dt / CFG.zanikEchaS);
+  for (var ci = contacts.length - 1; ci >= 0; ci--) {
+    var c = contacts[ci];
+    c.ang += c.drift * motion * dt;
+    var behind = normAngle(normAngle(c.ang) - normAngle(prevSweepAngle));
+    if (sweepStep > 0 && behind <= sweepStep) {
+      c.bright = Math.max(c.bright, 0.55 + 0.45 * p.pulse);
+    }
+    c.bright *= decay;
+    if (c.temp) {
+      c.life -= dt * 0.14;
+      if (c.life <= 0) contacts.splice(ci, 1);
+    }
+  }
+  for (var pi = pings.length - 1; pi >= 0; pi--) {
+    var ping = pings[pi];
+    ping.r += dt * 0.55;
+    ping.a *= Math.exp(-dt * 1.1);
+    for (var pj = 0; pj < contacts.length; pj++) {
+      var pc = contacts[pj];
+      if (Math.abs(pc.rad - ping.r) < 0.03 && !ping.lit[pj]) {
+        ping.lit[pj] = true;
+        pc.bright = Math.max(pc.bright, 0.85);
+      }
+    }
+    if (ping.r > 1.05 || ping.a < 0.01) pings.splice(pi, 1);
+  }
+  for (var fi = flashes.length - 1; fi >= 0; fi--) {
+    flashes[fi].r += dt * R * 1.5;
+    flashes[fi].a *= Math.exp(-dt * 2.2);
+    if (flashes[fi].a < 0.01) flashes.splice(fi, 1);
+  }
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(scale, scale);
+  ctx.globalAlpha = alpha;
+
+  /* Tarcza ekranu: ciemne, półprzezroczyste szkło w kolorze stanu */
+  var disc = ctx.createRadialGradient(0, 0, 0, 0, 0, R);
+  disc.addColorStop(0, rgba(color, 0.13 + 0.05 * smoothLevel));
+  disc.addColorStop(0.75, 'rgba(2, 12, 8, 0.52)');
+  disc.addColorStop(1, 'rgba(1, 8, 5, 0.62)');
+  ctx.beginPath();
+  ctx.arc(0, 0, R, 0, Math.PI * 2);
+  ctx.fillStyle = disc;
+  ctx.fill();
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(0, 0, R, 0, Math.PI * 2);
+  ctx.clip();
+
+  /* Linie namiaru co 30° */
+  ctx.strokeStyle = rgba(color, 0.13);
+  ctx.lineWidth = 1;
+  for (var li = 0; li < 12; li++) {
+    var la = li * Math.PI / 6;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(la) * R * 0.06, Math.sin(la) * R * 0.06);
+    ctx.lineTo(Math.cos(la) * R, Math.sin(la) * R);
+    ctx.stroke();
+  }
+
+  /* Pierścienie zasięgu; zewnętrzny jaśnieje z głosem */
+  for (var ri = 1; ri <= CFG.pierscienie; ri++) {
+    var rr = R * ri / CFG.pierscienie;
+    ctx.beginPath();
+    ctx.arc(0, 0, rr, 0, Math.PI * 2);
+    ctx.strokeStyle = rgba(color, ri === CFG.pierscienie ? 0.16 + 0.25 * smoothLevel : 0.20);
+    ctx.lineWidth = ri === CFG.pierscienie ? 1.4 : 1;
+    ctx.stroke();
+  }
+
+  /* Szum: punkty rozświetlane, gdy wiązka jest blisko ich namiaru */
+  for (var ni = 0; ni < noisePoints.length; ni++) {
+    var np = noisePoints[ni];
+    var nd = normAngle(drawSweep - np.ang);
+    var glow = nd < CFG.ogonWiazki ? Math.pow(1 - nd / CFG.ogonWiazki, 2) : 0;
+    var flicker = 0.5 + 0.5 * Math.sin(time * 9 + np.seed);
+    var na = 0.03 + glow * 0.30 * flicker * p.sweepAlpha;
+    if (na < 0.02) continue;
+    ctx.fillStyle = rgba(color, na);
+    ctx.fillRect(Math.cos(np.ang) * np.rad * R - 1, Math.sin(np.ang) * np.rad * R - 1, 2, 2);
+  }
+
+  /* Fosforowa poświata wiązki: wycinki o malejącej jasności za krawędzią */
+  if (p.sweepAlpha > 0) {
+    var slices = 44;
+    for (var si = 0; si < slices; si++) {
+      var t0 = si / slices, t1 = (si + 1) / slices;
+      var a0 = drawSweep - CFG.ogonWiazki * t1;
+      var a1 = drawSweep - CFG.ogonWiazki * t0;
+      var sa = Math.pow(1 - t0, 2.2) * 0.34 * p.sweepAlpha * (0.65 + 0.35 * p.pulse);
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.arc(0, 0, R, a0, a1);
+      ctx.closePath();
+      ctx.fillStyle = rgba(color, sa);
+      ctx.fill();
+    }
+    /* Krawędź natarcia wiązki */
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(Math.cos(drawSweep) * R, Math.sin(drawSweep) * R);
+    ctx.strokeStyle = rgba(color, 0.55 * p.sweepAlpha);
+    ctx.lineWidth = 5;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(Math.cos(drawSweep) * R, Math.sin(drawSweep) * R);
+    ctx.strokeStyle = mixWhite(color, 0.75);
+    ctx.globalAlpha = alpha * 0.95 * p.sweepAlpha;
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.globalAlpha = alpha;
+  }
+
+  /* Fale pinga */
+  for (var qi = 0; qi < pings.length; qi++) {
+    ctx.beginPath();
+    ctx.arc(0, 0, pings[qi].r * R, 0, Math.PI * 2);
+    ctx.strokeStyle = rgba(color, pings[qi].a);
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+
+  /* Kontakty: echo + krzyżyk namiaru i etykieta, gdy świeże */
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  for (var ki = 0; ki < contacts.length; ki++) {
+    var k = contacts[ki];
+    var kx = Math.cos(k.ang) * k.rad * R;
+    var ky = Math.sin(k.ang) * k.rad * R;
+    var kb = Math.min(1, k.bright) * (k.temp ? Math.min(1, k.life * 2) : 1);
+    var kr = (2 + k.size * 2.2) * (0.8 + 0.5 * kb);
+
+    var halo = ctx.createRadialGradient(kx, ky, 0, kx, ky, kr * 3.2);
+    halo.addColorStop(0, rgba(color, 0.55 * kb));
+    halo.addColorStop(1, rgba(color, 0));
+    ctx.beginPath();
+    ctx.arc(kx, ky, kr * 3.2, 0, Math.PI * 2);
+    ctx.fillStyle = halo;
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(kx, ky, kr * 0.55, 0, Math.PI * 2);
+    ctx.fillStyle = kb > 0.55 ? mixWhite(color, 0.65) : rgba(color, 0.25 + 0.75 * kb);
+    ctx.globalAlpha = alpha * (0.18 + 0.82 * kb);
+    ctx.fill();
+    ctx.globalAlpha = alpha;
+
+    if (kb > 0.45) {
+      var tick = kr * 1.9;
+      ctx.strokeStyle = rgba(color, (kb - 0.45) * 1.4);
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(kx - tick, ky); ctx.lineTo(kx - kr * 0.9, ky);
+      ctx.moveTo(kx + kr * 0.9, ky); ctx.lineTo(kx + tick, ky);
+      ctx.moveTo(kx, ky - tick); ctx.lineTo(kx, ky - kr * 0.9);
+      ctx.moveTo(kx, ky + kr * 0.9); ctx.lineTo(kx, ky + tick);
+      ctx.stroke();
+    }
+    if (kb > 0.72) {
+      ctx.font = '600 ' + Math.max(9, R * 0.038) + 'px Consolas, "Lucida Console", monospace';
+      ctx.fillStyle = rgba(color, (kb - 0.72) * 3);
+      ctx.fillText(k.id, kx + kr * 2.1, ky - kr * 1.1);
+    }
+  }
+
+  /* Processing: znacznik szukania celu krążący przeciwnie do wiązki */
+  if (currentState === 'processing') {
+    var lockR = R * (0.55 + 0.22 * Math.sin(time * 1.7));
+    var lx = Math.cos(lockAngle) * lockR;
+    var ly = Math.sin(lockAngle) * lockR;
+    var ls = R * 0.075;
+    ctx.strokeStyle = rgba(color, 0.9);
+    ctx.lineWidth = 2;
+    var corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+    for (var coi = 0; coi < 4; coi++) {
+      var sx = corners[coi][0], sy = corners[coi][1];
+      ctx.beginPath();
+      ctx.moveTo(lx + sx * ls, ly + sy * ls * 0.45);
+      ctx.lineTo(lx + sx * ls, ly + sy * ls);
+      ctx.lineTo(lx + sx * ls * 0.45, ly + sy * ls);
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.arc(lx, ly, 2.2, 0, Math.PI * 2);
+    ctx.fillStyle = mixWhite(color, 0.6);
+    ctx.fill();
+  }
+
+  /* Error: łuki zakłóceń */
+  if (currentState === 'error') {
+    for (var ei = 0; ei < 5; ei++) {
+      var er = R * (0.25 + 0.16 * ei) + Math.sin(time * 21 + ei * 2.4) * 3;
+      var ea = time * (0.7 + ei * 0.23) + ei * 1.9;
+      ctx.beginPath();
+      ctx.arc(0, 0, er, ea, ea + 0.7 + 0.4 * Math.sin(time * 9 + ei));
+      ctx.strokeStyle = rgba(color, 0.35 + 0.3 * Math.sin(time * 17 + ei * 3));
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+  }
+
+  /* Linie skanowania ekranu CRT */
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.10)';
+  for (var y = -R; y < R; y += 4) {
+    ctx.fillRect(-R, y, R * 2, 1);
+  }
+
+  ctx.restore(); /* koniec przycięcia do tarczy */
+
+  /* Obudowa: podwójny pierścień + podziałka namiaru co 5° */
+  ctx.beginPath();
+  ctx.arc(0, 0, R, 0, Math.PI * 2);
+  ctx.strokeStyle = rgba(color, 0.85);
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(0, 0, R * 1.045, 0, Math.PI * 2);
+  ctx.strokeStyle = rgba(color, 0.35);
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  for (var ti = 0; ti < 72; ti++) {
+    var ta = ti * Math.PI / 36 - Math.PI / 2;
+    var major = ti % 6 === 0;
+    var tIn = R * 1.045;
+    var tOut = R * (major ? 1.105 : 1.075);
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(ta) * tIn, Math.sin(ta) * tIn);
+    ctx.lineTo(Math.cos(ta) * tOut, Math.sin(ta) * tOut);
+    ctx.strokeStyle = rgba(color, major ? 0.9 : 0.4);
+    ctx.lineWidth = major ? 2 : 1;
+    ctx.stroke();
+  }
+
+  /* Opisy namiarów co 30° (000 = północ) */
+  ctx.font = '600 ' + Math.max(9, R * 0.042) + 'px Consolas, "Lucida Console", monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = rgba(color, 0.75);
+  for (var bi2 = 0; bi2 < 12; bi2++) {
+    var ba = bi2 * Math.PI / 6 - Math.PI / 2;
+    var label = ('00' + (bi2 * 30)).slice(-3);
+    ctx.fillText(label, Math.cos(ba) * R * 1.17, Math.sin(ba) * R * 1.17);
+  }
+
+  /* Kreski FFT na obwodzie, poza podziałką */
+  for (var fi2 = 0; fi2 < CFG.kreskiFFT; fi2++) {
+    var fa = fi2 / CFG.kreskiFFT * Math.PI * 2 - Math.PI / 2;
+    var fv = Math.min(1, binsSmooth[fi2]);
+    var fIn = R * 1.245;
+    var fOut = fIn + R * (0.012 + fv * 0.075);
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(fa) * fIn, Math.sin(fa) * fIn);
+    ctx.lineTo(Math.cos(fa) * fOut, Math.sin(fa) * fOut);
+    ctx.strokeStyle = rgba(color, 0.14 + fv * 0.86);
+    ctx.lineWidth = Math.max(2, R * 0.012);
+    ctx.stroke();
+  }
+
+  /* Znacznik własnej pozycji w środku */
+  var ms = R * 0.035 * (1 + 0.25 * smoothLevel);
+  ctx.beginPath();
+  ctx.moveTo(0, -ms * 1.5);
+  ctx.lineTo(ms, ms);
+  ctx.lineTo(0, ms * 0.45);
+  ctx.lineTo(-ms, ms);
+  ctx.closePath();
+  ctx.fillStyle = mixWhite(color, 0.55);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(0, 0, R * 0.055 + smoothLevel * R * 0.03, 0, Math.PI * 2);
+  ctx.strokeStyle = rgba(color, 0.35 + 0.4 * smoothLevel);
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+
+  /* Błysk success */
+  for (var gi = 0; gi < flashes.length; gi++) {
+    ctx.beginPath();
+    ctx.arc(0, 0, flashes[gi].r, 0, Math.PI * 2);
+    ctx.strokeStyle = rgba(flashes[gi].color, flashes[gi].a);
+    ctx.lineWidth = 3;
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function drawFrame(time, dt) {
+  ctx.clearRect(0, 0, W, H);
+  if (currentState === 'hidden') return;
+  drawScope(time, dt);
+}
+
+function animate(nowMs) {
+  if (!isAnimating) return;
+  if (hiddenSince !== null) {
+    if (currentState !== 'hidden') hiddenSince = null;
+    else if (performance.now() - hiddenSince > 1500) {
+      hiddenSince = null; isAnimating = false; animationFrameId = null;
+      ctx.clearRect(0, 0, W, H); return;
+    }
+  }
+  var dt = lastFrameAt ? Math.min(0.05, (nowMs - lastFrameAt) / 1000) : 0.016;
+  lastFrameAt = nowMs;
+  drawFrame(nowMs * 0.001, dt);
+  animationFrameId = requestAnimationFrame(animate);
+}
+
+function startAnimation() {
+  if (isAnimating) return;
+  isAnimating = true;
+  lastFrameAt = 0;
+  animationFrameId = requestAnimationFrame(animate);
+}
+
+function stopAnimation() {
+  // WebKitGTK never presents a frame drawn right after cancelAnimationFrame.
+  if (isAnimating && navigator.userAgent.includes('Linux')) { hiddenSince = performance.now(); return; }
+  isAnimating = false;
+  if (animationFrameId) {
+    cancelAnimationFrame(animationFrameId);
+    animationFrameId = null;
+  }
+  ctx.clearRect(0, 0, W, H);
+}
+
+function changeState(newState, data) {
+  data = data || {};
+  if (currentState === newState && !data?.errorMessage && !data?.successMessage) return;
+  console.log('State change: ' + currentState + ' -> ' + newState);
+
+  hideErrorText();
+  hideSuccessText();
+  if (newState === 'hidden') hideResponseText();
+
+  audioBuffer = [];
+  enteredFromHidden = (currentState === 'hidden' && newState !== 'hidden');
+  currentState = newState;
+  stateEnteredAt = performance.now();
+  prevLevel = 0;
+  lastPingAt = 0;
+
+  if (newState === 'error' && data.errorMessage) errorMessage = data.errorMessage;
+  if ((newState === 'success' || newState === 'connecting' || newState === 'update') && data.successMessage) {
+    successMessage = data.successMessage;
+  }
+
+  if (newState === 'hidden') {
+    pings = [];
+    flashes = [];
+    stopAnimation();
+    return;
+  }
+
+  if (newState === 'success') {
+    /* wszystkie echa zapalają się naraz + błysk pierścienia */
+    for (var i = 0; i < contacts.length; i++) contacts[i].bright = 1;
+    flashes.push({ r: Math.min(W, H) * CFG.rozmiarEkranu * 0.2, a: 0.6, color: stateColors.success });
+  }
+
+  if (newState === 'error') showErrorText(errorMessage);
+  else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+  else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+  else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+
+  if (!isAnimating) startAnimation();
+  markDemoState();
+}
+
+/* --- WebSocket (jak w oryginale) --- */
+function initWebSocket() {
+  GLaSSISTOverlay.fitArtwork(0.7);
+  GLaSSISTOverlay.connect(packet => {
+    if (packet.type === 'state_change' && packet.state !== 'responding') hideResponseText();
+    handleWebSocketMessage(packet);
+  }, () => currentState);
+}
+
+function handleWebSocketMessage(data) {
+  switch (data.type) {
+    case 'state_change':
+      changeState(data.state, data);
+      break;
+    case 'audio_data':
+      audioData = data.fft || [];
+      break;
+    case 'response_text':
+      if (responseTextEnabled) showResponseText(data.text);
+      break;
+    case 'pong':
+      break;
+    default:
+      console.log('Unknown message:', data);
+  }
+}
+
+
+window.addEventListener('resize', resize);
+
+
+/* --- Demo (?demo=1): panel stanów i symulacja głosu, bez WebSocketa --- */
+var demoVoiceOn = false;
+var demoVoiceTimer = null;
+var demoStates = [
+  ['hidden', 'hidden', {}],
+  ['listening', 'listening', {}],
+  ['processing', 'processing', {}],
+  ['responding', 'responding', {}],
+  ['connecting', 'connecting', { successMessage: 'Łączenie…' }],
+  ['success', 'success', { successMessage: 'Połączenie udane' }],
+  ['error', 'error', { errorMessage: 'Błąd połączenia z serwerem' }],
+  ['update', 'update', { successMessage: 'Dostępna nowa wersja' }]
+];
+
+function markDemoState() {
+  if (!DEMO) return;
+  var buttons = document.querySelectorAll('#demoStates button');
+  buttons.forEach(function (b) {
+    b.classList.toggle('on', b.getAttribute('data-state') === currentState);
+  });
+}
+
+function initDemo() {
+  var wrap = document.getElementById('demoStates');
+  demoStates.forEach(function (entry) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = entry[1];
+    b.setAttribute('data-state', entry[0]);
+    b.addEventListener('click', function () { changeState(entry[0], entry[2]); });
+    wrap.appendChild(b);
+  });
+  markDemoState();
+
+  var voiceBtn = document.getElementById('demoVoice');
+  voiceBtn.addEventListener('click', function () {
+    demoVoiceOn = !demoVoiceOn;
+    voiceBtn.classList.toggle('on', demoVoiceOn);
+    if (demoVoiceOn) {
+      var t0 = performance.now();
+      demoVoiceTimer = setInterval(function () {
+        var t = (performance.now() - t0) / 1000;
+        /* frazy z pauzami, jak mowa: obwiednia + widmo opadające z częstotliwością */
+        var phrase = Math.max(0, Math.sin(t * 1.15)) * (0.55 + 0.45 * Math.sin(t * 7.3));
+        var fft = [];
+        for (var i = 0; i < 32; i++) {
+          var fall = Math.exp(-i / 11);
+          var wobble = 0.55 + 0.45 * Math.sin(t * (5 + i * 0.7) + i * 1.7);
+          fft.push(Math.max(0.02, Math.min(1, phrase * fall * wobble + Math.random() * 0.08 * phrase)));
+        }
+        audioData = fft;
+      }, 50);
+    } else {
+      clearInterval(demoVoiceTimer);
+      demoVoiceTimer = null;
+      audioData = [];
+    }
+  });
+
+  var captionBtn = document.getElementById('demoCaption');
+  captionBtn.addEventListener('click', function () {
+    if (currentResponseText) {
+      hideResponseText();
+      captionBtn.classList.remove('on');
+    } else {
+      showResponseText('Jasne, już sprawdzam. Daj mi chwilę.');
+      captionBtn.classList.add('on');
+    }
+  });
+
+  /* podgląd od razu pokazuje ekran w stanie listening */
+  changeState('listening', {});
+}
+
+window.addEventListener('load', function () {
+  resize();
+  if (DEMO) {
+    initDemo();
+  } else {
+    initWebSocket();
+  }
+});
+</script>
+</body>
+</html>

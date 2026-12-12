@@ -1,0 +1,1050 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+
+<link rel="icon" href="data:," />
+<title>Oscilloscope — GLaSSIST</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  html, body { background: transparent; }
+  body {
+    overflow: hidden;
+    -webkit-app-region: drag;
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+  }
+
+  #container {
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    position: relative;
+    background: transparent;
+  }
+  #canvas { display: block; width: 100%; height: 100%; background: transparent; }
+
+  /* Teksty — jak w oryginalnym frontendzie GLaSSIST */
+  #errorText {
+    position: absolute; top: 50%; left: 50%;
+    transform: translate(-50%, -50%);
+    color: #f44336; font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(244, 67, 54, 0.8);
+    pointer-events: none; z-index: 1000; display: none;
+    max-width: 280px; line-height: 1.4;
+    background: rgba(0, 0, 0, 0.7); padding: 10px 15px;
+    border-radius: 8px; border: 1px solid #f44336;
+    animation: pulse-error 0.7s infinite alternate ease-in-out;
+  }
+  #successText {
+    position: absolute; top: 50%; left: 50%;
+    transform: translate(-50%, -50%);
+    color: #4caf50; font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(76, 175, 80, 0.8);
+    pointer-events: none; z-index: 1000; display: none;
+    max-width: 280px; line-height: 1.4;
+    background: rgba(0, 0, 0, 0.7); padding: 10px 15px;
+    border-radius: 8px; border: 1px solid #4caf50;
+  }
+  #responseText {
+    position: absolute; bottom: 20%; left: 50%;
+    transform: translateX(-50%);
+    color: #2196f3; font-size: 16px; font-weight: 500; text-align: center;
+    text-shadow: 0 0 10px rgba(33, 150, 243, 0.8);
+    pointer-events: none; z-index: 1000; display: none;
+    max-width: 80%; line-height: 1.5;
+    background: rgba(0, 0, 0, 0.8); padding: 15px 20px;
+    border-radius: 12px; border: 1px solid #2196f3;
+    animation: typewriter 0.8s ease-out;
+  }
+  @keyframes pulse-error {
+    from { opacity: 0.8; text-shadow: 0 0 10px rgba(244, 67, 54, 0.8); }
+    to   { opacity: 1.0; text-shadow: 0 0 20px rgba(244, 67, 54, 1.0); }
+  }
+  @keyframes typewriter {
+    from { opacity: 0; transform: translateX(-50%) scale(0.9); }
+    to   { opacity: 1; transform: translateX(-50%) scale(1); }
+  }
+
+  /* --- Tylko tryb demo (?demo=1): ciemne tło pracowni i panel testowy --- */
+  body.demo {
+    background:
+      radial-gradient(ellipse 85% 55% at 50% 40%, rgba(46, 160, 90, 0.13), transparent 65%),
+      linear-gradient(rgba(90, 200, 140, 0.05) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(90, 200, 140, 0.05) 1px, transparent 1px),
+      #050807;
+    background-size: auto, 44px 44px, 44px 44px, auto;
+  }
+  #demoPanel {
+    display: none;
+    position: absolute; left: 50%; z-index: 2000;
+    bottom: calc(14px + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)));
+    transform: translateX(-50%);
+    width: min(680px, calc(100vw - 20px));
+    padding: 10px 12px;
+    background: rgba(4, 14, 9, 0.88);
+    border: 1px solid rgba(76, 220, 140, 0.4);
+    border-radius: 10px;
+    box-shadow: 0 0 24px rgba(46, 200, 110, 0.18);
+    -webkit-app-region: no-drag;
+  }
+  body.demo #demoPanel { display: block; }
+  #demoPanel .row { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
+  #demoPanel .row + .row { margin-top: 6px; }
+  #demoPanel button {
+    min-height: 36px; padding: 6px 12px;
+    font: 600 13px 'Segoe UI', Tahoma, sans-serif;
+    color: #c9f5da; background: rgba(10, 60, 34, 0.55);
+    border: 1px solid rgba(76, 220, 140, 0.45); border-radius: 6px;
+    cursor: pointer;
+  }
+  #demoPanel button:hover { background: rgba(16, 95, 52, 0.65); }
+  #demoPanel button.on { background: rgba(76, 220, 140, 0.85); color: #04150b; }
+  #demoPanel .hint {
+    margin-top: 8px; text-align: center;
+    font-size: 12px; color: rgba(185, 240, 205, 0.75);
+  }
+</style>
+</head>
+<body>
+<div id="container">
+  <canvas id="canvas"></canvas>
+  <div id="errorText"></div>
+  <div id="successText"></div>
+  <div id="responseText"></div>
+
+  <div id="demoPanel" aria-label="Panel testowy motywu Oscyloskop">
+    <div class="row" id="demoStates"></div>
+    <div class="row">
+      <button type="button" id="demoVoice">Symulacja głosu</button>
+      <button type="button" id="demoCaption">Napis odpowiedzi</button>
+    </div>
+    <p class="hint">Demo motywu Oscyloskop — bez serwera nakładka startuje w stanie hidden (przezroczysta) i czeka na GLaSSIST na ws://localhost:8765.</p>
+  </div>
+</div>
+
+<script src="theme-runtime.js"></script>
+<script>
+'use strict';
+/* Motyw Oscyloskop (ekran CRT, figura Lissajous) dla nakładki GLaSSIST.
+   Protokół, stany, kolory, teksty i normalizacja audio: 1:1 z oryginalnego
+   frontend/index.html. Zmieniona jest tylko warstwa rysowania. */
+
+var DEMO = /[?&]demo=1(?:&|$)/.test(window.location.search);
+if (DEMO) document.body.classList.add('demo');
+
+var canvas = document.getElementById('canvas');
+var ctx = canvas.getContext('2d');
+
+/* Warstwa poświaty fosforu: wiązka dopisuje tu ślad, który zanika co klatkę */
+var persCanvas = document.createElement('canvas');
+var persCtx = persCanvas.getContext('2d');
+
+var currentState = 'hidden';
+var audioData = [];
+var isAnimating = false;
+var animationFrameId = null;
+var errorMessage = '';
+var successMessage = '';
+var responseTextEnabled = true;
+var currentResponseText = '';
+var responseTextTimeout = null;
+
+/* Normalizacja audio — bez zmian względem oryginału */
+var audioBuffer = [];
+var AUDIO_BUFFER_SIZE = 5;
+var audioBaseline = 0.15;
+var audioMax = 0.5;
+var audioHistory = [];
+var HISTORY_SIZE = 100;
+
+/* Kolory stanów — bez zmian względem oryginału */
+var stateColors = {
+  hidden:     '#000000',
+  listening:  '#4fc3f7',
+  processing: '#ff9800',
+  responding: '#9c27b0',
+  error:      '#f44336',
+  success:    '#4caf50',
+  connecting: '#ffeb3b',
+  update:     '#00e5ff'
+};
+
+/* --- Konfiguracja motywu (tylko wygląd, protokół bez zmian) --- */
+var CFG = {
+  szerokoscObudowy: 0.86,  // szerokość oscyloskopu względem szerokości okna
+  proporcje: 1.28,         // proporcje obudowy (szerokość / wysokość)
+  czasWlaczaniaMs: 300,    // rozświetlenie ekranu CRT po wake wordzie
+  siatka: { kolumny: 10, wiersze: 8 },  // podziałka pomiarowa jak w prawdziwym oscyloskopie
+  /* Proporcje a:b figury Lissajous, od najprostszej do najbardziej złożonej;
+     listening wybiera je z centroidu widma głosu */
+  proporcjeFigury: [[1, 1], [5, 4], [3, 2], [2, 1], [4, 3], [5, 3], [3, 1]],
+  zanikFosforu: 0.055,     // ile poświaty gaśnie na klatkę (60 fps)
+  znieksztalcenie: 0.10    // siła falowania figury od binów FFT
+};
+
+/* --- Stan rysowania --- */
+var W = 0, H = 0, DPR = 1;
+var lastFrameAt = 0;
+var stateEnteredAt = 0;
+var enteredFromHidden = false;
+var smoothLevel = 0;
+var prevLevel = 0;
+var accentCooldownUntil = 0;
+var bloom = 0;                       // rozbłysk fosforu na akcencie głosu
+var binsSmooth = new Array(32).fill(0);
+var centroidSmooth = 0.18;           // wygładzony centroid widma (0..1)
+var ratioA = 3, ratioB = 2;          // bieżące proporcje figury (płyną do celu)
+var targetA = 3, targetB = 2;
+var phase = Math.PI / 2;             // przesunięcie fazowe δ figury
+var beamU = 0;                       // położenie wiązki na krzywej (parametr u)
+var ampSmooth = 0.7;                 // wygładzona amplituda figury
+var hiddenSince = null;
+var reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+var U_MAX = Math.PI * 4;             // zakres parametru krzywej (dwa obiegi)
+
+function hexToRgb(hex) {
+  return {
+    r: parseInt(hex.slice(1, 3), 16),
+    g: parseInt(hex.slice(3, 5), 16),
+    b: parseInt(hex.slice(5, 7), 16)
+  };
+}
+function rgba(hex, a) {
+  var c = hexToRgb(hex);
+  return 'rgba(' + c.r + ',' + c.g + ',' + c.b + ',' + a + ')';
+}
+function mixWhite(hex, t) {
+  var c = hexToRgb(hex);
+  var r = Math.round(c.r + (255 - c.r) * t);
+  var g = Math.round(c.g + (255 - c.g) * t);
+  var b = Math.round(c.b + (255 - c.b) * t);
+  return 'rgb(' + r + ',' + g + ',' + b + ')';
+}
+function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth;
+  H = window.innerHeight;
+  canvas.width = Math.round(W * DPR);
+  canvas.height = Math.round(H * DPR);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  persCanvas.width = canvas.width;
+  persCanvas.height = canvas.height;
+  persCtx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  if (!isAnimating) drawFrame(performance.now() * 0.001, 0);
+}
+
+/* --- Teksty (jak w oryginale) --- */
+function showErrorText(message) {
+  var el = document.getElementById('errorText');
+  if (el && message) { el.textContent = message; el.style.display = 'block'; }
+}
+function hideErrorText() {
+  var el = document.getElementById('errorText');
+  if (el) el.style.display = 'none';
+}
+function showSuccessText(message, color) {
+  color = color || '#4caf50';
+  var el = document.getElementById('successText');
+  if (el && message) {
+    el.textContent = message;
+    el.style.color = color;
+    el.style.textShadow = '0 0 10px ' + color + '88';
+    el.style.display = 'block';
+  }
+}
+function hideSuccessText() {
+  var el = document.getElementById('successText');
+  if (el) el.style.display = 'none';
+}
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  var el = document.getElementById('responseText');
+  if (el) {
+    if (responseTextTimeout) clearTimeout(responseTextTimeout);
+    el.textContent = text;
+    el.style.display = 'block';
+    currentResponseText = text;
+  }
+}
+function hideResponseText() {
+  var el = document.getElementById('responseText');
+  if (el) { el.style.display = 'none'; currentResponseText = ''; }
+  if (responseTextTimeout) { clearTimeout(responseTextTimeout); responseTextTimeout = null; }
+}
+
+/* --- Normalizacja audio (jak w oryginale) --- */
+function normalizeAudioLevel(rawLevel) {
+  var cappedLevel = Math.min(rawLevel, audioMax);
+  var range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+  if (cappedLevel < audioBaseline) {
+    return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  }
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+
+function processAudioLevel(data) {
+  if (!data || data.length === 0) return 0;
+  var avgLevel = 0, count = 0;
+  var relevantRange = Math.min(data.length, 20);
+  for (var i = 0; i < relevantRange; i++) {
+    var weight = (relevantRange - i) / relevantRange;
+    avgLevel += data[i] * weight;
+    count += weight;
+  }
+  if (count <= 0) return 0;
+  var rawLevel = avgLevel / count;
+
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+
+  if (audioHistory.length > 10) {
+    var sortedHistory = audioHistory.slice().sort(function (a, b) { return a - b; });
+    var baselineIndex = Math.floor(sortedHistory.length * 0.15);
+    var maxIndex = Math.floor(sortedHistory.length * 0.9);
+    audioBaseline = audioBaseline * 0.9 + sortedHistory[baselineIndex] * 0.1;
+    audioMax = audioMax * 0.9 + sortedHistory[maxIndex] * 0.1;
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+
+  var normalizedLevel = normalizeAudioLevel(rawLevel);
+  audioBuffer.push(normalizedLevel);
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+
+  var smoothedLevel = 0;
+  for (var j = 0; j < audioBuffer.length; j++) smoothedLevel += audioBuffer[j];
+  smoothedLevel /= audioBuffer.length;
+  return smoothedLevel;
+}
+
+/* Parametry stanu — odpowiednik switcha z updateAnimation() oryginału:
+   listening/responding: tryb audio; processing: puls 2.0; error: 6.0;
+   connecting: 1.0; success: stała jasność (audioLevel 0.8); update: 4.5. */
+function stateParams(time, audioLevel) {
+  switch (currentState) {
+    case 'listening':
+      /* figura zmienia proporcje z widmem, jasność i faza płyną z głosem */
+      return { pulse: 0.7 + audioLevel * 0.3, level: audioLevel,
+               amp: 0.70 + audioLevel * 0.36, phaseSpeed: 0.22 + audioLevel * 0.85,
+               beamPeriod: 0.85 - audioLevel * 0.30, dim: 1, fade: CFG.zanikFosforu };
+    case 'responding':
+      /* amplituda rośnie z głosem wyraźniej, proporcje zmieniają się co kilka sekund */
+      return { pulse: 0.7 + audioLevel * 0.3, level: audioLevel,
+               amp: 0.64 + audioLevel * 0.48, phaseSpeed: 0.65 + audioLevel * 1.1,
+               beamPeriod: 0.68 - audioLevel * 0.22, dim: 1, fade: CFG.zanikFosforu };
+    case 'processing':
+      /* stabilna figura 3:2, faza płynie równym tempem */
+      return { pulse: 0.6 + 0.4 * Math.sin(time * 2.0), level: 0.45,
+               amp: 0.88 + 0.07 * Math.sin(time * 2.0), phaseSpeed: 0.55,
+               beamPeriod: 0.8, dim: 1, fade: 0.042 };
+    case 'error':
+      return { pulse: 0.6 + 0.4 * Math.sin(time * 6.0), level: 0.5,
+               amp: 0.85, phaseSpeed: 0, beamPeriod: 0.45, dim: 1, fade: 0.16 };
+    case 'connecting':
+      /* wiązka zapala się powoli, figura mała i przygaszona */
+      return { pulse: 0.6 + 0.4 * Math.sin(time * 1.0), level: 0.35,
+               amp: 0.40, phaseSpeed: 0.18, beamPeriod: 1.7, dim: 0.62, fade: 0.03 };
+    case 'success':
+      return { pulse: 0.7 + 0.8 * 0.3, level: 0.8,
+               amp: 0.92, phaseSpeed: 0.12, beamPeriod: 0.7, dim: 1, fade: 0.045 };
+    case 'update':
+      return { pulse: 0.6 + 0.4 * Math.sin(time * 4.5), level: 0.55,
+               amp: 0.90, phaseSpeed: 1.3, beamPeriod: 0.55, dim: 1, fade: 0.05 };
+    default:
+      return { pulse: 0, level: 0, amp: 0, phaseSpeed: 0, beamPeriod: 1, dim: 1, fade: 0.1 };
+  }
+}
+
+/* Geometria obudowy i ekranu; w demo scena ustępuje miejsca panelowi */
+function scopeGeometry() {
+  var availH = DEMO ? Math.max(220, H - 168) : H;
+  var outerW = Math.min(W * CFG.szerokoscObudowy, availH * CFG.proporcje * 0.86);
+  var outerH = outerW / CFG.proporcje;
+  var cx = W / 2;
+  var cy = DEMO ? availH / 2 + 6 : H / 2;
+  var bezel = outerW * 0.045;
+  var bottomPad = outerW * 0.082;
+  return {
+    cx: cx, cy: cy, outerW: outerW, outerH: outerH,
+    ox: cx - outerW / 2, oy: cy - outerH / 2,
+    bezel: bezel, bottomPad: bottomPad,
+    gx: cx - outerW / 2 + bezel,
+    gy: cy - outerH / 2 + bezel,
+    gw: outerW - bezel * 2,
+    gh: outerH - bezel - bottomPad
+  };
+}
+
+function roundRectPath(c, x, y, w, h, r) {
+  c.beginPath();
+  c.moveTo(x + r, y);
+  c.arcTo(x + w, y, x + w, y + h, r);
+  c.arcTo(x + w, y + h, x, y + h, r);
+  c.arcTo(x, y + h, x, y, r);
+  c.arcTo(x, y, x + w, y, r);
+  c.closePath();
+}
+
+/* Punkt figury Lissajous dla parametru u; biny FFT falują krawędź,
+   error dokłada szum. g = geometria, amp = amplituda 0..~1.1 */
+function curvePoint(u, g, amp, distort, noise) {
+  var x = Math.sin(ratioA * u + phase);
+  var y = Math.sin(ratioB * u);
+  if (distort > 0) {
+    var pos = ((u / U_MAX) % 1 + 1) % 1;
+    var binPos = pos * 31;
+    var bi = Math.floor(binPos);
+    var frac = binPos - bi;
+    var binVal = binsSmooth[bi] * (1 - frac) + binsSmooth[Math.min(31, bi + 1)] * frac;
+    var scale = 1 + (binVal - 0.22) * distort;
+    x *= scale;
+    y *= scale;
+  }
+  if (noise > 0) {
+    x += (Math.random() - 0.5) * noise;
+    y += (Math.random() - 0.5) * noise;
+  }
+  return {
+    x: g.cx + x * g.gw * 0.40 * amp,
+    y: (g.gy + g.gh / 2) - y * g.gh * 0.40 * amp
+  };
+}
+
+function drawScope(time, dt) {
+  var color = stateColors[currentState] || stateColors.hidden;
+  var audioLevel = (GLaSSISTOverlay.level ?? processAudioLevel(audioData));
+  var p = stateParams(time, audioLevel);
+  var motion = reducedMotion ? 0.3 : 1;
+  var nowMs = performance.now();
+  var stateAge = (nowMs - stateEnteredAt) / 1000;
+
+  smoothLevel += (p.level - smoothLevel) * Math.min(1, dt * 14);
+  bloom = Math.max(0, bloom - dt * 3.2);
+
+  /* Biny FFT wygładzone + centroid widma do wyboru proporcji figury */
+  var binSum = 0, binWeighted = 0;
+  for (var bi = 0; bi < 32; bi++) {
+    var target = (audioData && audioData[bi]) || 0;
+    binsSmooth[bi] += (target - binsSmooth[bi]) * Math.min(1, dt * 18);
+    binSum += binsSmooth[bi];
+    binWeighted += binsSmooth[bi] * bi;
+  }
+  /* centroid tylko przy realnym głosie — w ciszy płaska podłoga FFT
+     ciągnęłaby go w stronę wysokich częstotliwości */
+  if (binSum > 0.05 && audioLevel > 0.20) {
+    var centroid = (binWeighted / binSum) / 31;
+    centroidSmooth += (centroid - centroidSmooth) * Math.min(1, dt * 3.5);
+  }
+
+  /* Akcent głosu: nagły skok poziomu -> rozbłysk fosforu */
+  if ((currentState === 'listening' || currentState === 'responding') &&
+      audioLevel - prevLevel > 0.16 && audioLevel > 0.45 &&
+      nowMs > accentCooldownUntil) {
+    accentCooldownUntil = nowMs + 260;
+    bloom = 1;
+  }
+  prevLevel = audioLevel;
+
+  /* Cele proporcji figury per stan */
+  var ratios = CFG.proporcjeFigury;
+  if (currentState === 'listening') {
+    /* jaśniejsze widmo (wyższy centroid) = bardziej złożona figura */
+    var idx = Math.round(clamp((centroidSmooth - 0.10) / 0.32, 0, 1) * (ratios.length - 1));
+    targetA = ratios[idx][0]; targetB = ratios[idx][1];
+  } else if (currentState === 'responding') {
+    var cycle = [2, 3, 1, 4, 0, 5];
+    var ci = cycle[Math.floor(stateAge / 2.6) % cycle.length];
+    targetA = ratios[ci][0]; targetB = ratios[ci][1];
+  } else if (currentState === 'processing' || currentState === 'success') {
+    targetA = 3; targetB = 2;
+  } else if (currentState === 'connecting') {
+    targetA = 1; targetB = 1;
+  } else if (currentState === 'update') {
+    var ui = Math.floor(stateAge / 0.9) % ratios.length;
+    targetA = ratios[ui][0]; targetB = ratios[ui][1];
+  } else if (currentState === 'error' && !reducedMotion && Math.random() < dt * 2.2) {
+    var ei = Math.floor(Math.random() * ratios.length);
+    targetA = ratios[ei][0]; targetB = ratios[ei][1];
+  }
+  var ratioLerp = Math.min(1, dt * (currentState === 'error' ? 7 : 2.4));
+  ratioA += (targetA - ratioA) * ratioLerp;
+  ratioB += (targetB - ratioB) * ratioLerp;
+
+  /* Faza: płynie per stan; success domyka do stabilnej figury, connecting
+     powoli otwiera linię w elipsę */
+  if (currentState === 'success') {
+    var targetPhase = Math.round((phase - Math.PI / 2) / (Math.PI * 2)) * Math.PI * 2 + Math.PI / 2;
+    phase += (targetPhase - phase) * Math.min(1, dt * 3);
+  } else if (currentState === 'connecting') {
+    phase += (Math.PI / 2 + Math.sin(time * 0.45) * 0.85 - phase) * Math.min(1, dt * 1.6);
+  } else if (currentState === 'error' && !reducedMotion) {
+    if (Math.random() < dt * 9) phase += (Math.random() - 0.5) * 1.4;
+  } else {
+    phase += p.phaseSpeed * motion * dt;
+  }
+
+  /* Amplituda: connecting rośnie od zera przez pierwsze sekundy */
+  var ampTarget = p.amp;
+  if (currentState === 'connecting') {
+    ampTarget *= 0.35 + 0.65 * clamp(stateAge / 2.4, 0, 1);
+  }
+  ampSmooth += (ampTarget - ampSmooth) * Math.min(1, dt * 7);
+  var amp = ampSmooth;
+  var flicker = 1;
+  if (currentState === 'error' && !reducedMotion) {
+    if (Math.random() < 0.10) flicker = 0.4;
+    if (Math.random() < 0.16) amp *= 0.55 + Math.random() * 0.3; /* zapadanie figury */
+  }
+
+  /* Włączenie CRT po wake wordzie: obraz rozwija się z poziomej linii */
+  var boot = 1;
+  if (enteredFromHidden) {
+    boot = Math.min(1, (nowMs - stateEnteredAt) / CFG.czasWlaczaniaMs);
+  }
+  var bootEase = 1 - Math.pow(1 - boot, 3);
+  var alpha = flicker * p.dim;
+  var glow = (0.55 + p.pulse * 0.65) * alpha;
+
+  var g = scopeGeometry();
+  var glassCx = g.cx, glassCy = g.gy + g.gh / 2;
+  var cornerR = g.outerW * 0.035;
+  var glassR = g.gw * 0.045;
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  /* --- Obudowa --- */
+  var bezelGrad = ctx.createLinearGradient(g.ox, g.oy, g.ox, g.oy + g.outerH);
+  bezelGrad.addColorStop(0, '#232729');
+  bezelGrad.addColorStop(0.5, '#141719');
+  bezelGrad.addColorStop(1, '#0b0d0e');
+  roundRectPath(ctx, g.ox, g.oy, g.outerW, g.outerH, cornerR);
+  ctx.fillStyle = bezelGrad;
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.10)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  /* poświata koloru stanu na krawędzi obudowy */
+  ctx.strokeStyle = rgba(color, 0.22 * glow);
+  ctx.lineWidth = Math.max(1.5, g.outerW * 0.004);
+  ctx.shadowColor = rgba(color, 0.8);
+  ctx.shadowBlur = g.outerW * 0.05 * glow;
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+
+  /* Śruby w rogach obudowy */
+  var screwOff = g.bezel * 0.52;
+  var screwR = Math.max(2.2, g.outerW * 0.008);
+  var screws = [
+    [g.ox + screwOff, g.oy + screwOff],
+    [g.ox + g.outerW - screwOff, g.oy + screwOff],
+    [g.ox + screwOff, g.oy + g.outerH - screwOff],
+    [g.ox + g.outerW - screwOff, g.oy + g.outerH - screwOff]
+  ];
+  screws.forEach(function (s, i) {
+    ctx.beginPath();
+    ctx.arc(s[0], s[1], screwR, 0, Math.PI * 2);
+    ctx.fillStyle = '#2c3033';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,0.55)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    var a = i * 1.1 + 0.6;
+    ctx.beginPath();
+    ctx.moveTo(s[0] - Math.cos(a) * screwR * 0.7, s[1] - Math.sin(a) * screwR * 0.7);
+    ctx.lineTo(s[0] + Math.cos(a) * screwR * 0.7, s[1] + Math.sin(a) * screwR * 0.7);
+    ctx.strokeStyle = 'rgba(0,0,0,0.7)';
+    ctx.stroke();
+  });
+
+  /* Podpis i dioda zasilania na dolnej listwie obudowy */
+  var labelSize = clamp(g.outerW * 0.026, 8, 13);
+  ctx.font = '600 ' + labelSize + 'px Consolas, "Lucida Console", monospace';
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = 'rgba(190,200,195,0.55)';
+  ctx.fillText('X Y · L I S S A J O U S', g.gx + 2, g.gy + g.gh + g.bottomPad / 2);
+  var ledX = g.gx + g.gw - labelSize * 0.7;
+  var ledY = g.gy + g.gh + g.bottomPad / 2;
+  ctx.beginPath();
+  ctx.arc(ledX, ledY, Math.max(2.4, labelSize * 0.30), 0, Math.PI * 2);
+  ctx.fillStyle = rgba(color, 0.35 + 0.65 * glow);
+  ctx.shadowColor = rgba(color, 1);
+  ctx.shadowBlur = 10 * glow;
+  ctx.fill();
+  ctx.shadowBlur = 0;
+
+  /* --- Szkło ekranu --- */
+  ctx.save();
+  roundRectPath(ctx, g.gx, g.gy, g.gw, g.gh, glassR);
+  ctx.clip();
+
+  var glassGrad = ctx.createRadialGradient(
+    glassCx, glassCy, g.gh * 0.1, glassCx, glassCy, g.gw * 0.72);
+  glassGrad.addColorStop(0, '#0b1712');
+  glassGrad.addColorStop(0.62, '#060d0a');
+  glassGrad.addColorStop(1, '#020403');
+  ctx.fillStyle = glassGrad;
+  ctx.fillRect(g.gx, g.gy, g.gw, g.gh);
+  /* lekka domieszka koloru stanu w szkle */
+  ctx.fillStyle = rgba(color, 0.05 * glow + bloom * 0.05);
+  ctx.fillRect(g.gx, g.gy, g.gw, g.gh);
+
+  /* Zawartość ekranu rozwija się w pionie przy włączeniu CRT */
+  ctx.save();
+  ctx.translate(glassCx, glassCy);
+  ctx.scale(1, Math.max(0.012, bootEase));
+  ctx.translate(-glassCx, -glassCy);
+
+  /* Siatka pomiarowa 10×8 z kreskami na osiach środkowych */
+  var gridX = g.gx + g.gw * 0.055;
+  var gridY = g.gy + g.gh * 0.07;
+  var gridW = g.gw * 0.89;
+  var gridH = g.gh * 0.86;
+  var cols = CFG.siatka.kolumny, rows = CFG.siatka.wiersze;
+  ctx.lineWidth = 1;
+  for (var gxI = 0; gxI <= cols; gxI++) {
+    var gxPos = gridX + gridW * gxI / cols;
+    var isCenterX = gxI === cols / 2;
+    ctx.beginPath();
+    ctx.moveTo(gxPos, gridY);
+    ctx.lineTo(gxPos, gridY + gridH);
+    ctx.strokeStyle = rgba(color, (isCenterX ? 0.30 : 0.13) * alpha);
+    ctx.stroke();
+  }
+  for (var gyI = 0; gyI <= rows; gyI++) {
+    var gyPos = gridY + gridH * gyI / rows;
+    var isCenterY = gyI === rows / 2;
+    ctx.beginPath();
+    ctx.moveTo(gridX, gyPos);
+    ctx.lineTo(gridX + gridW, gyPos);
+    ctx.strokeStyle = rgba(color, (isCenterY ? 0.30 : 0.13) * alpha);
+    ctx.stroke();
+  }
+  /* kreski co 0,2 działki na osiach */
+  var tickLen = g.gh * 0.016;
+  ctx.strokeStyle = rgba(color, 0.34 * alpha);
+  ctx.beginPath();
+  for (var tI = 0; tI <= cols * 5; tI++) {
+    if (tI % 5 === 0) continue;
+    var tx = gridX + gridW * tI / (cols * 5);
+    ctx.moveTo(tx, glassCy - tickLen);
+    ctx.lineTo(tx, glassCy + tickLen);
+  }
+  for (var tJ = 0; tJ <= rows * 5; tJ++) {
+    if (tJ % 5 === 0) continue;
+    var ty = gridY + gridH * tJ / (rows * 5);
+    ctx.moveTo(glassCx - tickLen, ty);
+    ctx.lineTo(glassCx + tickLen, ty);
+  }
+  ctx.stroke();
+  ctx.strokeStyle = rgba(color, 0.36 * alpha);
+  ctx.lineWidth = 1.2;
+  ctx.strokeRect(gridX, gridY, gridW, gridH);
+
+  var distort = (currentState === 'listening' || currentState === 'responding')
+    ? CFG.znieksztalcenie * (0.35 + smoothLevel) : 0;
+  var noise = (currentState === 'error' && !reducedMotion) ? 0.13 : 0;
+
+  /* Cała figura jako blada poświata fosforu pod wiązką */
+  ctx.beginPath();
+  var steps = 260;
+  for (var sI = 0; sI <= steps; sI++) {
+    var pt = curvePoint(U_MAX * sI / steps, g, amp, distort, noise);
+    if (sI === 0) ctx.moveTo(pt.x, pt.y); else ctx.lineTo(pt.x, pt.y);
+  }
+  ctx.strokeStyle = rgba(color, (0.16 + 0.20 * glow) * alpha);
+  ctx.lineWidth = Math.max(1.4, g.gw * 0.0045);
+  ctx.shadowColor = rgba(color, 0.9);
+  ctx.shadowBlur = g.gw * 0.02 * glow;
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+
+  ctx.restore(); /* koniec rozwijania CRT */
+
+  /* Ślad wiązki z poświatą: gaśnie na warstwie fosforu, wiązka dopisuje odcinek */
+  if (boot >= 1) {
+    var fadeAlpha = clamp(p.fade * dt * 60, 0, 0.6);
+    persCtx.save();
+    persCtx.globalCompositeOperation = 'destination-out';
+    persCtx.fillStyle = 'rgba(0,0,0,' + fadeAlpha + ')';
+    persCtx.fillRect(0, 0, W, H);
+    persCtx.restore();
+
+    var beamSpeed = U_MAX / Math.max(0.2, p.beamPeriod) * motion;
+    var prevU = beamU;
+    beamU += beamSpeed * dt;
+    if (beamU >= U_MAX) { beamU -= U_MAX; prevU = beamU - beamSpeed * dt; }
+
+    persCtx.save();
+    persCtx.lineCap = 'round';
+    persCtx.lineJoin = 'round';
+    persCtx.beginPath();
+    var segSteps = Math.max(2, Math.ceil((beamU - prevU) / 0.045));
+    for (var bI = 0; bI <= segSteps; bI++) {
+      var bu = prevU + (beamU - prevU) * bI / segSteps;
+      var bp = curvePoint(bu, g, amp, distort, noise);
+      if (bI === 0) persCtx.moveTo(bp.x, bp.y); else persCtx.lineTo(bp.x, bp.y);
+    }
+    persCtx.strokeStyle = rgba(color, 0.92 * alpha);
+    persCtx.lineWidth = Math.max(1.8, g.gw * 0.0055) * (1 + smoothLevel * 0.45 + bloom * 0.7);
+    persCtx.shadowColor = rgba(color, 1);
+    persCtx.shadowBlur = g.gw * 0.035 * (0.6 + glow);
+    persCtx.stroke();
+    persCtx.restore();
+
+    ctx.drawImage(persCanvas, 0, 0, W, H);
+
+    /* Głowa wiązki: jasny punkt z halo */
+    var head = curvePoint(beamU, g, amp, distort, 0);
+    var headR = Math.max(2.2, g.gw * 0.008) * (1 + bloom * 0.8);
+    var headGrad = ctx.createRadialGradient(head.x, head.y, 0, head.x, head.y, headR * 4.2);
+    headGrad.addColorStop(0, 'rgba(255,255,255,' + (0.95 * alpha) + ')');
+    headGrad.addColorStop(0.28, rgba(color, 0.75 * alpha));
+    headGrad.addColorStop(1, rgba(color, 0));
+    ctx.beginPath();
+    ctx.arc(head.x, head.y, headR * 4.2, 0, Math.PI * 2);
+    ctx.fillStyle = headGrad;
+    ctx.fill();
+  } else {
+    /* linia startowa CRT, zanim obraz się rozwinie */
+    ctx.beginPath();
+    ctx.moveTo(g.gx + g.gw * 0.08, glassCy);
+    ctx.lineTo(g.gx + g.gw * 0.92, glassCy);
+    ctx.strokeStyle = rgba(color, (1 - bootEase) * 0.9 + 0.15);
+    ctx.lineWidth = 2;
+    ctx.shadowColor = rgba(color, 1);
+    ctx.shadowBlur = 14;
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+  }
+
+  /* Rozbłysk akcentu / wejścia w success i update */
+  var flash = bloom * 0.22;
+  if (currentState === 'success' || currentState === 'update') {
+    flash += Math.max(0, 1 - stateAge / 0.65);
+  }
+  if (flash > 0.01) {
+    var flashGrad = ctx.createRadialGradient(
+      glassCx, glassCy, 0, glassCx, glassCy, g.gw * 0.55);
+    flashGrad.addColorStop(0, rgba(color, clamp(flash, 0, 1) * 0.34 * alpha));
+    flashGrad.addColorStop(1, rgba(color, 0));
+    ctx.fillStyle = flashGrad;
+    ctx.fillRect(g.gx, g.gy, g.gw, g.gh);
+    if (currentState === 'success' || currentState === 'update') {
+      var ringT = clamp(stateAge / 0.65, 0, 1);
+      ctx.beginPath();
+      ctx.arc(glassCx, glassCy, g.gh * (0.12 + ringT * 0.42), 0, Math.PI * 2);
+      ctx.strokeStyle = rgba(color, (1 - ringT) * 0.65 * alpha);
+      ctx.lineWidth = Math.max(1.5, g.gw * 0.005);
+      ctx.shadowColor = rgba(color, 1);
+      ctx.shadowBlur = 12 * (1 - ringT);
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+    }
+  }
+
+  /* Error: poziome rozdarcia obrazu */
+  if (currentState === 'error' && !reducedMotion) {
+    for (var tear = 0; tear < 3; tear++) {
+      if (Math.random() < 0.4) {
+        var tearY = g.gy + Math.random() * g.gh;
+        ctx.beginPath();
+        ctx.moveTo(g.gx, tearY);
+        ctx.lineTo(g.gx + g.gw, tearY);
+        ctx.strokeStyle = rgba(color, 0.20 + Math.random() * 0.25);
+        ctx.lineWidth = 1 + Math.random() * 2;
+        ctx.stroke();
+      }
+    }
+  }
+
+  /* Napisy OSD w rogach ekranu, jak w oscyloskopie z odczytem cyfrowym */
+  var osdSize = clamp(g.gw * 0.030, 9, 15);
+  ctx.font = '600 ' + osdSize + 'px Consolas, "Lucida Console", monospace';
+  ctx.textBaseline = 'middle';
+  ctx.shadowColor = rgba(color, 0.9);
+  ctx.shadowBlur = 6 * glow;
+  ctx.fillStyle = rgba(color, 0.78 * alpha);
+  var osdPad = g.gw * 0.035;
+  ctx.textAlign = 'left';
+  ctx.fillText('XY MODE', g.gx + osdPad, g.gy + osdSize * 1.05);
+  ctx.fillText('CH1 1.0V/div', g.gx + osdPad, g.gy + g.gh - osdSize * 1.05);
+  ctx.textAlign = 'right';
+  var trigText;
+  if (currentState === 'processing') {
+    trigText = (Math.sin(time * 4.4) > -0.2) ? 'TRIG SEARCH' : '';
+  } else if (currentState === 'connecting') {
+    trigText = 'NO SIGNAL';
+  } else if (currentState === 'error') {
+    trigText = 'TRIG LOST';
+  } else if (currentState === 'listening' || currentState === 'responding') {
+    trigText = smoothLevel > 0.28 ? "TRIG'D" : 'TRIG?';
+  } else {
+    trigText = "TRIG'D";
+  }
+  if (trigText) ctx.fillText(trigText, g.gx + g.gw - osdPad, g.gy + osdSize * 1.05);
+  var ratioText = (Math.abs(ratioA - targetA) < 0.06 && Math.abs(ratioB - targetB) < 0.06)
+    ? 'a:b ' + targetA + ':' + targetB
+    : 'a:b ' + ratioA.toFixed(1) + ':' + ratioB.toFixed(1);
+  ctx.fillText(ratioText, g.gx + g.gw - osdPad, g.gy + g.gh - osdSize * 1.05);
+  ctx.shadowBlur = 0;
+
+  /* Linie skanowania i winieta szkła */
+  ctx.fillStyle = 'rgba(0,0,0,0.16)';
+  for (var scanY = g.gy + 2; scanY < g.gy + g.gh; scanY += 4) {
+    ctx.fillRect(g.gx, scanY, g.gw, 1);
+  }
+  var vignette = ctx.createRadialGradient(
+    glassCx, glassCy, g.gh * 0.42, glassCx, glassCy, g.gw * 0.70);
+  vignette.addColorStop(0, 'rgba(0,0,0,0)');
+  vignette.addColorStop(1, 'rgba(0,0,0,0.52)');
+  ctx.fillStyle = vignette;
+  ctx.fillRect(g.gx, g.gy, g.gw, g.gh);
+
+  /* Odbicie światła na szkle */
+  var refl = ctx.createLinearGradient(g.gx, g.gy, g.gx + g.gw * 0.75, g.gy + g.gh);
+  refl.addColorStop(0, 'rgba(255,255,255,0.055)');
+  refl.addColorStop(0.45, 'rgba(255,255,255,0.012)');
+  refl.addColorStop(0.62, 'rgba(255,255,255,0)');
+  ctx.fillStyle = refl;
+  ctx.fillRect(g.gx, g.gy, g.gw, g.gh);
+
+  ctx.restore(); /* koniec przycięcia do szkła */
+
+  /* Wewnętrzny cień ramki wokół szkła */
+  roundRectPath(ctx, g.gx, g.gy, g.gw, g.gh, glassR);
+  ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+  ctx.lineWidth = Math.max(2, g.outerW * 0.006);
+  ctx.stroke();
+  roundRectPath(ctx, g.gx - 1.5, g.gy - 1.5, g.gw + 3, g.gh + 3, glassR + 2);
+  ctx.strokeStyle = 'rgba(255,255,255,0.07)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function drawFrame(time, dt) {
+  ctx.clearRect(0, 0, W, H);
+  if (currentState === 'hidden') return;
+  drawScope(time, dt);
+}
+
+function animate() {
+  if (!isAnimating) return;
+
+  /* Linux/WebKitGTK: po 'hidden' rysuj przezroczyste klatki przez okres
+     łaski, żeby wyczyszczona klatka na pewno się pokazała, potem stop. */
+  if (hiddenSince !== null) {
+    if (currentState !== 'hidden') {
+      hiddenSince = null;
+    } else if (performance.now() - hiddenSince > 1500) {
+      hiddenSince = null;
+      isAnimating = false;
+      animationFrameId = null;
+      ctx.clearRect(0, 0, W, H);
+      return;
+    }
+  }
+
+  animationFrameId = requestAnimationFrame(animate);
+  var now = performance.now();
+  var dt = lastFrameAt ? Math.min(0.05, (now - lastFrameAt) / 1000) : 0.016;
+  lastFrameAt = now;
+  drawFrame(now * 0.001, dt);
+}
+
+function startAnimation() {
+  if (isAnimating) return;
+  isAnimating = true;
+  lastFrameAt = 0;
+  if (currentState !== 'hidden') {
+    if (currentState === 'error') showErrorText(errorMessage);
+    else if (currentState === 'success') showSuccessText(successMessage, '#4caf50');
+    else if (currentState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+    else if (currentState === 'update') showSuccessText(successMessage, '#00e5ff');
+  }
+  animate();
+}
+
+function stopAnimation() {
+  if (!isAnimating) return;
+  hideErrorText();
+  hideSuccessText();
+
+  if (navigator.userAgent.indexOf('Linux') !== -1) {
+    hiddenSince = performance.now();
+    return;
+  }
+
+  isAnimating = false;
+  if (animationFrameId) {
+    cancelAnimationFrame(animationFrameId);
+    animationFrameId = null;
+  }
+  ctx.clearRect(0, 0, W, H);
+}
+
+function changeState(newState, data) {
+  data = data || {};
+  if (currentState === newState && !data?.errorMessage && !data?.successMessage) return;
+  console.log('State change: ' + currentState + ' -> ' + newState);
+
+  hideErrorText();
+  hideSuccessText();
+  if (newState === 'hidden') hideResponseText();
+
+  audioBuffer = [];
+  enteredFromHidden = (currentState === 'hidden' && newState !== 'hidden');
+  currentState = newState;
+  stateEnteredAt = performance.now();
+  prevLevel = 0;
+  bloom = 0;
+
+  if (enteredFromHidden) {
+    /* świeży fosfor i wiązka od początku krzywej */
+    persCtx.clearRect(0, 0, W, H);
+    beamU = 0;
+    ampSmooth = 0.25;
+  }
+
+  if (newState === 'error' && data.errorMessage) errorMessage = data.errorMessage;
+  if ((newState === 'success' || newState === 'connecting' || newState === 'update') && data.successMessage) {
+    successMessage = data.successMessage;
+  }
+
+  if (newState === 'hidden') {
+    persCtx.clearRect(0, 0, W, H);
+    stopAnimation();
+    return;
+  }
+
+  if (newState === 'error') showErrorText(errorMessage);
+  else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+  else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+  else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+
+  if (!isAnimating) startAnimation();
+  markDemoState();
+}
+
+/* --- WebSocket (jak w oryginale) --- */
+function initWebSocket() {
+  GLaSSISTOverlay.fitArtwork(0.7);
+  GLaSSISTOverlay.connect(packet => {
+    if (packet.type === 'state_change' && packet.state !== 'responding') hideResponseText();
+    handleWebSocketMessage(packet);
+  }, () => currentState);
+}
+
+function handleWebSocketMessage(data) {
+  switch (data.type) {
+    case 'state_change':
+      changeState(data.state, data);
+      break;
+    case 'audio_data':
+      audioData = data.fft || [];
+      break;
+    case 'response_text':
+      if (responseTextEnabled) showResponseText(data.text);
+      break;
+    case 'pong':
+      break;
+    default:
+      console.log('Unknown message:', data);
+  }
+}
+
+
+window.addEventListener('resize', resize);
+
+
+/* --- Demo (?demo=1): panel stanów i symulacja głosu, bez WebSocketa --- */
+var demoVoiceOn = false;
+var demoVoiceTimer = null;
+var demoStates = [
+  ['hidden', 'hidden', {}],
+  ['listening', 'listening', {}],
+  ['processing', 'processing', {}],
+  ['responding', 'responding', {}],
+  ['connecting', 'connecting', { successMessage: 'Łączenie…' }],
+  ['success', 'success', { successMessage: 'Połączenie udane' }],
+  ['error', 'error', { errorMessage: 'Błąd połączenia z serwerem' }],
+  ['update', 'update', { successMessage: 'Dostępna nowa wersja' }]
+];
+
+function markDemoState() {
+  if (!DEMO) return;
+  var buttons = document.querySelectorAll('#demoStates button');
+  buttons.forEach(function (b) {
+    b.classList.toggle('on', b.getAttribute('data-state') === currentState);
+  });
+}
+
+function initDemo() {
+  var wrap = document.getElementById('demoStates');
+  demoStates.forEach(function (entry) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = entry[1];
+    b.setAttribute('data-state', entry[0]);
+    b.addEventListener('click', function () { changeState(entry[0], entry[2]); });
+    wrap.appendChild(b);
+  });
+  markDemoState();
+
+  var voiceBtn = document.getElementById('demoVoice');
+  voiceBtn.addEventListener('click', function () {
+    demoVoiceOn = !demoVoiceOn;
+    voiceBtn.classList.toggle('on', demoVoiceOn);
+    if (demoVoiceOn) {
+      var t0 = performance.now();
+      demoVoiceTimer = setInterval(function () {
+        var t = (performance.now() - t0) / 1000;
+        /* frazy z pauzami, jak mowa: obwiednia + widmo opadające z częstotliwością */
+        var phrase = Math.max(0, Math.sin(t * 1.15)) * (0.55 + 0.45 * Math.sin(t * 7.3));
+        var fft = [];
+        for (var i = 0; i < 32; i++) {
+          var fall = Math.exp(-i / 11);
+          var wobble = 0.55 + 0.45 * Math.sin(t * (5 + i * 0.7) + i * 1.7);
+          fft.push(Math.max(0.02, Math.min(1, phrase * fall * wobble + Math.random() * 0.08 * phrase)));
+        }
+        audioData = fft;
+      }, 50);
+    } else {
+      clearInterval(demoVoiceTimer);
+      demoVoiceTimer = null;
+      audioData = [];
+    }
+  });
+
+  var captionBtn = document.getElementById('demoCaption');
+  captionBtn.addEventListener('click', function () {
+    if (currentResponseText) {
+      hideResponseText();
+      captionBtn.classList.remove('on');
+    } else {
+      showResponseText('Jasne, już sprawdzam. Daj mi chwilę.');
+      captionBtn.classList.add('on');
+    }
+  });
+}
+
+window.addEventListener('load', function () {
+  resize();
+  if (DEMO) {
+    initDemo();
+  } else {
+    initWebSocket();
+  }
+});
+</script>
+</body>
+</html>

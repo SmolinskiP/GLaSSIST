@@ -1,0 +1,1077 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+<link rel="icon" href="data:,">
+<title>Eye — GLaSSIST</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: transparent;
+    overflow: hidden;
+    -webkit-app-region: drag;
+  }
+  html { background: transparent; }
+
+  #container {
+    width: 100vw;
+    height: 100vh;
+    position: relative;
+    background: transparent;
+  }
+  #container canvas {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    display: block;
+    background: transparent;
+  }
+
+  /* Error text */
+  #errorText {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    color: #f44336;
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    font-size: 14px;
+    font-weight: bold;
+    text-align: center;
+    text-shadow: 0 0 10px rgba(244, 67, 54, 0.8);
+    pointer-events: none;
+    z-index: 1000;
+    display: none;
+    max-width: 280px;
+    line-height: 1.4;
+    background: rgba(0, 0, 0, 0.7);
+    padding: 10px 15px;
+    border-radius: 8px;
+    border: 1px solid #f44336;
+    animation: pulse-error 0.7s infinite alternate ease-in-out;
+  }
+
+  /* Success text */
+  #successText {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    color: #4caf50;
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    font-size: 14px;
+    font-weight: bold;
+    text-align: center;
+    text-shadow: 0 0 10px rgba(76, 175, 80, 0.8);
+    pointer-events: none;
+    z-index: 1000;
+    display: none;
+    max-width: 280px;
+    line-height: 1.4;
+    background: rgba(0, 0, 0, 0.7);
+    padding: 10px 15px;
+    border-radius: 8px;
+    border: 1px solid #4caf50;
+  }
+
+  /* Response text */
+  #responseText {
+    position: absolute;
+    bottom: 20%;
+    left: 50%;
+    transform: translateX(-50%);
+    color: #2196f3;
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    font-size: 16px;
+    font-weight: 500;
+    text-align: center;
+    text-shadow: 0 0 10px rgba(33, 150, 243, 0.8);
+    pointer-events: none;
+    z-index: 1000;
+    display: none;
+    max-width: 80%;
+    line-height: 1.5;
+    background: rgba(0, 0, 0, 0.8);
+    padding: 15px 20px;
+    border-radius: 12px;
+    border: 1px solid #2196f3;
+    animation: typewriter 0.8s ease-out;
+  }
+
+  @keyframes pulse-error {
+    from { opacity: 0.8; text-shadow: 0 0 10px rgba(244, 67, 54, 0.8); }
+    to   { opacity: 1.0; text-shadow: 0 0 20px rgba(244, 67, 54, 1.0); }
+  }
+  @keyframes typewriter {
+    from { opacity: 0; transform: translateX(-50%) scale(0.9); }
+    to   { opacity: 1; transform: translateX(-50%) scale(1); }
+  }
+
+  /* --- Tryb demo (?demo=1): tło testowe + panel. Bez parametru nic z tego nie ma. --- */
+  body.demo { height: 100vh; background: #0a0d12; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  body.demo.checker {
+    background-color: #14181f;
+    background-image:
+      linear-gradient(45deg, #1d232e 25%, transparent 25%, transparent 75%, #1d232e 75%),
+      linear-gradient(45deg, #1d232e 25%, transparent 25%, transparent 75%, #1d232e 75%);
+    background-size: 28px 28px;
+    background-position: 0 0, 14px 14px;
+  }
+  body.demo.light { background: #e8ebef; }
+  body.demo #container { height: calc(100vh - 148px); }
+  #panel {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
+    -webkit-app-region: no-drag;
+    padding: 10px 14px calc(12px + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)));
+    background: rgba(13, 17, 23, .92); border-top: 1px solid #232b36; color: #c9d4e0;
+    backdrop-filter: blur(8px);
+  }
+  #panel .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: center; }
+  #panel .row + .row { margin-top: 8px; }
+  #panel button {
+    min-height: 36px; padding: 6px 12px; border-radius: 8px; cursor: pointer;
+    border: 1px solid #2b3542; background: #161c25; color: #c9d4e0; font-size: 13px;
+  }
+  #panel button:hover { border-color: #3d4a5c; }
+  #panel button[aria-pressed="true"] { background: #1f3a4d; border-color: #38bdf8; color: #eaf6ff; }
+  #panel label { font-size: 13px; color: #8fa1b5; display: flex; align-items: center; gap: 8px; min-height: 36px; }
+  #panel input[type="range"] { width: 160px; accent-color: #38bdf8; min-height: 36px; }
+  #panel .sep { width: 1px; height: 24px; background: #2b3542; margin: 0 4px; }
+  @media (max-width: 640px) {
+    body.demo #container { height: calc(100vh - 196px); }
+    #panel input[type="range"] { width: 110px; }
+  }
+</style>
+</head>
+<body>
+<div id="container">
+  <canvas id="eye"></canvas>
+  <div id="errorText"></div>
+  <div id="successText"></div>
+  <div id="responseText"></div>
+</div>
+
+<script src="theme-runtime.js"></script>
+<script>
+"use strict";
+/* =====================================================================
+   OKO — motyw nakładki asystenta głosowego GLaSSIST
+   Zamienny frontend (drop-in zamiast index.html z pierścieniem):
+   ten sam protokół WebSocket co oryginał (animation_server.py).
+   Wielkie oko otwiera się powoli po wake wordzie; źrenica zwęża się
+   z poziomem głosu, wzrok wędruje (sakkady), włókna tęczówki świecą
+   według binów FFT, powieki mrugają. Twardówka ciemna, z gwiazdami
+   i żyłkami — przy error oko otwiera się szerzej i żyłki czerwienieją.
+
+   Serwer -> klient:
+     {"type":"state_change","state":...,"errorMessage"|"successMessage"}
+     {"type":"audio_data","fft":[32 liczby 0..1]}
+     {"type":"response_text","text":"..."}
+   Klient -> serwer:
+     {"type":"ready"} po połączeniu, {"type":"ping"} co 30 s,
+     {"type":"activate_voice_command"} po kliknięciu w stanie hidden.
+
+   Port: #animation_port=NNNN w hashu, domyślnie 8765.
+   Z ?demo=1: panel testowy w przeglądarce, bez WebSocket.
+   ===================================================================== */
+
+const CFG = {
+  // Kolory stanów dokładnie jak w oryginale [R, G, B]
+  colors: {
+    listening:  [0x4f, 0xc3, 0xf7],  // #4fc3f7
+    processing: [0xff, 0x98, 0x00],  // #ff9800
+    responding: [0x9c, 0x27, 0xb0],  // #9c27b0
+    error:      [0xf4, 0x43, 0x36],  // #f44336
+    success:    [0x4c, 0xaf, 0x50],  // #4caf50
+    connecting: [0xff, 0xeb, 0x3b],  // #ffeb3b
+    update:     [0x00, 0xe5, 0xff],  // #00e5ff
+  },
+  halfWidth: 196,       // połowa szerokości oka w scenie 500×500
+  upperH: 104,          // maks. wysokość górnej powieki
+  lowerH: 86,           // maks. wysokość dolnej powieki
+  irisR: 74,            // promień tęczówki
+  pupilBase: 30,        // bazowy promień źrenicy
+  fibers: 190,          // włókna tęczówki
+  openSpeed: 1.5,       // szybkość otwierania [1/s, wykładniczo]
+  closeSpeed: 5.0,      // szybkość zamykania
+  colorLerpMs: 300,     // czas płynnego przejścia koloru między stanami
+  fadeMs: 260,          // czas wygaszania / pojawiania się (hidden)
+  accentDelta: 0.28,    // skok przetworzonego poziomu uznawany za akcent
+  accentMinLevel: 0.5,  // minimalny poziom, od którego akcent ma sens
+  accentCooldownMs: 160,
+};
+
+const SCENE = 500, CX = 250, CY = 250;
+const params = new URLSearchParams(location.search);
+const DEMO = params.get("demo") === "1";
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+const canvas = document.getElementById("eye");
+const ctx = canvas.getContext("2d");
+
+/* ---------- Stan aplikacji (jak w oryginale) ---------- */
+let currentState = "hidden";
+let audioData = [];
+let isAnimating = false;
+let animationFrameId = null;
+let errorMessage = "";
+let successMessage = "";
+let responseTextEnabled = true;
+let currentResponseText = "";
+let responseTextTimeout = null;
+
+/* ---------- Normalizacja audio (jak w oryginale) ---------- */
+let audioBuffer = [];
+const AUDIO_BUFFER_SIZE = 5;
+let audioBaseline = 0.15;
+let audioMax = 0.5;
+let audioHistory = [];
+const HISTORY_SIZE = 100;
+
+/* ---------- Stan wizualny oka ---------- */
+let targetColor = CFG.colors.listening.slice();
+let color = targetColor.slice();
+let visibility = 0, targetVisibility = 0;
+let hiddenSince = null;
+let levelBaseline = 0;
+let lastAccentAt = 0;
+let openness = 0;                 // 0 zamknięte … ~1.12 szeroko (error)
+let pupilR = CFG.pupilBase;
+let pupilSnap = 0;                // dodatkowe zwężenie po akcencie, gaśnie
+let flare = 0;                    // pierścień błysku po akcencie, gaśnie
+let gazeX = 0, gazeY = 0;         // bieżące przesunięcie tęczówki
+let gazeTX = 0, gazeTY = 0;       // cel sakkady
+let nextGazeAt = 0;
+let nextBlinkAt = performance.now() + 3000;
+let blinkStart = -1;
+const sparkles = [];              // iskierki przy success
+
+/* Stałe pseudo-losowe (ten sam układ przy każdym starcie) */
+function rnd(seed) {
+  const x = Math.sin(seed * 127.1 + 311.7) * 43758.5453;
+  return x - Math.floor(x);
+}
+
+/* Gwiazdy w twardówce */
+const stars = [];
+for (let i = 0; i < 110; i++) {
+  stars.push({
+    x: CX + (rnd(i + 1) * 2 - 1) * CFG.halfWidth * 0.97,
+    y: CY + (rnd(i + 200) * 2 - 1) * CFG.upperH * 0.95,
+    r: 0.5 + rnd(i + 400) * 1.3,
+    ph: rnd(i + 600) * Math.PI * 2,
+  });
+}
+
+/* Żyłki od kącików: łamane z rozgałęzieniami */
+const veins = [];
+(function buildVeins() {
+  for (const side of [-1, 1]) {
+    for (let v = 0; v < 7; v++) {
+      const pts = [];
+      let x = CX + side * CFG.halfWidth * 0.99;
+      let y = CY + (rnd(v * 3 + (side > 0 ? 50 : 0)) * 2 - 1) * 26;
+      const steps = 5 + Math.floor(rnd(v + 90) * 4);
+      for (let s = 0; s <= steps; s++) {
+        pts.push([x, y]);
+        x -= side * (14 + rnd(v * 20 + s) * 22);
+        y += (rnd(v * 30 + s + 7) * 2 - 1) * 15 + (CY - y) * 0.06;
+      }
+      veins.push({ pts, w: 0.7 + rnd(v + 130) * 1.1 });
+    }
+  }
+})();
+
+/* Włókna tęczówki */
+const fibers = [];
+for (let i = 0; i < CFG.fibers; i++) {
+  fibers.push({
+    a: (i / CFG.fibers) * Math.PI * 2 + (rnd(i + 800) - 0.5) * 0.03,
+    len: 0.68 + rnd(i + 1000) * 0.32,       // ułamek promienia tęczówki
+    w: 0.8 + rnd(i + 1200) * 1.4,
+    ph: rnd(i + 1400) * Math.PI * 2,
+  });
+}
+
+/* ---------- Rozmiar / skalowanie ---------- */
+let viewScale = 1;
+function resize() {
+  const container = document.getElementById("container");
+  const size = Math.max(50, Math.min(container.clientWidth, container.clientHeight));
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.style.width = size + "px";
+  canvas.style.height = size + "px";
+  canvas.width = Math.round(size * dpr);
+  canvas.height = Math.round(size * dpr);
+  viewScale = (size * dpr) / SCENE;
+  if (!isAnimating) ctx.clearRect(0, 0, canvas.width, canvas.height);
+}
+window.addEventListener("resize", resize);
+
+/* ---------- Teksty (jak w oryginale) ---------- */
+function showErrorText(message) {
+  const errorElement = document.getElementById("errorText");
+  if (errorElement && message) {
+    errorElement.textContent = message;
+    errorElement.style.display = "block";
+    console.log("Showed error text:", message);
+  }
+}
+function hideErrorText() {
+  const errorElement = document.getElementById("errorText");
+  if (errorElement) errorElement.style.display = "none";
+}
+function showSuccessText(message, colorHex) {
+  const successElement = document.getElementById("successText");
+  if (successElement && message) {
+    successElement.textContent = message;
+    successElement.style.color = colorHex || "#4caf50";
+    successElement.style.borderColor = colorHex || "#4caf50";
+    successElement.style.textShadow = "0 0 10px " + (colorHex || "#4caf50") + "88";
+    successElement.style.display = "block";
+    console.log("Showed success text:", message);
+  }
+}
+function hideSuccessText() {
+  const successElement = document.getElementById("successText");
+  if (successElement) successElement.style.display = "none";
+}
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  const responseElement = document.getElementById("responseText");
+  if (responseElement) {
+    if (responseTextTimeout) clearTimeout(responseTextTimeout);
+    responseElement.textContent = text;
+    responseElement.style.display = "block";
+    currentResponseText = text;
+    console.log("Showed response text:", text);
+  }
+}
+function hideResponseText() {
+  const responseElement = document.getElementById("responseText");
+  if (responseElement) {
+    responseElement.style.display = "none";
+    currentResponseText = "";
+  }
+  if (responseTextTimeout) {
+    clearTimeout(responseTextTimeout);
+    responseTextTimeout = null;
+  }
+}
+
+/* ---------- Poziom audio (processAudioLevel z oryginału) ---------- */
+function normalizeAudioLevel(rawLevel) {
+  const cappedLevel = Math.min(rawLevel, audioMax);
+  const range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+  if (cappedLevel < audioBaseline) {
+    return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  }
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+
+function processAudioLevel(data) {
+  if (!data || data.length === 0) return 0;
+  let avgLevel = 0, count = 0;
+  const relevantRange = Math.min(data.length, 20);
+  for (let i = 0; i < relevantRange; i++) {
+    const weight = (relevantRange - i) / relevantRange;
+    avgLevel += data[i] * weight;
+    count += weight;
+  }
+  if (count <= 0) return 0;
+  const rawLevel = avgLevel / count;
+
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+
+  if (audioHistory.length > 10) {
+    const sortedHistory = [...audioHistory].sort((a, b) => a - b);
+    const baselineIndex = Math.floor(sortedHistory.length * 0.15);
+    const maxIndex = Math.floor(sortedHistory.length * 0.9);
+    audioBaseline = audioBaseline * 0.9 + sortedHistory[baselineIndex] * 0.1;
+    audioMax = audioMax * 0.9 + sortedHistory[maxIndex] * 0.1;
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+
+  const normalizedLevel = normalizeAudioLevel(rawLevel);
+  audioBuffer.push(normalizedLevel);
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+
+  let smoothedLevel = 0;
+  for (let i = 0; i < audioBuffer.length; i++) smoothedLevel += audioBuffer[i];
+  smoothedLevel /= audioBuffer.length;
+  return smoothedLevel;
+}
+
+/* ---------- Pomocnicze ---------- */
+function rgba(c, a) { return "rgba(" + (c[0] | 0) + "," + (c[1] | 0) + "," + (c[2] | 0) + "," + a + ")"; }
+function mixWhite(c, f) {
+  return [c[0] + (255 - c[0]) * f, c[1] + (255 - c[1]) * f, c[2] + (255 - c[2]) * f];
+}
+function scaleCol(c, f) { return [c[0] * f, c[1] * f, c[2] * f]; }
+const clamp01 = v => v < 0 ? 0 : v > 1 ? 1 : v;
+
+/* Kształt oka: migdał z krzywych kwadratowych, open = rozwarcie powiek */
+function eyePath(open, cx, cy) {
+  const hw = CFG.halfWidth;
+  ctx.beginPath();
+  ctx.moveTo(cx - hw, cy);
+  ctx.quadraticCurveTo(cx, cy - 2 * CFG.upperH * open, cx + hw, cy);
+  ctx.quadraticCurveTo(cx, cy + 2 * CFG.lowerH * open, cx - hw, cy);
+  ctx.closePath();
+}
+
+/* Punkt na górnej powiece (do rzęs) */
+function upperPoint(t, open, cx, cy) {
+  const hw = CFG.halfWidth;
+  const x0 = cx - hw, y0 = cy, x1 = cx, y1 = cy - 2 * CFG.upperH * open, x2 = cx + hw, y2 = cy;
+  const u = 1 - t;
+  return [u * u * x0 + 2 * u * t * x1 + t * t * x2,
+          u * u * y0 + 2 * u * t * y1 + t * t * y2];
+}
+
+/* ---------- Zachowanie wzroku per stan ---------- */
+function updateGaze(now, t, dt, voiceLevel) {
+  if (currentState === "processing") {
+    // Źrenica krąży powoli po elipsie, tęczówka obraca się (rot niżej).
+    const a = reducedMotion ? 0 : t * 0.85;
+    gazeTX = Math.cos(a) * 38;
+    gazeTY = Math.sin(a) * 19;
+  } else if (currentState === "connecting") {
+    // Szuka połączenia: wzrok zamiata na boki.
+    gazeTX = Math.sin(t * 1.4) * 62;
+    gazeTY = Math.sin(t * 2.3) * 8;
+  } else if (currentState === "update") {
+    gazeTX = Math.cos(t * 0.9) * 34;
+    gazeTY = Math.sin(t * 0.9) * 16;
+  } else if (currentState === "error" || currentState === "success") {
+    gazeTX = 0;
+    gazeTY = currentState === "success" ? -6 : 0;
+  } else if (now >= nextGazeAt) {
+    // Sakkady: przy listening wzrok wędruje mocniej, im głośniej mówisz;
+    // responding trzyma wzrok bliżej środka.
+    const wander = currentState === "listening" ? 0.45 + voiceLevel * 0.9 : 0.6;
+    gazeTX = (Math.random() * 2 - 1) * 34 * wander;
+    gazeTY = (Math.random() * 2 - 1) * 13 * wander;
+    nextGazeAt = now + 900 + Math.random() * 1400 - voiceLevel * 500;
+  }
+  // Sakkada jest szybka, potem wzrok stoi (mikroruch dokłada rysowanie).
+  const k = 1 - Math.exp(-dt * (reducedMotion ? 4 : 13));
+  gazeX += (gazeTX - gazeX) * k;
+  gazeY += (gazeTY - gazeY) * k;
+}
+
+/* Docelowe rozwarcie powiek per stan */
+function targetOpenness(t) {
+  switch (currentState) {
+    case "hidden":     return 0;
+    case "error":      return 1.12;                       // szeroko, wpatrzone
+    case "success":    return 0.78;                       // łagodne przymrużenie
+    case "connecting": return 0.92; // otwiera się powoli z zamkniętego (wolny rate niżej)
+    case "processing": return 0.94;
+    default:           return 1;
+  }
+}
+
+/* ---------- Rysowanie oka ---------- */
+function drawEye(now, t, dt) {
+  ctx.setTransform(viewScale, 0, 0, viewScale, 0, 0);
+  ctx.clearRect(0, 0, SCENE, SCENE);
+  if (visibility < 0.01) return;
+
+  const audioLevel = (GLaSSISTOverlay.level ?? processAudioLevel(audioData));
+  let pulse, voiceLevel = 0;
+  switch (currentState) {
+    case "listening":
+    case "responding":
+      voiceLevel = audioLevel;
+      pulse = 0.7 + audioLevel * 0.3;
+      break;
+    case "processing": pulse = 0.6 + 0.4 * Math.sin(t * 2.0); break;
+    case "error":      pulse = 0.6 + 0.4 * Math.sin(t * 6.0); break;
+    case "connecting": pulse = 0.6 + 0.4 * Math.sin(t * 1.0); break;
+    case "update":     pulse = 0.6 + 0.4 * Math.sin(t * 4.5); break;
+    case "success":    pulse = 0.7 + 0.8 * 0.3; break;
+    default:           pulse = 0.7;
+  }
+
+  // Akcent głosu: źrenica gwałtownie się zwęża, tęczówka błyska pierścieniem.
+  if (currentState === "listening" || currentState === "responding") {
+    if (voiceLevel >= CFG.accentMinLevel &&
+        voiceLevel - levelBaseline >= CFG.accentDelta &&
+        now - lastAccentAt >= CFG.accentCooldownMs) {
+      pupilSnap = 1;
+      flare = 1;
+      lastAccentAt = now;
+      // Przy listening oko mruga na akcentach głosu.
+      if (currentState === "listening" && blinkStart < 0 && !reducedMotion) blinkStart = now;
+    }
+    levelBaseline += (voiceLevel - levelBaseline) * Math.min(1, dt * 1.6);
+  } else {
+    levelBaseline += (0 - levelBaseline) * Math.min(1, dt * 1.6);
+  }
+  pupilSnap *= Math.exp(-dt * 7);
+  flare *= Math.exp(-dt * 5);
+
+  // Powieki: otwierają się powoli, zamykają szybko; do tego mruganie.
+  const tOpen = targetOpenness(t);
+  let rate = tOpen > openness ? CFG.openSpeed : CFG.closeSpeed;
+  if (currentState === "connecting" && tOpen > openness) rate = 0.38; // powolne otwieranie
+  openness += (tOpen - openness) * (1 - Math.exp(-dt * rate));
+
+  let blinkFactor = 1;
+  if (!reducedMotion && currentState !== "hidden" && openness > 0.4) {
+    if (blinkStart < 0 && now >= nextBlinkAt) blinkStart = now;
+    if (blinkStart >= 0) {
+      const f = (now - blinkStart) / 230;
+      if (f >= 1) {
+        blinkStart = -1;
+        nextBlinkAt = now + (currentState === "error" ? 550 + Math.random() * 750   // szybkie mruganie
+                                                       : 2600 + Math.random() * 3400);
+      } else {
+        blinkFactor = 1 - Math.sin(Math.PI * f) * 0.97;
+      }
+    }
+  }
+  const open = Math.max(0.004, openness * blinkFactor);
+
+  updateGaze(now, t, dt, voiceLevel);
+
+  // Źrenica: zwęża się z głosem, rozszerza przy processing.
+  let pupilTarget = CFG.pupilBase;
+  if (currentState === "listening") {
+    pupilTarget = CFG.pupilBase * (1 - 0.38 * voiceLevel) - pupilSnap * 5;
+  } else if (currentState === "responding") {
+    pupilTarget = CFG.pupilBase * (1 + 0.34 * voiceLevel) + pupilSnap * 3; // pulsuje z głosem
+  } else if (currentState === "processing") pupilTarget = CFG.pupilBase * 1.22;
+  else if (currentState === "error") pupilTarget = CFG.pupilBase * 0.68;
+  else if (currentState === "success") pupilTarget = CFG.pupilBase * 0.88;
+  else if (currentState === "connecting") pupilTarget = CFG.pupilBase * 1.08;
+  pupilR += (Math.max(11, pupilTarget) - pupilR) * (1 - Math.exp(-dt * 10));
+
+  // Drżenie przy error, mikroruch wzroku zawsze.
+  const tremor = currentState === "error" && !reducedMotion ? 1.6 : 0;
+  const ex = CX + Math.sin(t * 47) * tremor;
+  const ey = CY + Math.cos(t * 53) * tremor * 0.7;
+  const micro = reducedMotion ? 0 : 1;
+  const ix = ex + gazeX + Math.sin(t * 2.1) * 1.1 * micro;
+  const iy = ey + gazeY + Math.cos(t * 1.7) * 0.8 * micro;
+  const irisR = CFG.irisR * (1 + voiceLevel * 0.03 + flare * 0.04);
+
+  /* Poświata za okiem w kolorze stanu */
+  const glow = ctx.createRadialGradient(ex, ey, 40, ex, ey, 245);
+  glow.addColorStop(0, rgba(color, 0.20 * pulse * visibility));
+  glow.addColorStop(0.55, rgba(color, 0.08 * pulse * visibility));
+  glow.addColorStop(1, rgba(color, 0));
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, SCENE, SCENE);
+
+  /* Wnętrze oka (przycięte do migdała) */
+  ctx.save();
+  eyePath(open, ex, ey);
+  ctx.clip();
+
+  // Twardówka: ciemna, z lekką mgławicą w kolorze stanu.
+  const sclera = ctx.createRadialGradient(ix, iy, 10, ex, ey, CFG.halfWidth);
+  sclera.addColorStop(0, "rgba(26,32,46," + visibility + ")");
+  sclera.addColorStop(0.45, "rgba(13,17,28," + visibility + ")");
+  sclera.addColorStop(1, "rgba(4,6,11," + visibility + ")");
+  ctx.fillStyle = sclera;
+  ctx.fillRect(0, 0, SCENE, SCENE);
+  const neb = ctx.createRadialGradient(ix, iy, irisR * 0.6, ix, iy, irisR * 2.6);
+  neb.addColorStop(0, rgba(color, 0.16 * pulse * visibility));
+  neb.addColorStop(1, rgba(color, 0));
+  ctx.fillStyle = neb;
+  ctx.fillRect(0, 0, SCENE, SCENE);
+
+  // Gwiazdy.
+  for (const s of stars) {
+    const tw = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(t * 1.6 + s.ph));
+    ctx.fillStyle = "rgba(210,226,255," + (0.5 * tw * visibility) + ")";
+    ctx.beginPath();
+    ctx.arc(s.x + (ex - CX), s.y + (ey - CY), s.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Żyłki: ledwo widoczne, przy error i głośnym głosie czerwienieją.
+  const veinAlpha = (0.10 + (currentState === "error" ? 0.62 : 0) + voiceLevel * 0.16) * visibility;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  for (const v of veins) {
+    ctx.strokeStyle = "rgba(198,64,64," + veinAlpha + ")";
+    ctx.lineWidth = v.w * (currentState === "error" ? 2.1 : 1); // nabrzmiałe przy error
+    ctx.beginPath();
+    ctx.moveTo(v.pts[0][0] + (ex - CX), v.pts[0][1] + (ey - CY));
+    for (let i = 1; i < v.pts.length; i++) {
+      ctx.lineTo(v.pts[i][0] + (ex - CX), v.pts[i][1] + (ey - CY));
+    }
+    ctx.stroke();
+  }
+
+  /* Tęczówka */
+  const irisBase = ctx.createRadialGradient(ix, iy, pupilR * 0.5, ix, iy, irisR);
+  irisBase.addColorStop(0, rgba(scaleCol(color, 0.85), visibility));
+  irisBase.addColorStop(0.55, rgba(scaleCol(color, 0.45), visibility));
+  irisBase.addColorStop(0.9, rgba(scaleCol(color, 0.16), visibility));
+  irisBase.addColorStop(1, "rgba(2,3,6," + visibility + ")");
+  ctx.fillStyle = irisBase;
+  ctx.beginPath();
+  ctx.arc(ix, iy, irisR, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Włókna: jasność i długość z binów FFT (kąt -> bin), obrót przy processing.
+  const rot = currentState === "processing" && !reducedMotion ? t * 0.25 : 0;
+  for (const f of fibers) {
+    const a = f.a + rot;
+    let binVal = 0;
+    if (audioData.length) {
+      const idx = Math.floor(((a % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2) / (Math.PI * 2) * audioData.length);
+      binVal = audioData[Math.min(audioData.length - 1, idx)] || 0;
+    }
+    const shimmer = 0.5 + 0.5 * Math.sin(t * 2.4 + f.ph);
+    const bright = clamp01(0.28 + 0.3 * shimmer * pulse + binVal * 0.75 + flare * 0.4);
+    const r0 = pupilR + 1.5;
+    const r1 = irisR * f.len * (0.9 + binVal * 0.14);
+    ctx.strokeStyle = rgba(mixWhite(color, bright * 0.55), (0.18 + 0.72 * bright) * visibility);
+    ctx.lineWidth = f.w;
+    ctx.beginPath();
+    ctx.moveTo(ix + Math.cos(a) * r0, iy + Math.sin(a) * r0);
+    ctx.lineTo(ix + Math.cos(a) * r1, iy + Math.sin(a) * r1);
+    ctx.stroke();
+  }
+
+  // Kołnierzyk i pierścień graniczny tęczówki.
+  ctx.strokeStyle = rgba(mixWhite(color, 0.35), 0.55 * pulse * visibility);
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(ix, iy, pupilR + 7 + voiceLevel * 3, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.strokeStyle = "rgba(0,0,0," + (0.75 * visibility) + ")";
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.arc(ix, iy, irisR - 2, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.strokeStyle = rgba(color, (0.35 + 0.4 * pulse + flare * 0.3) * visibility);
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.arc(ix, iy, irisR + 1.5, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Update: obracany przerywany pierścień wokół tęczówki.
+  if (currentState === "update") {
+    ctx.save();
+    ctx.setLineDash([10, 14]);
+    ctx.lineDashOffset = reducedMotion ? 0 : -t * 40;
+    ctx.strokeStyle = rgba(color, 0.8 * visibility);
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.arc(ix, iy, irisR + 12, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Błysk po akcencie: rozszerzający się pierścień.
+  if (flare > 0.03) {
+    ctx.strokeStyle = rgba(mixWhite(color, 0.6), flare * 0.55 * visibility);
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(ix, iy, irisR + (1 - flare) * 46, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  /* Źrenica */
+  const pupilGrad = ctx.createRadialGradient(ix, iy, 1, ix, iy, pupilR);
+  pupilGrad.addColorStop(0, "rgba(0,0,0," + visibility + ")");
+  pupilGrad.addColorStop(0.82, "rgba(0,0,0," + visibility + ")");
+  pupilGrad.addColorStop(1, rgba(scaleCol(color, 0.35), visibility));
+  ctx.fillStyle = pupilGrad;
+  ctx.beginPath();
+  ctx.arc(ix, iy, pupilR, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Refleksy światła.
+  ctx.fillStyle = "rgba(255,255,255," + (0.9 * visibility) + ")";
+  ctx.beginPath();
+  ctx.arc(ix - irisR * 0.34, iy - irisR * 0.4, 6.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "rgba(255,255,255," + (0.35 * visibility) + ")";
+  ctx.beginPath();
+  ctx.arc(ix + irisR * 0.3, iy + irisR * 0.34, 3.2, 0, Math.PI * 2);
+  ctx.fill();
+
+  /* Cień powiek wewnątrz oka */
+  const topShade = ctx.createLinearGradient(0, ey - CFG.upperH * open, 0, ey - CFG.upperH * open * 0.25);
+  topShade.addColorStop(0, "rgba(0,0,0," + (0.62 * visibility) + ")");
+  topShade.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = topShade;
+  ctx.fillRect(0, 0, SCENE, SCENE);
+  const botShade = ctx.createLinearGradient(0, ey + CFG.lowerH * open, 0, ey + CFG.lowerH * open * 0.45);
+  botShade.addColorStop(0, "rgba(0,0,0," + (0.45 * visibility) + ")");
+  botShade.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = botShade;
+  ctx.fillRect(0, 0, SCENE, SCENE);
+
+  ctx.restore();
+
+  /* Krawędzie powiek i rzęsy */
+  ctx.lineCap = "round";
+  // Dolna powieka: cienka, delikatna.
+  ctx.strokeStyle = rgba(scaleCol(color, 0.5), 0.5 * visibility);
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(ex - CFG.halfWidth, ey);
+  ctx.quadraticCurveTo(ex, ey + 2 * CFG.lowerH * open, ex + CFG.halfWidth, ey);
+  ctx.stroke();
+  // Górna powieka: gruba ciemna linia z odcieniem stanu.
+  ctx.strokeStyle = "rgba(5,7,12," + (0.92 * visibility) + ")";
+  ctx.lineWidth = 7;
+  ctx.beginPath();
+  ctx.moveTo(ex - CFG.halfWidth, ey);
+  ctx.quadraticCurveTo(ex, ey - 2 * CFG.upperH * open, ex + CFG.halfWidth, ey);
+  ctx.stroke();
+  ctx.strokeStyle = rgba(color, (0.30 + 0.35 * pulse) * visibility);
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.moveTo(ex - CFG.halfWidth, ey - 3.5);
+  ctx.quadraticCurveTo(ex, ey - 2 * CFG.upperH * open - 3.5, ex + CFG.halfWidth, ey - 3.5);
+  ctx.stroke();
+  // Załamanie powieki nad okiem.
+  if (open > 0.25) {
+    ctx.strokeStyle = "rgba(10,13,20," + (0.55 * visibility * open) + ")";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(ex - CFG.halfWidth * 0.82, ey - CFG.upperH * open * 0.52);
+    ctx.quadraticCurveTo(ex, ey - CFG.upperH * open * 1.62, ex + CFG.halfWidth * 0.82, ey - CFG.upperH * open * 0.52);
+    ctx.stroke();
+  }
+  // Rzęsy wzdłuż górnej powieki.
+  if (open > 0.12) {
+    ctx.strokeStyle = "rgba(4,5,9," + (0.9 * visibility) + ")";
+    for (let i = 0; i <= 30; i++) {
+      const tt = i / 30;
+      const p = upperPoint(tt, open, ex, ey);
+      const len = (7 + Math.sin(Math.PI * tt) * 13) * open * (0.8 + rnd(i + 77) * 0.45);
+      const ang = -Math.PI / 2 + (tt - 0.5) * 1.5;
+      ctx.lineWidth = 2.4 - Math.abs(tt - 0.5) * 1.6;
+      ctx.beginPath();
+      ctx.moveTo(p[0], p[1] - 2);
+      ctx.quadraticCurveTo(
+        p[0] + Math.cos(ang) * len * 0.6, p[1] + Math.sin(ang) * len * 0.75,
+        p[0] + Math.cos(ang) * len, p[1] + Math.sin(ang) * len - 2);
+      ctx.stroke();
+    }
+  }
+
+  /* Iskierki przy success */
+  if (currentState === "success" && !reducedMotion && Math.random() < dt * 14) {
+    sparkles.push({
+      x: ex + (Math.random() * 2 - 1) * CFG.halfWidth * 0.8,
+      y: ey + CFG.lowerH * 0.5,
+      vy: -(16 + Math.random() * 26),
+      born: now,
+      life: 1300 + Math.random() * 900,
+    });
+  }
+  for (let i = sparkles.length - 1; i >= 0; i--) {
+    const s = sparkles[i];
+    const f = (now - s.born) / s.life;
+    if (f >= 1) { sparkles.splice(i, 1); continue; }
+    s.y += s.vy * dt;
+    const a = Math.sin(Math.PI * f) * visibility;
+    ctx.fillStyle = rgba(mixWhite(color, 0.5), a * 0.9);
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+/* ---------- Pętla animacji (start/stop jak w oryginale) ---------- */
+let lastFrame = performance.now();
+function animate() {
+  if (!isAnimating) return;
+
+  // Linux/WebKitGTK: after 'hidden' keep rendering (transparent)
+  // frames for a grace period so the cleared frame is actually
+  // presented, then stop the loop for real.
+  if (hiddenSince !== null) {
+    if (currentState !== "hidden") {
+      hiddenSince = null;
+    } else if (performance.now() - hiddenSince > 1500) {
+      hiddenSince = null;
+      isAnimating = false;
+      animationFrameId = null;
+      drawEye(performance.now(), performance.now() / 1000, 0);
+      return;
+    }
+  }
+
+  animationFrameId = requestAnimationFrame(animate);
+  const now = performance.now();
+  const dt = Math.min(0.05, (now - lastFrame) / 1000);
+  lastFrame = now;
+
+  const kc = 1 - Math.exp(-dt / (CFG.colorLerpMs / 3000));
+  for (let i = 0; i < 3; i++) color[i] += (targetColor[i] - color[i]) * kc;
+  const kv = 1 - Math.exp(-dt / (CFG.fadeMs / 3000));
+  visibility += (targetVisibility - visibility) * kv;
+  if (Math.abs(targetVisibility - visibility) < 0.005) visibility = targetVisibility;
+
+  if (DEMO) demoTick(now, dt);
+  drawEye(now, now / 1000, dt);
+}
+
+function startAnimation() {
+  if (isAnimating) return;
+  isAnimating = true;
+  console.log("Starting animation");
+  lastFrame = performance.now();
+
+  if (currentState !== "hidden") {
+    if (currentState === "error") {
+      showErrorText(errorMessage);
+    } else if (currentState === "success") {
+      showSuccessText(successMessage, "#4caf50");
+    } else if (currentState === "connecting") {
+      showSuccessText(successMessage, "#ffeb3b");
+    } else if (currentState === "update") {
+      showSuccessText(successMessage, "#00e5ff");
+    }
+  }
+  animate();
+}
+
+function stopAnimation() {
+  if (!isAnimating) return;
+  console.log("Stopping animation");
+
+  hideErrorText();
+  hideSuccessText();
+
+  // Linux/WebKitGTK never presents a frame rendered synchronously
+  // after cancelAnimationFrame - the previous state stays frozen on
+  // screen. Keep the loop alive for a grace period instead (see
+  // animate()); it renders transparent frames and stops itself.
+  if (navigator.userAgent.includes("Linux")) {
+    hiddenSince = performance.now();
+    return;
+  }
+
+  isAnimating = false;
+  if (animationFrameId) {
+    cancelAnimationFrame(animationFrameId);
+    animationFrameId = null;
+  }
+  visibility = 0;
+  openness = 0;
+  drawEye(performance.now(), performance.now() / 1000, 0);
+}
+
+/* ---------- Zmiana stanu (jak w oryginale) ---------- */
+function changeState(newState, data) {
+  data = data || {};
+  if (currentState === newState && !data?.errorMessage && !data?.successMessage) return;
+  console.log("State change: " + currentState + " -> " + newState);
+
+  hideErrorText();
+  hideSuccessText();
+
+  if (newState === "hidden") hideResponseText();
+
+  audioBuffer = [];
+  currentState = newState;
+
+  if (newState === "error" && data.errorMessage) {
+    errorMessage = data.errorMessage;
+  }
+  if ((newState === "success" || newState === "connecting" || newState === "update") && data.successMessage) {
+    successMessage = data.successMessage;
+  }
+
+  if (CFG.colors[newState]) targetColor = CFG.colors[newState].slice();
+  if (newState === "success" || newState === "update") flare = 1; // rozbłysk tęczówki
+  targetVisibility = newState === "hidden" ? 0 : 1;
+  if (DEMO) syncDemoButtons();
+
+  if (newState === "hidden") {
+    stopAnimation();
+    return;
+  }
+
+  if (newState === "error") {
+    showErrorText(errorMessage);
+  } else if (newState === "success") {
+    showSuccessText(successMessage, "#4caf50");
+  } else if (newState === "connecting") {
+    showSuccessText(successMessage, "#ffeb3b");
+  } else if (newState === "update") {
+    showSuccessText(successMessage, "#00e5ff");
+  }
+
+  if (!isAnimating) startAnimation();
+}
+
+/* ---------- WebSocket (jak w oryginale) ---------- */
+function initWebSocket() {
+  GLaSSISTOverlay.fitArtwork(0.7);
+  GLaSSISTOverlay.connect(packet => {
+    if (packet.type === 'state_change' && packet.state !== 'responding') hideResponseText();
+    handleWebSocketMessage(packet);
+  }, () => currentState);
+}
+
+function handleWebSocketMessage(data) {
+  switch (data.type) {
+    case "state_change":
+      changeState(data.state, data);
+      break;
+    case "audio_data":
+      audioData = data.fft || [];
+      break;
+    case "response_text":
+      if (responseTextEnabled) showResponseText(data.text);
+      break;
+    case "pong":
+      break;
+    default:
+      console.log("Unknown message:", data);
+  }
+}
+
+
+
+/* ---------- Panel testowy (?demo=1, bez WebSocket) ---------- */
+let demoButtons = {};
+let voiceSim = false;
+let simTarget = 0, simNextChange = 0, simLevel = 0;
+let sliderEl = null;
+
+function syncDemoButtons() {
+  for (const name in demoButtons) {
+    demoButtons[name].setAttribute("aria-pressed", name === currentState ? "true" : "false");
+  }
+}
+
+function demoSendFFT(level) {
+  const fft = [];
+  for (let i = 0; i < 32; i++) {
+    const shape = Math.exp(-i / 9) * (0.55 + 0.45 * Math.sin(i * 1.7 + performance.now() / 90));
+    fft.push(Math.max(0, Math.min(1, level * shape * (0.7 + Math.random() * 0.5))));
+  }
+  const max = Math.max.apply(null, fft);
+  if (max > 0 && level > 0.02) for (let i = 0; i < 32; i++) fft[i] = fft[i] / max * Math.min(1, level + 0.25);
+  handleWebSocketMessage({ type: "audio_data", fft: fft });
+}
+
+function demoTick(now, dt) {
+  if (voiceSim) {
+    if (now > simNextChange) {
+      const speaking = Math.random() < 0.78;
+      simTarget = speaking ? 0.18 + Math.random() * 0.72 : Math.random() * 0.05;
+      simNextChange = now + 70 + Math.random() * 190;
+    }
+    simLevel += (simTarget - simLevel) * Math.min(1, dt * 22);
+    demoSendFFT(Math.max(0, Math.min(1, simLevel + (Math.random() - 0.5) * 0.05)));
+    if (sliderEl) sliderEl.value = String(Math.round(simLevel * 100));
+  }
+}
+
+function buildDemo() {
+  document.body.classList.add("demo");
+  const panel = document.createElement("div");
+  panel.id = "panel";
+
+  const row1 = document.createElement("div"); row1.className = "row";
+  const demoMessages = {
+    connecting: { successMessage: "Łączenie…" },
+    success: { successMessage: "Połączenie udane" },
+    error: { errorMessage: "Błąd połączenia z Home Assistant" },
+    update: { successMessage: "Dostępna nowa wersja" },
+  };
+  const states = ["hidden", "listening", "processing", "responding",
+                  "connecting", "success", "error", "update"];
+  for (const name of states) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = name;
+    b.setAttribute("aria-pressed", name === currentState ? "true" : "false");
+    b.addEventListener("click", () => {
+      const msg = Object.assign({ type: "state_change", state: name }, demoMessages[name] || {});
+      handleWebSocketMessage(msg);
+      if (name === "responding") {
+        handleWebSocketMessage({ type: "response_text", text: "Włączam światło w salonie." });
+      }
+    });
+    demoButtons[name] = b;
+    row1.appendChild(b);
+  }
+
+  const row2 = document.createElement("div"); row2.className = "row";
+
+  const voiceBtn = document.createElement("button");
+  voiceBtn.type = "button";
+  voiceBtn.textContent = "Symuluj głos";
+  voiceBtn.setAttribute("aria-pressed", "false");
+  voiceBtn.addEventListener("click", () => {
+    voiceSim = !voiceSim;
+    voiceBtn.setAttribute("aria-pressed", voiceSim ? "true" : "false");
+    if (!voiceSim) { simLevel = 0; demoSendFFT(0); if (sliderEl) sliderEl.value = "0"; }
+  });
+  row2.appendChild(voiceBtn);
+
+  const label = document.createElement("label");
+  label.textContent = "Poziom FFT";
+  sliderEl = document.createElement("input");
+  sliderEl.type = "range"; sliderEl.min = "0"; sliderEl.max = "100"; sliderEl.value = "0";
+  sliderEl.setAttribute("aria-label", "Poziom FFT");
+  sliderEl.addEventListener("input", () => {
+    if (voiceSim) { voiceSim = false; voiceBtn.setAttribute("aria-pressed", "false"); }
+    demoSendFFT(sliderEl.value / 100);
+  });
+  label.appendChild(sliderEl);
+  row2.appendChild(label);
+
+  const sep = document.createElement("span"); sep.className = "sep";
+  row2.appendChild(sep);
+
+  const bgs = [["Ciemne", ""], ["Szachownica", "checker"], ["Jasne", "light"]];
+  const bgBtns = [];
+  for (const [text, cls] of bgs) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = text;
+    b.setAttribute("aria-pressed", cls === "" ? "true" : "false");
+    b.addEventListener("click", () => {
+      document.body.classList.remove("checker", "light");
+      if (cls) document.body.classList.add(cls);
+      bgBtns.forEach(x => x.setAttribute("aria-pressed", x === b ? "true" : "false"));
+    });
+    bgBtns.push(b);
+    row2.appendChild(b);
+  }
+
+  panel.appendChild(row1);
+  panel.appendChild(row2);
+  document.body.appendChild(panel);
+}
+
+/* ---------- Start ---------- */
+resize();
+if (DEMO) {
+  buildDemo();
+  resize();
+  handleWebSocketMessage({ type: "state_change", state: "listening" });
+} else {
+  window.addEventListener("load", function () {
+    console.log("Initializing application with error and success text support...");
+    initWebSocket();
+  });
+}
+</script>
+</body>
+</html>

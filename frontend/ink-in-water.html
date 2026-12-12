@@ -1,0 +1,804 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>Ink in Water — GLaSSIST</title>
+<!--
+  Motyw „Tusz w wodzie" dla nakładki GLaSSIST — zamienny frontend (drop-in zamiast
+  frontend/index.html). Kropla tuszu wpada do wody: fala na powierzchni, a pod nią
+  chmura tuszu opada smugami, zawija się i rozmywa. Głos dokłada tuszu — im głośniej,
+  tym gęstsze i szybsze smugi; kształt widma FFT rozkłada je na boki. Przy responding
+  tusz unosi się i rozkwita ku górze, przy processing wiruje w wirze, przy error
+  rozpryskuje się na czerwono.
+
+  Protokół identyczny z oryginalnym frontendem:
+  - WebSocket ws://localhost:PORT (PORT z hasha #animation_port=NNNN, domyślnie 8765),
+    reconnect co 2 s, po otwarciu {"type":"ready"}, ping co 30 s.
+  - Serwer: state_change (8 stanów, errorMessage/successMessage), audio_data
+    (fft: 32 liczby 0..1), response_text. Klik przy hidden wysyła
+    {"type":"activate_voice_command"}.
+  - Teksty, kolory stanów i normalizacja poziomu audio jak w oryginale.
+  - Tło przezroczyste także podczas animacji. ?demo=1 włącza panel testowy
+    w przeglądarce (bez WS); bez parametru czysty frontend.
+-->
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { background: transparent; overflow: hidden; }
+  body { -webkit-app-region: drag; }
+  #container { width: 100vw; height: 100vh; position: relative; background: transparent; }
+  #canvas { display: block; width: 100%; height: 100%; background: transparent; }
+
+  /* Teksty — te same id i style co w oryginalnym frontendzie. */
+  #errorText {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    color: #f44336; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(244, 67, 54, 0.8);
+    pointer-events: none; z-index: 1000; display: none;
+    max-width: 280px; line-height: 1.4; background: rgba(0, 0, 0, 0.7);
+    padding: 10px 15px; border-radius: 8px; border: 1px solid #f44336;
+    animation: pulse-error 0.7s infinite alternate ease-in-out;
+  }
+  #successText {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    color: #4caf50; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(76, 175, 80, 0.8);
+    pointer-events: none; z-index: 1000; display: none;
+    max-width: 280px; line-height: 1.4; background: rgba(0, 0, 0, 0.7);
+    padding: 10px 15px; border-radius: 8px; border: 1px solid #4caf50;
+  }
+  #responseText {
+    position: absolute; bottom: 20%; left: 50%; transform: translateX(-50%);
+    color: #2196f3; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    font-size: 16px; font-weight: 500; text-align: center;
+    text-shadow: 0 0 10px rgba(33, 150, 243, 0.8);
+    pointer-events: none; z-index: 1000; display: none;
+    max-width: 80%; line-height: 1.5; background: rgba(0, 0, 0, 0.8);
+    padding: 15px 20px; border-radius: 12px; border: 1px solid #2196f3;
+    animation: typewriter 0.8s ease-out;
+  }
+  @keyframes pulse-error {
+    from { opacity: 0.8; text-shadow: 0 0 10px rgba(244, 67, 54, 0.8); }
+    to   { opacity: 1.0; text-shadow: 0 0 20px rgba(244, 67, 54, 1.0); }
+  }
+  @keyframes typewriter {
+    from { opacity: 0; transform: translateX(-50%) scale(0.9); }
+    to   { opacity: 1; transform: translateX(-50%) scale(1); }
+  }
+
+  /* --- Tylko ?demo=1: tło testowe + panel. Bez parametru nic z tego nie ma. --- */
+  body.demo { background: radial-gradient(120% 90% at 50% 30%, #10222f 0%, #08141d 55%, #04090f 100%); }
+  body.demo.light { background: radial-gradient(120% 90% at 50% 30%, #eef3f0 0%, #d7e4e0 60%, #bccfc9 100%); }
+  body.demo.checker {
+    background-image: repeating-conic-gradient(#3a3a3a 0% 25%, #2a2a2a 0% 50%);
+    background-size: 28px 28px;
+  }
+  #demoPanel {
+    position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%);
+    z-index: 2000; max-width: calc(100vw - 16px);
+    background: rgba(8, 18, 26, 0.92); color: #cfe3ec;
+    border: 1px solid #2c4554; border-radius: 12px; padding: 10px 12px;
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; font-size: 13px;
+    -webkit-app-region: no-drag;
+  }
+  #demoPanel .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: center; }
+  #demoPanel .row + .row { margin-top: 8px; }
+  #demoPanel .label { font-weight: 600; letter-spacing: .04em; margin-right: 2px; }
+  #demoPanel button {
+    min-height: 36px; padding: 6px 12px; border-radius: 8px; cursor: pointer;
+    border: 1px solid #38586a; background: #122836; color: #cfe3ec; font-size: 13px;
+  }
+  #demoPanel button:hover { background: #1a3648; }
+  #demoPanel button[aria-pressed="true"] { background: #cfe3ec; color: #0a1a24; border-color: #cfe3ec; }
+  #demoPanel label.voice {
+    display: inline-flex; align-items: center; gap: 6px; min-height: 36px;
+    padding: 0 6px; cursor: pointer;
+  }
+  #demoPanel input[type="checkbox"] { width: 18px; height: 18px; accent-color: #7fc4de; }
+</style>
+</head>
+<body>
+<div id="container">
+  <canvas id="canvas"></canvas>
+  <div id="errorText"></div>
+  <div id="successText"></div>
+  <div id="responseText"></div>
+</div>
+
+<script src="theme-runtime.js"></script>
+<script>
+"use strict";
+/* ============================ CFG (strojenie) ============================ */
+const CFG = {
+  zrodloY: -0.10,        // punkt wpadania kropli względem środka [ułamek S]
+  zasieg: 0.42,          // jak daleko tusz może się rozlać od środka [ułamek S]
+  maxCzastek: 430,       // limit kłębów tuszu
+  emisjaBaza: 24,        // kłęby/s w ciszy (listening)
+  emisjaGlos: 105,       // dodatkowe kłęby/s przy pełnym poziomie głosu
+  zycieMin: 3.2,         // czas życia kłębu [s]
+  zycieMax: 6.4,
+  rozmycie: 0.42,        // zanik warstwy tuszu [1/s] — dyfuzja w wodzie
+  stempel: 0.011,        // alfa jednego odbicia kłębu w warstwie tuszu
+  progAkcentu: 0.17,     // skok poziomu uznawany za akcent (nowa kropla + fala)
+  kroplaCo: 2.6,         // connecting: co ile sekund spada kropla
+  przyciemnienie: 0.58,  // tusz = kolor stanu zmieszany z ciemnym granatem
+};
+
+/* Kolory stanów — dokładnie jak w oryginale. */
+const stateColors = {
+  hidden: "#000000", listening: "#4fc3f7", processing: "#ff9800",
+  responding: "#9c27b0", error: "#f44336", success: "#4caf50",
+  connecting: "#ffeb3b", update: "#00e5ff",
+};
+
+const params = new URLSearchParams(window.location.search);
+const DEMO = params.get("demo") === "1";
+
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+/* Warstwa akumulacji tuszu (połowa rozdzielczości): kłęby odbijają się w niej
+   i powoli zanikają, co daje smugi i dyfuzję jak prawdziwy tusz w wodzie. */
+const inkCanvas = document.createElement("canvas");
+const inkCtx = inkCanvas.getContext("2d");
+const INK_SCALE = 0.5;
+
+let currentState = "hidden";
+let audioData = [];
+let isAnimating = false;
+let animationFrameId = null;
+let errorMessage = "";
+let successMessage = "";
+let responseTextEnabled = true;
+let hiddenSince = null;
+let stateSince = performance.now() / 1000;
+let lastFrame = performance.now() / 1000;
+
+/* Stan symulacji. */
+let czastki = [];        // kłęby tuszu
+let fale = [];           // pierścienie na powierzchni wody
+let babelki = [];        // drobne bąbelki unoszące się ku górze
+let kropla = null;       // spadająca kropla {y, vy} albo null
+let emisjaAkum = 0;
+let babelAkum = 0;
+let poziomPoprzedni = 0;
+let rozblysk = 0;        // rozbłysk przy success/update (0..1, gaśnie)
+let kolorBiezacy = [79, 195, 247]; // płynne przejście koloru tuszu między stanami
+let ostatniaKropla = -10;
+
+/* ================= Poziom audio — logika oryginału ================= */
+let audioBuffer = [];
+const AUDIO_BUFFER_SIZE = 5;
+let audioBaseline = 0.15;
+let audioMax = 0.5;
+let audioHistory = [];
+const HISTORY_SIZE = 100;
+
+function normalizeAudioLevel(rawLevel) {
+  const cappedLevel = Math.min(rawLevel, audioMax);
+  const range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+  if (cappedLevel < audioBaseline) {
+    return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  }
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+
+function processAudioLevel(data) {
+  if (!data || data.length === 0) return 0;
+  let avgLevel = 0, count = 0;
+  const relevantRange = Math.min(data.length, 20);
+  for (let i = 0; i < relevantRange; i++) {
+    const weight = (relevantRange - i) / relevantRange;
+    avgLevel += data[i] * weight;
+    count += weight;
+  }
+  if (count <= 0) return 0;
+  const rawLevel = avgLevel / count;
+
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+
+  if (audioHistory.length > 10) {
+    const sortedHistory = [...audioHistory].sort((a, b) => a - b);
+    const baselineIndex = Math.floor(sortedHistory.length * 0.15);
+    const maxIndex = Math.floor(sortedHistory.length * 0.9);
+    audioBaseline = audioBaseline * 0.9 + sortedHistory[baselineIndex] * 0.1;
+    audioMax = audioMax * 0.9 + sortedHistory[maxIndex] * 0.1;
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+
+  const normalizedLevel = normalizeAudioLevel(rawLevel);
+  audioBuffer.push(normalizedLevel);
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+
+  let smoothedLevel = 0;
+  for (let i = 0; i < audioBuffer.length; i++) smoothedLevel += audioBuffer[i];
+  return smoothedLevel / audioBuffer.length;
+}
+
+/* ================= Teksty (jak w oryginale) ================= */
+function showErrorText(message) {
+  const el = document.getElementById("errorText");
+  if (el && message) { el.textContent = message; el.style.display = "block"; }
+}
+function hideErrorText() { document.getElementById("errorText").style.display = "none"; }
+function showSuccessText(message, color) {
+  const el = document.getElementById("successText");
+  if (el && message) {
+    el.textContent = message;
+    el.style.color = color || "#4caf50";
+    el.style.textShadow = "0 0 10px " + (color || "#4caf50") + "88";
+    el.style.borderColor = color || "#4caf50";
+    el.style.display = "block";
+  }
+}
+function hideSuccessText() { document.getElementById("successText").style.display = "none"; }
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  const el = document.getElementById("responseText");
+  el.textContent = text;
+  el.style.display = "block";
+}
+function hideResponseText() { document.getElementById("responseText").style.display = "none"; }
+
+/* ================= Kolory ================= */
+function hexRgb(hex) {
+  return [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
+}
+function rgba(rgb, a) {
+  return "rgba(" + Math.round(rgb[0]) + "," + Math.round(rgb[1]) + "," + Math.round(rgb[2]) + "," + a + ")";
+}
+function mieszaj(rgb, cel, f) {
+  return [0, 1, 2].map(i => rgb[i] + (cel[i] - rgb[i]) * f);
+}
+
+/* Miękki sprite kłębu tuszu: ciemny środek, kolorowa otoczka, przezroczysty brzeg. */
+const sprite = document.createElement("canvas");
+sprite.width = sprite.height = 160;
+function odswiezSprite(tusz, jasny) {
+  const sctx = sprite.getContext("2d");
+  sctx.clearRect(0, 0, 160, 160);
+  const g = sctx.createRadialGradient(80, 80, 0, 80, 80, 80);
+  g.addColorStop(0, rgba(tusz, 0.85));
+  g.addColorStop(0.35, rgba(tusz, 0.55));
+  g.addColorStop(0.68, rgba(mieszaj(tusz, jasny, 0.55), 0.22));
+  g.addColorStop(1, rgba(jasny, 0));
+  sctx.fillStyle = g;
+  sctx.fillRect(0, 0, 160, 160);
+}
+
+/* ================= Geometria sceny ================= */
+let demoPanelH = 0;
+function scena() {
+  const W = window.innerWidth;
+  const H = DEMO ? window.innerHeight - demoPanelH : window.innerHeight;
+  const S = Math.min(W, H);
+  return { W, H, S, cx: W / 2, cy: H / 2, zy: H / 2 + CFG.zrodloY * S };
+}
+function resize() {
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  canvas.width = Math.round(window.innerWidth * dpr);
+  canvas.height = Math.round(window.innerHeight * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  inkCanvas.width = Math.max(2, Math.round(window.innerWidth * INK_SCALE));
+  inkCanvas.height = Math.max(2, Math.round(window.innerHeight * INK_SCALE));
+  inkCtx.setTransform(INK_SCALE, 0, 0, INK_SCALE, 0, 0);
+}
+window.addEventListener("resize", resize);
+
+/* ================= Emisja tuszu ================= */
+function nowyKleb(x, y, vx, vy, S, opcje) {
+  opcje = opcje || {};
+  if (czastki.length >= CFG.maxCzastek) czastki.shift();
+  czastki.push({
+    x, y, vx, vy,
+    r: (opcje.r || (0.016 + Math.random() * 0.030)) * S,
+    wzrost: (0.014 + Math.random() * 0.030) * S,
+    zycie: opcje.wiek || 0,
+    czas: CFG.zycieMin + Math.random() * (CFG.zycieMax - CFG.zycieMin),
+    ziarno: Math.random() * Math.PI * 2,
+    sila: opcje.sila || (0.7 + Math.random() * 0.6),
+    slad: [], sladT: 0,
+  });
+}
+
+/* Emisja ze źródła; kierunek i prędkość bierze z widma FFT:
+   niskie biny idą w dół środkiem, wysokie rozchodzą się na boki. */
+function emituj(sc, poziom, ile) {
+  for (let n = 0; n < ile; n++) {
+    const bin = Math.floor(Math.pow(Math.random(), 1.4) * 32);
+    const wartosc = audioData.length > bin ? audioData[bin] : poziom;
+    const rozrzut = (bin / 31 - 0.5) * (1.15 + poziom * 0.9);
+    let kat, predkosc;
+    if (currentState === "responding") {
+      // Tusz rozkwita ku górze i na boki.
+      kat = -Math.PI / 2 + rozrzut * 1.25 + (Math.random() - 0.5) * 0.35;
+      predkosc = (0.035 + wartosc * 0.085 + poziom * 0.03) * sc.S;
+    } else if (currentState === "processing") {
+      // Emisja po obwodzie — wir je potem zakręca.
+      kat = Math.random() * Math.PI * 2;
+      const rr = 0.10 * sc.S;
+      nowyKleb(sc.cx + Math.cos(kat) * rr, sc.cy + Math.sin(kat) * rr * 0.92,
+               -Math.sin(kat) * 0.10 * sc.S, Math.cos(kat) * 0.10 * sc.S, sc.S);
+      continue;
+    } else {
+      // Listening i reszta: smugi opadają w dół.
+      kat = Math.PI / 2 + rozrzut + (Math.random() - 0.5) * 0.30;
+      predkosc = (0.030 + wartosc * 0.095 + poziom * 0.045) * sc.S;
+    }
+    const sx = sc.cx + (Math.random() - 0.5) * 0.035 * sc.S;
+    nowyKleb(sx, sc.zy + (Math.random() - 0.5) * 0.02 * sc.S,
+             Math.cos(kat) * predkosc, Math.sin(kat) * predkosc, sc.S,
+             { sila: 0.55 + wartosc * 0.9 });
+  }
+}
+
+/* Wstępne wypełnienie chmury, żeby po wake wordzie tusz już był w wodzie. */
+function zasejChmure(sc, kierunek) {
+  for (let i = 0; i < 90; i++) {
+    const f = Math.pow(Math.random(), 0.7);
+    const kat = kierunek * Math.PI / 2 + (Math.random() - 0.5) * (0.5 + f * 1.5);
+    const odl = f * 0.30 * sc.S;
+    nowyKleb(sc.cx + Math.cos(kat) * odl * 0.75,
+             sc.zy + Math.sin(kat) * odl,
+             Math.cos(kat) * 0.03 * sc.S, Math.sin(kat) * 0.03 * sc.S, sc.S,
+             { wiek: Math.random() * 2.2, r: 0.03 + f * 0.075, sila: 0.8 });
+  }
+}
+
+function wybuch(sc, ile, predkosc, kierunek) {
+  for (let i = 0; i < ile; i++) {
+    const kat = kierunek === null
+      ? Math.random() * Math.PI * 2
+      : kierunek + (Math.random() - 0.5) * 1.7;
+    const v = predkosc * (0.35 + Math.random() * 0.9) * sc.S;
+    nowyKleb(sc.cx + (Math.random() - 0.5) * 0.04 * sc.S,
+             sc.zy + (Math.random() - 0.5) * 0.04 * sc.S,
+             Math.cos(kat) * v, Math.sin(kat) * v, sc.S,
+             { r: 0.014 + Math.random() * 0.04, sila: 1.1 });
+  }
+}
+
+function nowaFala(sc, sila) {
+  fale.push({ r: 0.02 * sc.S, sila: sila || 1, zycie: 0 });
+}
+function spuscKrople(sc, t) {
+  if (kropla || t - ostatniaKropla < 0.45) return;
+  ostatniaKropla = t;
+  kropla = { y: sc.cy - 0.44 * sc.S, vy: 0.05 * sc.S };
+}
+
+/* ================= Fizyka i rysowanie ================= */
+function krokCzastek(sc, t, dt, poziom) {
+  const wir = currentState === "processing";
+  const unoszenie = currentState === "responding" ? -1 : 1;
+  const turbulencja = (0.020 + poziom * 0.075) * sc.S;
+
+  czastki = czastki.filter(c => (c.zycie += dt) < c.czas);
+  for (const c of czastki) {
+    // Zawijanie smug: pole wirów zależne od pozycji i czasu.
+    c.vx += Math.sin(c.y * 0.016 + c.ziarno + t * 0.65) * turbulencja * dt;
+    c.vy += Math.cos(c.x * 0.014 - c.ziarno + t * 0.5) * turbulencja * 0.7 * dt;
+    // Tusz cięższy od wody opada; przy responding unosi się jak rozkwit.
+    c.vy += unoszenie * 0.016 * sc.S * dt;
+    if (wir) {
+      const dx = c.x - sc.cx, dy = c.y - sc.cy;
+      const odl = Math.max(1, Math.hypot(dx, dy));
+      const styczna = 0.34 * sc.S * dt;
+      c.vx += (-dy / odl) * styczna - (dx / odl) * 0.05 * sc.S * dt;
+      c.vy += (dx / odl) * styczna - (dy / odl) * 0.05 * sc.S * dt;
+    }
+    // Miękka granica zasięgu — tusz nie ucieka z kadru.
+    const dx = c.x - sc.cx, dy = c.y - sc.cy;
+    const odl = Math.hypot(dx, dy), limit = CFG.zasieg * sc.S;
+    if (odl > limit) {
+      const cofnij = (odl - limit) * 1.6 * dt;
+      c.vx -= (dx / odl) * cofnij * 4;
+      c.vy -= (dy / odl) * cofnij * 4;
+    }
+    const opor = Math.exp(-dt * (wir ? 0.35 : 0.62));
+    c.vx *= opor; c.vy *= opor;
+    c.x += c.vx * dt; c.y += c.vy * dt;
+    c.r = Math.min(0.17 * sc.S, c.r + c.wzrost * dt);
+    // Ślad do rysowania smugi.
+    c.sladT += dt;
+    if (c.sladT > 0.055) {
+      c.sladT = 0;
+      c.slad.push({ x: c.x, y: c.y });
+      if (c.slad.length > 16) c.slad.shift();
+    }
+  }
+}
+
+function rysuj(t, dt) {
+  const sc = scena();
+  ctx.clearRect(0, 0, sc.W, window.innerHeight);
+  if (currentState === "hidden") return;
+
+  const wiekStanu = t - stateSince;
+  const poziom = (GLaSSISTOverlay.level ?? processAudioLevel(audioData));
+  const cel = hexRgb(stateColors[currentState] || stateColors.hidden);
+  kolorBiezacy = mieszaj(kolorBiezacy, cel, Math.min(1, dt * 3.2));
+  const tusz = mieszaj([7, 14, 24], kolorBiezacy, CFG.przyciemnienie + rozblysk * 0.3);
+  const jasny = mieszaj(kolorBiezacy, [255, 255, 255], rozblysk * 0.4);
+  odswiezSprite(tusz, jasny);
+  rozblysk = Math.max(0, rozblysk - dt * 1.5);
+
+  /* --- zachowanie per stan: emisja, jasność, krople --- */
+  let jasnosc = 0.85, emisja = 0;
+  switch (currentState) {
+    case "listening":
+      jasnosc = 0.74 + poziom * 0.36;
+      emisja = CFG.emisjaBaza + poziom * CFG.emisjaGlos;
+      if (poziom - poziomPoprzedni > CFG.progAkcentu) spuscKrople(sc, t);
+      break;
+    case "responding":
+      jasnosc = 0.76 + poziom * 0.38;
+      emisja = 34 + poziom * 80;
+      if (poziom - poziomPoprzedni > CFG.progAkcentu * 1.3) nowaFala(sc, 0.8);
+      break;
+    case "processing":
+      jasnosc = 0.62 + 0.38 * Math.sin(t * 2.0);
+      emisja = 52;
+      break;
+    case "connecting":
+      jasnosc = 0.55 + 0.35 * Math.sin(t * 1.0);
+      emisja = 5;
+      if (t - ostatniaKropla > CFG.kroplaCo) spuscKrople(sc, t);
+      break;
+    case "success":
+      jasnosc = 1.0; emisja = 16;
+      break;
+    case "update":
+      jasnosc = 0.62 + 0.38 * Math.sin(t * 4.5);
+      emisja = 30;
+      if (Math.floor(wiekStanu * 1.4) !== Math.floor((wiekStanu - dt) * 1.4)) nowaFala(sc, 0.9);
+      break;
+    case "error":
+      jasnosc = 0.62 + 0.38 * Math.sin(t * 6.0);
+      emisja = 10;
+      break;
+  }
+  poziomPoprzedni = poziom;
+  const wejscie = Math.min(1, wiekStanu / 0.22);
+  jasnosc = Math.max(0, Math.min(1.15, jasnosc)) * wejscie;
+
+  emisjaAkum += emisja * dt;
+  const ile = Math.floor(emisjaAkum);
+  emisjaAkum -= ile;
+  if (ile > 0) emituj(sc, poziom, ile);
+
+  krokCzastek(sc, t, dt, poziom);
+
+  /* --- warstwa tuszu: zanik (dyfuzja) + odciski kłębów --- */
+  inkCtx.save();
+  inkCtx.setTransform(1, 0, 0, 1, 0, 0);
+  inkCtx.globalCompositeOperation = "destination-out";
+  inkCtx.fillStyle = "rgba(0,0,0," + (1 - Math.exp(-dt * CFG.rozmycie)) + ")";
+  inkCtx.fillRect(0, 0, inkCanvas.width, inkCanvas.height);
+  inkCtx.restore();
+  inkCtx.globalCompositeOperation = "source-over";
+  for (const c of czastki) {
+    const f = c.zycie / c.czas;
+    const obwiednia = Math.pow(Math.sin(Math.PI * Math.min(1, f)), 0.65);
+    inkCtx.globalAlpha = CFG.stempel * c.sila * obwiednia * (0.45 + 0.55 * jasnosc);
+    inkCtx.drawImage(sprite, c.x - c.r, c.y - c.r, c.r * 2, c.r * 2);
+  }
+  inkCtx.globalAlpha = 1;
+
+  /* --- kompozycja na ekran --- */
+  // Delikatna poświata koloru stanu wokół chmury.
+  const poswiata = ctx.createRadialGradient(sc.cx, sc.cy, 0, sc.cx, sc.cy, CFG.zasieg * sc.S * 1.25);
+  poswiata.addColorStop(0, rgba(kolorBiezacy, 0.10 * jasnosc + rozblysk * 0.14));
+  poswiata.addColorStop(1, rgba(kolorBiezacy, 0));
+  ctx.fillStyle = poswiata;
+  ctx.beginPath();
+  ctx.arc(sc.cx, sc.cy, CFG.zasieg * sc.S * 1.25, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.globalAlpha = Math.min(1, 0.35 + 0.65 * jasnosc);
+  ctx.drawImage(inkCanvas, 0, 0, sc.W, window.innerHeight);
+  ctx.globalAlpha = 1;
+
+  // Smugi: ślady kłębów jako cienkie, zanikające włókna tuszu.
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  for (const c of czastki) {
+    if (c.slad.length < 3) continue;
+    const f = c.zycie / c.czas;
+    const obwiednia = Math.sin(Math.PI * Math.min(1, f));
+    ctx.strokeStyle = rgba(mieszaj(tusz, jasny, 0.35), 0.13 * obwiednia * jasnosc * c.sila);
+    ctx.lineWidth = Math.max(0.7, c.r * 0.16);
+    ctx.beginPath();
+    ctx.moveTo(c.slad[0].x, c.slad[0].y);
+    for (let i = 1; i < c.slad.length; i++) ctx.lineTo(c.slad[i].x, c.slad[i].y);
+    ctx.lineTo(c.x, c.y);
+    ctx.stroke();
+  }
+
+  // Gęste jądro tuszu przy źródle — pulsuje z głosem.
+  const jadroR = (0.075 + poziom * 0.05 + rozblysk * 0.05) * sc.S;
+  ctx.globalAlpha = 0.55 * jasnosc + 0.2 * wejscie;
+  ctx.drawImage(sprite, sc.cx - jadroR, sc.zy - jadroR, jadroR * 2, jadroR * 2);
+  ctx.globalAlpha = 1;
+
+  /* --- fale na powierzchni --- */
+  fale = fale.filter(f => (f.zycie += dt) < 1.6);
+  for (const f of fale) {
+    f.r += dt * 0.30 * sc.S * (0.6 + f.sila * 0.5);
+    const alfa = (1 - f.zycie / 1.6) * 0.5 * f.sila * jasnosc;
+    for (let k = 0; k < 2; k++) {
+      const rr = f.r - k * 0.028 * sc.S;
+      if (rr <= 0) continue;
+      ctx.strokeStyle = rgba(jasny, alfa * (k === 0 ? 1 : 0.55));
+      ctx.lineWidth = Math.max(0.8, sc.S * 0.0035);
+      ctx.beginPath();
+      ctx.ellipse(sc.cx, sc.zy, rr, rr * 0.21, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+
+  /* --- bąbelki --- */
+  babelAkum += dt * (2 + poziom * 7);
+  while (babelAkum >= 1) {
+    babelAkum -= 1;
+    babelki.push({
+      x: sc.cx + (Math.random() - 0.5) * 0.5 * sc.S,
+      y: sc.cy + 0.30 * sc.S,
+      r: (0.003 + Math.random() * 0.007) * sc.S,
+      v: (0.05 + Math.random() * 0.07) * sc.S,
+      ziarno: Math.random() * Math.PI * 2,
+    });
+  }
+  babelki = babelki.filter(b => b.y > sc.zy - 0.02 * sc.S);
+  for (const b of babelki) {
+    b.y -= b.v * dt;
+    b.x += Math.sin(t * 3 + b.ziarno) * 0.012 * sc.S * dt;
+    ctx.strokeStyle = rgba(mieszaj(jasny, [255, 255, 255], 0.5), 0.30 * jasnosc);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  /* --- spadająca kropla --- */
+  if (kropla) {
+    kropla.vy += 1.15 * sc.S * dt;
+    kropla.y += kropla.vy * dt;
+    if (kropla.y >= sc.zy) {
+      kropla = null;
+      nowaFala(sc, 1);
+      wybuch(sc, currentState === "connecting" ? 14 : 30, 0.16, Math.PI / 2);
+    } else {
+      const rozciag = 1 + Math.min(1.6, kropla.vy / (0.55 * sc.S));
+      const r = 0.017 * sc.S;
+      ctx.fillStyle = rgba(tusz, 0.92 * wejscie);
+      ctx.beginPath();
+      ctx.ellipse(sc.cx, kropla.y, r, r * rozciag, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = rgba(jasny, 0.55 * wejscie);
+      ctx.beginPath();
+      ctx.ellipse(sc.cx - r * 0.3, kropla.y - r * rozciag * 0.35, r * 0.32, r * rozciag * 0.4, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+}
+
+function animate() {
+  if (!isAnimating) return;
+  const t = performance.now() / 1000;
+  // Linux/WebKitGTK: po hidden jeszcze ~1,5 s przezroczystych klatek,
+  // żeby wyczyszczona klatka na pewno się zaprezentowała.
+  if (hiddenSince !== null) {
+    if (currentState !== "hidden") {
+      hiddenSince = null;
+    } else if (performance.now() - hiddenSince > 1500) {
+      hiddenSince = null;
+      isAnimating = false;
+      animationFrameId = null;
+      ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+      return;
+    }
+  }
+  animationFrameId = requestAnimationFrame(animate);
+  const dt = Math.min(0.05, Math.max(0.001, t - lastFrame));
+  lastFrame = t;
+  if (DEMO) demoTick(t);
+  rysuj(t, dt);
+}
+function startAnimation() {
+  if (isAnimating) return;
+  isAnimating = true;
+  lastFrame = performance.now() / 1000;
+  animate();
+}
+function wyczyscScene() {
+  czastki = []; fale = []; babelki = []; kropla = null;
+  inkCtx.save();
+  inkCtx.setTransform(1, 0, 0, 1, 0, 0);
+  inkCtx.clearRect(0, 0, inkCanvas.width, inkCanvas.height);
+  inkCtx.restore();
+}
+function stopAnimation() {
+  hideErrorText();
+  hideSuccessText();
+  wyczyscScene();
+  if (!isAnimating) { ctx.clearRect(0, 0, window.innerWidth, window.innerHeight); return; }
+  if (navigator.userAgent.includes("Linux")) {
+    hiddenSince = performance.now();
+    return;
+  }
+  isAnimating = false;
+  if (animationFrameId) { cancelAnimationFrame(animationFrameId); animationFrameId = null; }
+  ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+}
+
+/* ================= Zmiana stanu (jak w oryginale) ================= */
+function changeState(newState, data) {
+  data = data || {};
+  if (currentState === newState && !data?.errorMessage && !data?.successMessage) return;
+  hideErrorText();
+  hideSuccessText();
+  if (newState === "hidden") hideResponseText();
+  audioBuffer = []; // reset bufora przy zmianie stanu
+  currentState = newState;
+  stateSince = performance.now() / 1000;
+  poziomPoprzedni = 0;
+
+  if (newState === "error" && data.errorMessage) errorMessage = data.errorMessage;
+  if ((newState === "success" || newState === "connecting" || newState === "update") && data.successMessage) {
+    successMessage = data.successMessage;
+  }
+
+  if (newState === "hidden") { stopAnimation(); if (DEMO) demoOdswiez(); return; }
+
+  const sc = scena();
+  const t = performance.now() / 1000;
+  if (newState === "listening") {
+    if (czastki.length < 25) zasejChmure(sc, 1);
+    spuscKrople(sc, t);
+  }
+  if (newState === "responding" && czastki.length < 25) zasejChmure(sc, -1);
+  if (newState === "processing" && czastki.length < 25) zasejChmure(sc, 1);
+  if (newState === "success" || newState === "update") {
+    rozblysk = 1;
+    nowaFala(sc, 1.25);
+    wybuch(sc, 46, 0.22, null);
+  }
+  if (newState === "error") {
+    // Tusz rozpryskuje się gwałtownie na wszystkie strony.
+    wybuch(sc, 85, 0.42, null);
+    nowaFala(sc, 1.4);
+  }
+  if (newState === "connecting") spuscKrople(sc, t);
+
+  if (newState === "error") showErrorText(errorMessage);
+  else if (newState === "success") showSuccessText(successMessage, "#4caf50");
+  else if (newState === "connecting") showSuccessText(successMessage, "#ffeb3b");
+  else if (newState === "update") showSuccessText(successMessage, "#00e5ff");
+
+  startAnimation();
+  if (DEMO) demoOdswiez();
+}
+
+/* ================= WebSocket (protokół oryginału) ================= */
+function initWebSocket() {
+  GLaSSISTOverlay.fitArtwork(0.7);
+  GLaSSISTOverlay.connect(packet => {
+    if (packet.type === 'state_change' && packet.state !== 'responding') hideResponseText();
+    handleWebSocketMessage(packet);
+  }, () => currentState);
+}
+function handleWebSocketMessage(data) {
+  switch (data.type) {
+    case "state_change": changeState(data.state, data); break;
+    case "audio_data": audioData = data.fft || []; break;
+    case "response_text": if (responseTextEnabled) showResponseText(data.text); break;
+    case "pong": break;
+    default: break;
+  }
+}
+
+/* ================= Demo (?demo=1): panel + symulacja głosu ================= */
+let demoPrzyciski = {};
+let demoGlos = true;
+let demoObwiednia = 0, demoCel = 0, demoNastepnaSylaba = 0;
+
+function demoTick(t) {
+  if (!demoGlos) { audioData = new Array(32).fill(0.02); return; }
+  if (t > demoNastepnaSylaba) {
+    demoNastepnaSylaba = t + 0.09 + Math.random() * 0.16;
+    demoCel = Math.random() < 0.22 ? 0.04 : 0.35 + Math.random() * 0.65;
+  }
+  demoObwiednia += (demoCel - demoObwiednia) * 0.45;
+  const fft = [];
+  let max = 0;
+  for (let i = 0; i < 32; i++) {
+    const v = demoObwiednia * Math.exp(-i / 9) * (0.55 + Math.random() * 0.7);
+    fft.push(v);
+    if (v > max) max = v;
+  }
+  audioData = max > 0 ? fft.map(v => v / max * demoObwiednia) : fft;
+}
+function demoOdswiez() {
+  for (const name in demoPrzyciski) {
+    demoPrzyciski[name].setAttribute("aria-pressed", name === currentState ? "true" : "false");
+  }
+}
+function demoInit() {
+  document.body.classList.add("demo");
+  const panel = document.createElement("div");
+  panel.id = "demoPanel";
+
+  const rzad1 = document.createElement("div");
+  rzad1.className = "row";
+  const etykieta = document.createElement("span");
+  etykieta.className = "label";
+  etykieta.textContent = "Tusz w wodzie — demo";
+  rzad1.appendChild(etykieta);
+
+  const komunikaty = {
+    error: { errorMessage: "Błąd połączenia z asystentem" },
+    success: { successMessage: "Połączenie udane" },
+    connecting: { successMessage: "Łączenie…" },
+    update: { successMessage: "Dostępna nowa wersja" },
+  };
+  ["hidden", "listening", "processing", "responding", "connecting", "success", "error", "update"]
+    .forEach(name => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = name;
+      b.setAttribute("aria-pressed", "false");
+      b.addEventListener("click", () => {
+        changeState(name, komunikaty[name] || {});
+        if (name === "responding") showResponseText("Przykładowy tekst odpowiedzi asystenta.");
+      });
+      demoPrzyciski[name] = b;
+      rzad1.appendChild(b);
+    });
+
+  const rzad2 = document.createElement("div");
+  rzad2.className = "row";
+  const glosLabel = document.createElement("label");
+  glosLabel.className = "voice";
+  const glosBox = document.createElement("input");
+  glosBox.type = "checkbox";
+  glosBox.checked = true;
+  glosBox.addEventListener("change", () => { demoGlos = glosBox.checked; });
+  glosLabel.appendChild(glosBox);
+  glosLabel.appendChild(document.createTextNode("symulacja głosu"));
+  rzad2.appendChild(glosLabel);
+
+  ["ciemne", "jasne", "szachownica"].forEach((nazwa, idx) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = "tło: " + nazwa;
+    b.addEventListener("click", () => {
+      document.body.classList.toggle("light", idx === 1);
+      document.body.classList.toggle("checker", idx === 2);
+    });
+    rzad2.appendChild(b);
+  });
+
+  panel.appendChild(rzad1);
+  panel.appendChild(rzad2);
+  document.body.appendChild(panel);
+  demoPanelH = panel.offsetHeight + 28;
+  window.addEventListener("resize", () => { demoPanelH = panel.offsetHeight + 28; });
+  demoOdswiez();
+}
+/* ================= Start ================= */
+resize();
+if (DEMO) {
+  demoInit();
+  changeState("listening", {});
+} else {
+  initWebSocket();
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,642 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Golden Triangles — GLaSSIST</title>
+<link rel="icon" href="data:,">
+<style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { background: transparent; overflow: hidden; }
+    body { -webkit-app-region: drag; }
+    #container { width: 100vw; height: 100vh; position: relative; background: transparent; }
+    #canvas { display: block; width: 100%; height: 100%; background: transparent; }
+
+    /* Teksty 1:1 z oryginalnego frontendu */
+    #errorText {
+        position: absolute; top: 50%; left: 50%;
+        transform: translate(-50%, -50%);
+        color: #f44336;
+        font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        font-size: 14px; font-weight: bold; text-align: center;
+        text-shadow: 0 0 10px rgba(244, 67, 54, 0.8);
+        pointer-events: none; z-index: 1000; display: none;
+        max-width: 280px; line-height: 1.4;
+        background: rgba(0, 0, 0, 0.7);
+        padding: 10px 15px; border-radius: 8px;
+        border: 1px solid #f44336;
+        animation: pulse-error 0.7s infinite alternate ease-in-out;
+    }
+    #successText {
+        position: absolute; top: 50%; left: 50%;
+        transform: translate(-50%, -50%);
+        color: #4caf50;
+        font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        font-size: 14px; font-weight: bold; text-align: center;
+        text-shadow: 0 0 10px rgba(76, 175, 80, 0.8);
+        pointer-events: none; z-index: 1000; display: none;
+        max-width: 280px; line-height: 1.4;
+        background: rgba(0, 0, 0, 0.7);
+        padding: 10px 15px; border-radius: 8px;
+        border: 1px solid #4caf50;
+    }
+    #responseText {
+        position: absolute; bottom: 20%; left: 50%;
+        transform: translateX(-50%);
+        color: #2196f3;
+        font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        font-size: 16px; font-weight: 500; text-align: center;
+        text-shadow: 0 0 10px rgba(33, 150, 243, 0.8);
+        pointer-events: none; z-index: 1000; display: none;
+        max-width: 80%; line-height: 1.5;
+        background: rgba(0, 0, 0, 0.8);
+        padding: 15px 20px; border-radius: 12px;
+        border: 1px solid #2196f3;
+        animation: typewriter 0.8s ease-out;
+    }
+    @keyframes pulse-error {
+        from { opacity: 0.8; text-shadow: 0 0 10px rgba(244, 67, 54, 0.8); }
+        to   { opacity: 1.0; text-shadow: 0 0 20px rgba(244, 67, 54, 1.0); }
+    }
+    @keyframes typewriter {
+        from { opacity: 0; transform: translateX(-50%) scale(0.9); }
+        to   { opacity: 1; transform: translateX(-50%) scale(1); }
+    }
+
+    /* Panel testowy — tylko ?demo=1 */
+    #demo {
+        position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%);
+        z-index: 2000; display: none; flex-wrap: wrap; gap: 6px;
+        justify-content: center; max-width: 94vw;
+        font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    }
+    #demo button {
+        min-height: 36px; padding: 6px 12px; cursor: pointer;
+        background: rgba(20, 18, 10, 0.85); color: #f3d27a;
+        border: 1px solid rgba(243, 210, 122, 0.45); border-radius: 8px;
+        font-size: 13px;
+    }
+    #demo button.on { background: #f3d27a; color: #241a02; }
+    body.demo { background: radial-gradient(circle at 50% 42%, #2a2410 0%, #12100a 55%, #070604 100%); }
+</style>
+</head>
+<body>
+<div id="container">
+    <canvas id="canvas"></canvas>
+    <div id="errorText"></div>
+    <div id="successText"></div>
+    <div id="responseText"></div>
+    <div id="demo"></div>
+</div>
+
+<script src="theme-runtime.js"></script>
+<script>
+'use strict';
+/* Motyw Zelda (Triforce) dla GLaSSIST.
+   Protokół identyczny z oryginalnym frontendem:
+   - WebSocket ws://localhost:8765, port z hasha #animation_port
+   - serwer: state_change / audio_data (FFT 32 biny) / response_text / pong
+   - klient: ready, ping co 30 s, klik w hidden = activate_voice_command
+   Podgląd bez serwera: dopisz ?demo=1 do adresu. */
+
+const DEMO = new URLSearchParams(location.search).has('demo');
+
+/* Konfiguracja motywu — tu zmieniaj wygląd, logiki protokołu nie ruszaj */
+const CFG = {
+    rozmiar: 0.30,        // wielkość Triforce względem min(szerokość, wysokość) okna
+    zlotoJasne: [255, 236, 160],   // złoto: jasny wierzchołek trójkąta
+    zlotoSrodek: [240, 190, 74],   // złoto: środek gradientu
+    zlotoCiemne: [168, 116, 26],   // złoto: ciemna podstawa
+    iskry: true,          // złote iskry światła dookoła
+    promienie: true       // promienie ze środka przy responding
+};
+
+let currentState = 'hidden';
+let audioData = [];
+let isAnimating = false;
+let animationFrameId = null;
+let errorMessage = '';
+let successMessage = '';
+let responseTextEnabled = true;
+let currentResponseText = '';
+let responseTextTimeout = null;
+let stateSince = performance.now();
+let hiddenSince = null;
+
+/* Normalizacja audio — identyczna jak w oryginale */
+let audioBuffer = [];
+const AUDIO_BUFFER_SIZE = 5;
+let audioBaseline = 0.15;
+let audioMax = 0.5;
+let audioHistory = [];
+const HISTORY_SIZE = 100;
+
+/* Kolory stanów — identyczne jak w oryginale */
+const stateColors = {
+    hidden:     '#000000',
+    listening:  '#4fc3f7',
+    processing: '#ff9800',
+    responding: '#9c27b0',
+    error:      '#f44336',
+    success:    '#4caf50',
+    connecting: '#ffeb3b',
+    update:     '#00e5ff'
+};
+
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, DPR = 1;
+
+function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth; H = window.innerHeight;
+    canvas.width = Math.round(W * DPR);
+    canvas.height = Math.round(H * DPR);
+}
+window.addEventListener('resize', resize);
+resize();
+
+/* ---------- Triforce: geometria ---------- */
+/* Trzy trójkąty równoboczne o boku 1; środek całości w (0,0). */
+const SQ3 = Math.sqrt(3) / 2;               // wysokość trójkąta o boku 1
+const TRI = [
+    { pts: [[0, -SQ3], [-0.5, 0], [0.5, 0]],        c: [0, -SQ3 / 3] },        // góra
+    { pts: [[-0.5, 0], [-1, SQ3], [0, SQ3]],        c: [-0.5, 2 * SQ3 / 3] },  // lewy dół
+    { pts: [[0.5, 0], [0, SQ3], [1, SQ3]],          c: [0.5, 2 * SQ3 / 3] }    // prawy dół
+];
+const Y_OFF = SQ3 / 3; // przesunięcie, żeby centroid całości był w 0,0
+
+/* Parametry animacji wygładzane w stronę celów per stan */
+const anim = {
+    sep: 0.55,        // rozsuniecie trójkątów od środka (0 = złożony Triforce)
+    rot: 0,           // obrót całości
+    spin: 0,          // obrót pojedynczych trójkątów
+    glow: 0,          // natężenie poświaty w kolorze stanu
+    bright: 0,        // jasność złota
+    alpha: 0,         // krycie całości (wejście/wyjście)
+    shake: 0
+};
+let prevLevel = 0;
+let accent = 0;       // trzask na akcencie głosu
+let flash = 0;        // błysk przy success
+const sparks = [];    // złote iskry / pył świetlny
+
+function spawnSparks(n, power, color) {
+    if (!CFG.iskry) return;
+    const cx = W / 2, cy = H / 2;
+    const R = Math.min(W, H) * CFG.rozmiar;
+    for (let i = 0; i < n; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const r = R * (0.35 + Math.random() * 0.75);
+        sparks.push({
+            x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r * 0.92,
+            vx: Math.cos(a) * power * (0.3 + Math.random()),
+            vy: -0.25 - Math.random() * power,   // iskry unoszą się w górę
+            life: 1, decay: 0.008 + Math.random() * 0.02,
+            size: 1 + Math.random() * 2.4, color: color
+        });
+    }
+    if (sparks.length > 260) sparks.splice(0, sparks.length - 260);
+}
+
+function hexToRgb(hex) {
+    const n = parseInt(hex.slice(1), 16);
+    return [n >> 16 & 255, n >> 8 & 255, n & 0];
+}
+function rgba(hex, a) {
+    const c = hexToRgb(hex);
+    return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + a + ')';
+}
+
+function drawTriangle(pts, cx, cy, scale, rot, spin, bright, glowColor, glowAmt, alpha, sweep) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(rot);
+    ctx.scale(scale, scale);
+    ctx.rotate(spin);
+    ctx.globalAlpha = alpha;
+
+    const path = () => {
+        ctx.beginPath();
+        ctx.moveTo(pts[0][0], pts[0][1] - Y_OFF);
+        ctx.lineTo(pts[1][0], pts[1][1] - Y_OFF);
+        ctx.lineTo(pts[2][0], pts[2][1] - Y_OFF);
+        ctx.closePath();
+    };
+
+    /* Poświata w kolorze stanu */
+    if (glowAmt > 0.02) {
+        ctx.shadowColor = glowColor;
+        ctx.shadowBlur = 46 * glowAmt / Math.max(scale, 1) * 60;
+    }
+
+    /* Złoty materiał: gradient od jasnego wierzchołka do ciemnej podstawy */
+    const g = ctx.createLinearGradient(0, -SQ3, 0.35, SQ3);
+    const b = Math.max(0, Math.min(1.25, bright));
+    const zloto = c => 'rgb(' + c.map(v => Math.min(255, Math.round(v * b))).join(',') + ')';
+    g.addColorStop(0, zloto(CFG.zlotoJasne));
+    g.addColorStop(0.45, zloto(CFG.zlotoSrodek));
+    g.addColorStop(1, zloto(CFG.zlotoCiemne));
+    path();
+    ctx.fillStyle = g;
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+    /* Połysk przesuwający się po złocie (update / akcent) */
+    if (sweep > 0.02) {
+        ctx.save();
+        path(); ctx.clip();
+        const sx = -1.2 + sweep * 2.4;
+        const sg = ctx.createLinearGradient(sx - 0.35, 0, sx + 0.35, 0);
+        sg.addColorStop(0, 'rgba(255,255,255,0)');
+        sg.addColorStop(0.5, 'rgba(255,255,255,0.55)');
+        sg.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = sg;
+        ctx.fillRect(-1.3, -1.2, 2.6, 2.4);
+        ctx.restore();
+    }
+
+    /* Faza / obrys: ciemna krawędź + jasna wewnętrzna linia */
+    path();
+    ctx.lineWidth = 0.022;
+    ctx.strokeStyle = 'rgba(90,58,8,0.9)';
+    ctx.stroke();
+    const ccx = (pts[0][0] + pts[1][0] + pts[2][0]) / 3;
+    const ccy = (pts[0][1] + pts[1][1] + pts[2][1]) / 3 - Y_OFF;
+    ctx.beginPath();
+    pts.forEach((p, i) => {
+        const x = ccx + (p[0] - ccx) * 0.82;
+        const y = ccy + ((p[1] - Y_OFF) - ccy) * 0.82;
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.closePath();
+    ctx.lineWidth = 0.012;
+    ctx.strokeStyle = 'rgba(255,244,200,' + (0.35 + 0.4 * Math.min(1, b)) + ')';
+    ctx.stroke();
+
+    ctx.restore();
+}
+
+function render(now) {
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    if (anim.alpha <= 0.003 && currentState === 'hidden') return;
+
+    const t = now * 0.001;
+    const stateT = (now - stateSince) / 1000;
+    const level = (currentState === 'listening' || currentState === 'responding')
+        ? (GLaSSISTOverlay.level ?? processAudioLevel(audioData)) : 0;
+
+    /* Akcent głosu: nagły skok poziomu zapala iskry */
+    if (level - prevLevel > 0.16) {
+        accent = 1;
+        spawnSparks(10 + Math.round(level * 16), 0.9, stateColors[currentState]);
+    }
+    prevLevel = level;
+    accent *= 0.90;
+    flash *= 0.94;
+
+    /* Cele parametrów per stan */
+    let sepT = 0, glowT = 0.5, brightT = 0.95, spinT = 0, shakeT = 0;
+    let rotSpeed = 0, breathe = 0;
+    switch (currentState) {
+        case 'listening':
+            sepT = 0.015 + level * 0.05;              // złożony, lekko oddycha głosem
+            glowT = 0.45 + level * 0.85 + accent * 0.5;
+            brightT = 0.9 + level * 0.35;
+            breathe = Math.sin(t * 1.6) * 0.008;
+            if (Math.random() < 0.10 + level * 0.35) spawnSparks(1, 0.35, '#ffe9a8');
+            break;
+        case 'processing':
+            sepT = 0.16 + Math.sin(t * 2.2) * 0.045;  // trójkąty orbitują, nie domykają się
+            rotSpeed = 0.55;
+            spinT = Math.sin(t * 2.2) * 0.10;
+            glowT = 0.65 + Math.sin(t * 4.4) * 0.2;
+            brightT = 0.95;
+            if (Math.random() < 0.16) spawnSparks(1, 0.5, stateColors.processing);
+            break;
+        case 'responding':
+            sepT = 0.01 + level * 0.035;
+            glowT = 0.55 + level * 1.0 + accent * 0.6;
+            brightT = 0.95 + level * 0.4;
+            breathe = level * 0.03;
+            if (Math.random() < 0.12 + level * 0.5) spawnSparks(2, 0.6, '#e9c8ff');
+            break;
+        case 'connecting':
+            /* trójkąty daleko od siebie, powoli się zbliżają i czekają przygaszone */
+            sepT = 0.16 + 0.42 * Math.exp(-stateT * 0.45) + Math.sin(t * 1.1) * 0.02;
+            glowT = 0.35 + Math.sin(t * 2.0) * 0.12;
+            brightT = 0.72;
+            break;
+        case 'success':
+            sepT = 0; glowT = 0.9 + flash * 1.2; brightT = 1.15 + flash * 0.3;
+            if (Math.random() < 0.25) spawnSparks(2, 0.8, '#ffe9a8');
+            break;
+        case 'error':
+            sepT = 0.52;                               // rozlatuje się
+            spinT = 0.5; shakeT = Math.max(0, 1 - stateT * 1.6);
+            glowT = 0.85 + Math.sin(t * 12) * 0.25;
+            brightT = 0.62;
+            break;
+        case 'update':
+            sepT = 0.05 + Math.sin(t * 3.0) * 0.03;
+            glowT = 0.8 + Math.sin(t * 9.0) * 0.25;
+            brightT = 1.05;
+            break;
+        default: /* hidden: gaśnie i rozsuwa się */
+            sepT = 0.5; glowT = 0; brightT = 0.8;
+    }
+
+    const alphaT = currentState === 'hidden' ? 0 : 1;
+    const k = 0.085; // wygładzanie przejść
+    anim.sep    += (sepT - anim.sep) * (currentState === 'error' ? 0.16 : k);
+    anim.glow   += (glowT - anim.glow) * 0.14;
+    anim.bright += (brightT - anim.bright) * 0.12;
+    anim.spin   += (spinT - anim.spin) * 0.10;
+    anim.shake  += (shakeT - anim.shake) * 0.3;
+    anim.alpha  += (alphaT - anim.alpha) * (alphaT > anim.alpha ? 0.16 : 0.20);
+    anim.rot    += rotSpeed * 0.016;
+    if (currentState !== 'processing') {
+        /* po processing wraca do pionu najkrótszą drogą */
+        let target = Math.round(anim.rot / (Math.PI * 2)) * Math.PI * 2;
+        anim.rot += (target - anim.rot) * 0.07;
+    }
+
+    const cx = W / 2 + (Math.random() - 0.5) * anim.shake * 7;
+    const cy = H / 2 + (Math.random() - 0.5) * anim.shake * 7;
+    const base = Math.min(W, H) * CFG.rozmiar;
+    const scale = base * (1 + breathe + flash * 0.05);
+    const color = stateColors[currentState] || '#000000';
+
+    /* Halo w kolorze stanu za Triforce */
+    if (anim.glow > 0.02 && currentState !== 'hidden') {
+        const haloR = base * (1.55 + level * 0.35 + accent * 0.2);
+        const hg = ctx.createRadialGradient(cx, cy, 0, cx, cy, haloR);
+        hg.addColorStop(0, rgba(color, 0.30 * anim.glow * anim.alpha));
+        hg.addColorStop(0.55, rgba(color, 0.12 * anim.glow * anim.alpha));
+        hg.addColorStop(1, rgba(color, 0));
+        ctx.fillStyle = hg;
+        ctx.beginPath(); ctx.arc(cx, cy, haloR, 0, Math.PI * 2); ctx.fill();
+    }
+
+    /* Promienie przy responding / success */
+    if (CFG.promienie && ((currentState === 'responding' && level > 0.25) || flash > 0.25)) {
+        const rayA = Math.max(level - 0.2, flash * 0.8) * 0.35 * anim.alpha;
+        ctx.save();
+        ctx.translate(cx, cy); ctx.rotate(t * 0.25);
+        for (let i = 0; i < 12; i++) {
+            const a = i / 12 * Math.PI * 2;
+            const r0 = base * 1.18, r1 = base * (1.45 + level * 0.5);
+            ctx.strokeStyle = rgba(color, rayA);
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(Math.cos(a) * r0, Math.sin(a) * r0);
+            ctx.lineTo(Math.cos(a) * r1, Math.sin(a) * r1);
+            ctx.stroke();
+        }
+        ctx.restore();
+    }
+
+    /* Trzy trójkąty */
+    const sweep = currentState === 'update' ? (t * 0.7) % 1.4 - 0.2
+                : accent > 0.4 ? 1 - accent : 0;
+    TRI.forEach((tri, i) => {
+        const dirx = tri.c[0], diry = tri.c[1] - Y_OFF;
+        const len = Math.hypot(dirx, diry) || 1;
+        const ox = dirx / len * anim.sep * scale;
+        const oy = diry / len * anim.sep * scale;
+        const cos = Math.cos(anim.rot), sin = Math.sin(anim.rot);
+        const px = cx + ox * cos - oy * sin;
+        const py = cy + ox * sin + oy * cos;
+        const spin = anim.spin * (i === 0 ? 1 : -0.7);
+        drawTriangle(tri.pts, px, py, scale, anim.rot, spin,
+                     anim.bright, color, anim.glow * anim.alpha, anim.alpha, sweep);
+    });
+
+    /* Processing: światło obiega krawędzie Triforce */
+    if (currentState === 'processing' && anim.alpha > 0.02) {
+        const verts = [[0, -SQ3 - Y_OFF], [1, SQ3 - Y_OFF], [-1, SQ3 - Y_OFF]];
+        const grow = 1 + anim.sep * 0.55;
+        for (let i = 0; i < 14; i++) {
+            const u = ((t * 0.28 - i * 0.012) % 1 + 1) % 1;
+            const seg = Math.floor(u * 3), f = u * 3 - seg;
+            const a = verts[seg], b2 = verts[(seg + 1) % 3];
+            const lx = (a[0] + (b2[0] - a[0]) * f) * scale * grow;
+            const ly = (a[1] + (b2[1] - a[1]) * f) * scale * grow;
+            const cos = Math.cos(anim.rot), sin = Math.sin(anim.rot);
+            ctx.globalAlpha = (1 - i / 14) * 0.9 * anim.alpha;
+            ctx.fillStyle = '#ffd9a0';
+            ctx.shadowColor = color; ctx.shadowBlur = 16;
+            ctx.beginPath();
+            ctx.arc(cx + lx * cos - ly * sin, cy + lx * sin + ly * cos,
+                    3.2 * (1 - i / 18), 0, Math.PI * 2);
+            ctx.fill();
+        }
+        ctx.globalAlpha = 1; ctx.shadowBlur = 0;
+    }
+
+    /* Iskry */
+    for (let i = sparks.length - 1; i >= 0; i--) {
+        const s = sparks[i];
+        s.x += s.vx; s.y += s.vy; s.vy -= 0.006; s.vx *= 0.985;
+        s.life -= s.decay;
+        if (s.life <= 0) { sparks.splice(i, 1); continue; }
+        ctx.globalAlpha = Math.max(0, s.life) * anim.alpha;
+        ctx.fillStyle = s.color;
+        ctx.shadowColor = s.color; ctx.shadowBlur = 8;
+        ctx.beginPath(); ctx.arc(s.x, s.y, s.size, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalAlpha = 1; ctx.shadowBlur = 0;
+}
+
+/* ---------- Pętla (z grace period dla Linux/WebKitGTK jak w oryginale) ---------- */
+function animate() {
+    if (!isAnimating) return;
+    if (hiddenSince !== null) {
+        if (currentState !== 'hidden') {
+            hiddenSince = null;
+        } else if (performance.now() - hiddenSince > 1500) {
+            hiddenSince = null;
+            isAnimating = false;
+            animationFrameId = null;
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            return;
+        }
+    }
+    animationFrameId = requestAnimationFrame(animate);
+    render(performance.now());
+}
+function startAnimation() {
+    if (isAnimating) return;
+    isAnimating = true;
+    animate();
+}
+function stopAnimation() {
+    if (!isAnimating) return;
+    hideErrorText(); hideSuccessText();
+    if (navigator.userAgent.includes('Linux')) {
+        hiddenSince = performance.now();
+        return;
+    }
+    /* krótki fade-out, potem stop */
+    hiddenSince = performance.now() - 1150;
+}
+
+/* ---------- Teksty (jak w oryginale) ---------- */
+function showErrorText(message) {
+    const el = document.getElementById('errorText');
+    if (el && message) { el.textContent = message; el.style.display = 'block'; }
+}
+function hideErrorText() { document.getElementById('errorText').style.display = 'none'; }
+function showSuccessText(message, color) {
+    const el = document.getElementById('successText');
+    if (el && message) {
+        el.textContent = message;
+        el.style.color = color || '#4caf50';
+        el.style.textShadow = '0 0 10px ' + (color || '#4caf50') + '88';
+        el.style.borderColor = color || '#4caf50';
+        el.style.display = 'block';
+    }
+}
+function hideSuccessText() { document.getElementById('successText').style.display = 'none'; }
+function showResponseText(text) {
+    if (!responseTextEnabled || !text) return;
+    const el = document.getElementById('responseText');
+    if (responseTextTimeout) clearTimeout(responseTextTimeout);
+    el.textContent = text;
+    el.style.display = 'block';
+    currentResponseText = text;
+}
+function hideResponseText() {
+    document.getElementById('responseText').style.display = 'none';
+    currentResponseText = '';
+    if (responseTextTimeout) { clearTimeout(responseTextTimeout); responseTextTimeout = null; }
+}
+
+/* ---------- Audio: identycznie jak w oryginale ---------- */
+function normalizeAudioLevel(rawLevel) {
+    const cappedLevel = Math.min(rawLevel, audioMax);
+    const range = audioMax - audioBaseline;
+    if (range <= 0) return 0;
+    if (cappedLevel < audioBaseline) {
+        return Math.max(0, cappedLevel / audioBaseline * 0.1);
+    }
+    return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+function processAudioLevel(data) {
+    if (!data || data.length === 0) return 0;
+    let avgLevel = 0, count = 0;
+    const relevantRange = Math.min(data.length, 20);
+    for (let i = 0; i < relevantRange; i++) {
+        const weight = (relevantRange - i) / relevantRange;
+        avgLevel += data[i] * weight;
+        count += weight;
+    }
+    if (count <= 0) return 0;
+    const rawLevel = avgLevel / count;
+    audioHistory.push(rawLevel);
+    if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+    if (audioHistory.length > 10) {
+        const sorted = [...audioHistory].sort((a, b) => a - b);
+        const baselineIndex = Math.floor(sorted.length * 0.15);
+        const maxIndex = Math.floor(sorted.length * 0.9);
+        audioBaseline = audioBaseline * 0.9 + sorted[baselineIndex] * 0.1;
+        audioMax = audioMax * 0.9 + sorted[maxIndex] * 0.1;
+        audioBaseline = Math.max(0.05, audioBaseline);
+        audioMax = Math.max(audioBaseline * 1.5, audioMax);
+    }
+    const normalizedLevel = normalizeAudioLevel(rawLevel);
+    audioBuffer.push(normalizedLevel);
+    if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+    let smoothed = 0;
+    for (let i = 0; i < audioBuffer.length; i++) smoothed += audioBuffer[i];
+    return smoothed / audioBuffer.length;
+}
+
+/* ---------- Zmiana stanu (jak w oryginale) ---------- */
+function changeState(newState, data) {
+    data = data || {};
+    if (currentState === newState && !data?.errorMessage && !data?.successMessage) return;
+    hideErrorText(); hideSuccessText();
+    if (newState === 'hidden') hideResponseText();
+    audioBuffer = [];
+    currentState = newState;
+    stateSince = performance.now();
+    if (newState === 'error' && data.errorMessage) errorMessage = data.errorMessage;
+    if ((newState === 'success' || newState === 'connecting' || newState === 'update') && data.successMessage) {
+        successMessage = data.successMessage;
+    }
+    if (newState === 'success' || newState === 'update') { flash = 1; spawnSparks(46, 1.6, '#ffe9a8'); }
+    if (newState === 'error') spawnSparks(26, 1.3, stateColors.error);
+    if (newState === 'hidden') { stopAnimation(); return; }
+    if (newState === 'error') showErrorText(errorMessage);
+    else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+    else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+    else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+    if (!isAnimating) startAnimation();
+}
+
+/* ---------- WebSocket (jak w oryginale) ---------- */
+function initWebSocket() {
+  GLaSSISTOverlay.fitArtwork(0.7);
+  GLaSSISTOverlay.connect(packet => {
+    if (packet.type === 'state_change' && packet.state !== 'responding') hideResponseText();
+    handleWebSocketMessage(packet);
+  }, () => currentState);
+}
+function handleWebSocketMessage(data) {
+    switch (data.type) {
+        case 'state_change': changeState(data.state, data); break;
+        case 'audio_data': audioData = data.fft || []; break;
+        case 'response_text': if (responseTextEnabled) showResponseText(data.text); break;
+        case 'pong': break;
+        default: console.log('Unknown message:', data);
+    }
+}
+
+/* ---------- Demo (?demo=1): panel stanów + symulacja głosu ---------- */
+function initDemo() {
+    document.body.classList.add('demo');
+    const panel = document.getElementById('demo');
+    panel.style.display = 'flex';
+    const states = ['hidden', 'listening', 'processing', 'responding', 'connecting', 'success', 'error', 'update'];
+    const msgs = {
+        connecting: { successMessage: 'Łączenie…' },
+        success: { successMessage: 'Połączenie udane' },
+        error: { errorMessage: 'Nie udało się połączyć z usługą' },
+        update: { successMessage: 'Dostępna nowa wersja' }
+    };
+    states.forEach(st => {
+        const b = document.createElement('button');
+        b.textContent = st;
+        b.onclick = () => {
+            panel.querySelectorAll('button').forEach(x => x.classList.remove('on'));
+            b.classList.add('on');
+            changeState(st, msgs[st] || {});
+            if (st === 'responding') showResponseText('Przykładowy tekst odpowiedzi asystenta.');
+        };
+        panel.appendChild(b);
+    });
+    let voice = false;
+    const vb = document.createElement('button');
+    vb.textContent = 'głos: off';
+    vb.onclick = () => { voice = !voice; vb.textContent = 'głos: ' + (voice ? 'on' : 'off'); vb.classList.toggle('on', voice); };
+    panel.appendChild(vb);
+    setInterval(() => {
+        if (!voice) { audioData = new Array(32).fill(0.02); return; }
+        const t = performance.now() / 1000;
+        const env = Math.max(0, Math.sin(t * 2.1)) * (0.55 + 0.45 * Math.sin(t * 7.3));
+        audioData = Array.from({ length: 32 }, (_, i) =>
+            Math.max(0.02, env * Math.exp(-i / 9) * (0.6 + Math.random() * 0.7)));
+    }, 50);
+    changeState('listening', {});
+}
+
+window.addEventListener('load', function () {
+    if (DEMO) { initDemo(); return; }
+    initWebSocket();
+});
+</script>
+</body>
+</html>

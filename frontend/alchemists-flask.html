@@ -1,0 +1,1076 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>Alchemist’s Flask — GLaSSIST</title>
+<link rel="stylesheet" href="theme-edge-fade.css" />
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { background: transparent; overflow: hidden; }
+  body { -webkit-app-region: drag; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+  /* Tylko tryb demo (?demo=1): ciemne tło pod podgląd.
+     Bez parametru tło jest w pełni przezroczyste, jak w oryginalnej nakładce. */
+  body.demo { background: radial-gradient(circle at 50% 42%, #16241a 0%, #0a120c 55%, #020403 100%); }
+  #container { width: 100vw; height: 100vh; position: relative; background: transparent; }
+  #canvas { display: block; width: 100%; height: 100%; background: transparent; }
+
+  /* Teksty — identyczne id i style jak w oryginalnym frontendzie GLaSSIST */
+  #errorText {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    color: #f44336; font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(244, 67, 54, 0.8); pointer-events: none; z-index: 1000;
+    display: none; max-width: 280px; line-height: 1.4;
+    background: rgba(0, 0, 0, 0.7); padding: 10px 15px; border-radius: 8px;
+    border: 1px solid #f44336; animation: pulse-error 0.7s infinite alternate ease-in-out;
+  }
+  #successText {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    color: #4caf50; font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(76, 175, 80, 0.8); pointer-events: none; z-index: 1000;
+    display: none; max-width: 280px; line-height: 1.4;
+    background: rgba(0, 0, 0, 0.7); padding: 10px 15px; border-radius: 8px;
+    border: 1px solid #4caf50;
+  }
+  #responseText {
+    position: absolute; bottom: 20%; left: 50%; transform: translateX(-50%);
+    color: #2196f3; font-size: 16px; font-weight: 500; text-align: center;
+    text-shadow: 0 0 10px rgba(33, 150, 243, 0.8); pointer-events: none; z-index: 1000;
+    display: none; max-width: 80%; line-height: 1.5;
+    background: rgba(0, 0, 0, 0.8); padding: 15px 20px; border-radius: 12px;
+    border: 1px solid #2196f3; animation: typewriter 0.8s ease-out;
+  }
+  @keyframes pulse-error {
+    from { opacity: 0.8; text-shadow: 0 0 10px rgba(244, 67, 54, 0.8); }
+    to   { opacity: 1.0; text-shadow: 0 0 20px rgba(244, 67, 54, 1.0); }
+  }
+  @keyframes typewriter {
+    from { opacity: 0; transform: translateX(-50%) scale(0.9); }
+    to   { opacity: 1; transform: translateX(-50%) scale(1); }
+  }
+
+  /* Panel testowy — istnieje tylko w trybie ?demo=1 */
+  #demoPanel {
+    position: absolute; left: 50%; bottom: max(10px, env(safe-area-inset-bottom, 0px));
+    transform: translateX(-50%); z-index: 2000; display: none; flex-wrap: wrap;
+    gap: 6px; justify-content: center; align-items: center; max-width: 96vw;
+    padding: 8px 10px; border-radius: 12px; background: rgba(10, 16, 11, 0.85);
+    border: 1px solid rgba(255,255,255,0.14); -webkit-app-region: no-drag;
+  }
+  #demoPanel button {
+    min-height: 36px; padding: 6px 12px; border-radius: 8px; cursor: pointer;
+    border: 1px solid rgba(255,255,255,0.2); background: rgba(255,255,255,0.06);
+    color: #e8f2e4; font: 13px 'Segoe UI', Tahoma, sans-serif;
+  }
+  #demoPanel button.active { background: rgba(76, 175, 80, 0.30); border-color: #4caf50; }
+  #demoPanel label { color: #cfe3c8; font-size: 13px; display: flex; align-items: center; gap: 6px; min-height: 36px; }
+  #demoPanel input[type="range"] { width: 110px; min-height: 36px; }
+</style>
+</head>
+<body>
+<div id="container">
+  <canvas id="canvas"></canvas>
+  <div id="errorText"></div>
+  <div id="successText"></div>
+  <div id="responseText"></div>
+  <div id="demoPanel"></div>
+</div>
+
+<script src="theme-runtime.js"></script>
+<script>
+'use strict';
+/* =====================================================================
+   Kolba alchemika — zamienny frontend nakładki GLaSSIST (drop-in zamiast
+   frontend/index.html). Ten sam protokół WebSocket, te same teksty,
+   kolory stanów i logika poziomu audio co oryginał. Zero zasobów,
+   jeden canvas 2D. Testy wyglądu: dopisz ?demo=1 do adresu.
+
+   Scena: okrągła kolba na metalowym statywie nad palnikiem spirytusowym.
+   Mikstura ma kolor bieżącego stanu i bulgocze z głosem: bąble unoszą
+   się z dna, powierzchnia faluje, para i iskry uciekają spod korka,
+   a symbole alchemiczne krążą wokół kolby. Korek podskakuje na
+   akcentach, przy success wyskakuje z fontanną iskier, przy error
+   mikstura wykipia pianą w szyjkę i dymi.
+   ===================================================================== */
+
+// ---------- Strojenie (CFG) ----------
+const CFG = {
+  bulbR: 0.52,             // promień bańki kolby (ułamek połowy sceny)
+  bulbY: 0.18,             // środek bańki (względem środka sceny)
+  neckHalfW: 0.145,        // połowa szerokości szyjki
+  neckTopY: -0.62,         // górna krawędź szyjki
+  liquidY: 0.02,           // poziom mikstury w spoczynku
+  liquidYLow: 0.44,        // poziom przy connecting (mikstura dopiero się gotuje)
+  fillSeconds: 2.6,        // connecting: czas podnoszenia poziomu mikstury
+  igniteSeconds: 1.1,      // connecting: czas rozpalania palnika
+  bubbleRate: 14,          // bazowa liczba bąbli na sekundę
+  bubbleRateVoice: 90,     // przyrost bąbli z głosem
+  bubbleRateBoil: 130,     // bąble przy error (gwałtowne wrzenie)
+  vaporRate: 5,            // bazowa para na sekundę
+  vaporRateVoice: 26,      // przyrost pary z głosem
+  waveAmp: 0.008,          // amplituda fali powierzchni w spoczynku
+  waveAmpVoice: 0.034,     // przyrost fali z głosem
+  accentJump: 0.16,        // skok poziomu uznawany za akcent (para + podskok korka)
+  accentCooldownMs: 170,   // minimalny odstęp między akcentami
+  sigilOrbit: 0.88,        // promień orbity symboli alchemicznych
+  sigilSpeed: 0.05,        // prędkość krążenia symboli (rad/s)
+  sigilSpeedProcessing: 0.55, // processing: symbole krążą szybciej
+  glowAlpha: 0.16,         // siła poświaty w kolorze stanu za kolbą
+
+  // Kolory stanów — dokładnie jak w oryginale
+  colors: {
+    hidden:     '#000000',
+    listening:  '#4fc3f7',
+    processing: '#ff9800',
+    responding: '#9c27b0',
+    error:      '#f44336',
+    success:    '#4caf50',
+    connecting: '#ffeb3b',
+    update:     '#00e5ff'
+  }
+};
+
+// ---------- Stan aplikacji (jak w oryginale) ----------
+let currentState = 'hidden';
+let audioData = [];
+let isAnimating = false;
+let animationFrameId = null;
+let errorMessage = '';
+let successMessage = '';
+let responseTextEnabled = true;
+let currentResponseText = '';
+let responseTextTimeout = null;
+let hiddenSince = null;
+
+const DEMO = new URLSearchParams(window.location.search).get('demo') === '1';
+
+// ---------- Poziom audio — logika 1:1 z oryginału ----------
+let audioBuffer = [];
+const AUDIO_BUFFER_SIZE = 5;
+let audioBaseline = 0.15;
+let audioMax = 0.5;
+let audioHistory = [];
+const HISTORY_SIZE = 100;
+
+function normalizeAudioLevel(rawLevel) {
+  const cappedLevel = Math.min(rawLevel, audioMax);
+  const range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+  if (cappedLevel < audioBaseline) {
+    return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  }
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+
+function processAudioLevel(data) {
+  if (!data || data.length === 0) return 0;
+  let avgLevel = 0, count = 0;
+  const relevantRange = Math.min(data.length, 20);
+  for (let i = 0; i < relevantRange; i++) {
+    const weight = (relevantRange - i) / relevantRange;
+    avgLevel += data[i] * weight;
+    count += weight;
+  }
+  if (count <= 0) return 0;
+  const rawLevel = avgLevel / count;
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+  if (audioHistory.length > 10) {
+    const sortedHistory = [...audioHistory].sort((a, b) => a - b);
+    const baselineIndex = Math.floor(sortedHistory.length * 0.15);
+    const maxIndex = Math.floor(sortedHistory.length * 0.9);
+    audioBaseline = audioBaseline * 0.9 + sortedHistory[baselineIndex] * 0.1;
+    audioMax = audioMax * 0.9 + sortedHistory[maxIndex] * 0.1;
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+  const normalizedLevel = normalizeAudioLevel(rawLevel);
+  audioBuffer.push(normalizedLevel);
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+  let smoothedLevel = 0;
+  for (let i = 0; i < audioBuffer.length; i++) smoothedLevel += audioBuffer[i];
+  smoothedLevel /= audioBuffer.length;
+  return smoothedLevel;
+}
+
+// ---------- Teksty (jak w oryginale) ----------
+function showErrorText(message) {
+  const el = document.getElementById('errorText');
+  if (el && message) { el.textContent = message; el.style.display = 'block'; }
+}
+function hideErrorText() { document.getElementById('errorText').style.display = 'none'; }
+function showSuccessText(message, color) {
+  const el = document.getElementById('successText');
+  if (el && message) {
+    el.textContent = message;
+    el.style.color = color || '#4caf50';
+    el.style.textShadow = '0 0 10px ' + (color || '#4caf50') + '88';
+    el.style.borderColor = color || '#4caf50';
+    el.style.display = 'block';
+  }
+}
+function hideSuccessText() { document.getElementById('successText').style.display = 'none'; }
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  const el = document.getElementById('responseText');
+  if (responseTextTimeout) clearTimeout(responseTextTimeout);
+  el.textContent = text;
+  el.style.display = 'block';
+  currentResponseText = text;
+}
+function hideResponseText() {
+  const el = document.getElementById('responseText');
+  el.style.display = 'none';
+  currentResponseText = '';
+  if (responseTextTimeout) { clearTimeout(responseTextTimeout); responseTextTimeout = null; }
+}
+
+// ---------- Scena ----------
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, DPR = 1;
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = Math.round(W * DPR);
+  canvas.height = Math.round(H * DPR);
+}
+window.addEventListener('resize', resize);
+resize();
+
+function hexToRgb(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [n >> 16 & 255, n >> 8 & 255, n & 255];
+}
+function rgba(hex, a) {
+  const c = hexToRgb(hex);
+  return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + a + ')';
+}
+function rgbaRgb(c, a) {
+  return 'rgba(' + Math.round(c[0]) + ',' + Math.round(c[1]) + ',' +
+         Math.round(c[2]) + ',' + a + ')';
+}
+function mixRgb(a, b, t) {
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t,
+          a[2] + (b[2] - a[2]) * t];
+}
+
+// Bieżący kolor mikstury — płynnie przechodzi do koloru stanu
+let potionRgb = hexToRgb(CFG.colors.listening);
+
+// Cząstki: bąble w miksturze, para/dym, iskry, krople
+const bubbles = [], vapor = [], sparks = [], droplets = [];
+let bubbleAcc = 0, vaporAcc = 0;
+
+function spawnBubble(boil) {
+  // start przy dnie bańki, w obrębie koła
+  const a = Math.PI * (0.15 + Math.random() * 0.7); // dolna połowa
+  const r = CFG.bulbR * (0.55 + Math.random() * 0.38);
+  bubbles.push({
+    x: Math.cos(a) * r,
+    y: CFG.bulbY + Math.sin(a) * r,
+    r: 0.008 + Math.random() * (0.016 + boil * 0.02),
+    vy: 0.10 + Math.random() * 0.16 + boil * 0.22,
+    phase: Math.random() * Math.PI * 2,
+    bin: Math.floor(Math.random() * 32)
+  });
+  if (bubbles.length > 260) bubbles.splice(0, bubbles.length - 260);
+}
+
+function spawnVapor(smoke, boost) {
+  const side = Math.random() < 0.5 ? -1 : 1;
+  vapor.push({
+    x: side * CFG.neckHalfW * (0.55 + Math.random() * 0.5),
+    y: CFG.neckTopY - 0.02,
+    vx: side * (0.02 + Math.random() * 0.05) * (1 + boost),
+    vy: -(0.16 + Math.random() * 0.14) * (1 + boost * 0.7),
+    r: 0.03 + Math.random() * 0.035,
+    life: 1,
+    decay: 0.35 + Math.random() * 0.3,
+    phase: Math.random() * Math.PI * 2,
+    smoke: !!smoke
+  });
+  if (vapor.length > 110) vapor.splice(0, vapor.length - 110);
+}
+
+function spawnSparks(count, color, power) {
+  for (let i = 0; i < count; i++) {
+    const a = -Math.PI / 2 + (Math.random() - 0.5) * 1.15;
+    const v = (0.35 + Math.random() * 0.75) * (power || 1);
+    sparks.push({
+      x: (Math.random() - 0.5) * CFG.neckHalfW,
+      y: CFG.neckTopY - 0.04,
+      vx: Math.cos(a) * v, vy: Math.sin(a) * v,
+      r: 0.006 + Math.random() * 0.011,
+      life: 1, decay: 0.7 + Math.random() * 0.8,
+      color: color
+    });
+  }
+  if (sparks.length > 300) sparks.splice(0, sparks.length - 300);
+}
+
+function spawnDroplets(count, rgb) {
+  for (let i = 0; i < count; i++) {
+    const a = -Math.PI / 2 + (Math.random() - 0.5) * 1.7;
+    const v = 0.3 + Math.random() * 0.55;
+    droplets.push({
+      x: (Math.random() - 0.5) * CFG.neckHalfW * 1.4,
+      y: CFG.neckTopY - 0.02,
+      vx: Math.cos(a) * v, vy: Math.sin(a) * v,
+      r: 0.008 + Math.random() * 0.014,
+      life: 1, rgb: rgb
+    });
+  }
+  if (droplets.length > 160) droplets.splice(0, droplets.length - 160);
+}
+
+// Symbole alchemiczne krążące wokół kolby (rysowane ścieżkami, bez fontów)
+const SIGILS = ['sun', 'moon', 'fire', 'water', 'air', 'earth', 'cross'];
+let sigilAngle = 0;
+
+function drawSigil(kind, x, y, s, rot, style, lineWidth) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rot);
+  ctx.strokeStyle = style;
+  ctx.lineWidth = lineWidth;
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  if (kind === 'sun') {
+    ctx.arc(0, 0, s, 0, Math.PI * 2);
+    ctx.moveTo(s * 0.22, 0); ctx.arc(0, 0, s * 0.22, 0, Math.PI * 2);
+  } else if (kind === 'moon') {
+    ctx.arc(0, 0, s, Math.PI * 0.32, Math.PI * 1.68);
+    ctx.arc(s * 0.55, 0, s * 0.82, Math.PI * 1.45, Math.PI * 0.55, true);
+    ctx.closePath();
+  } else if (kind === 'cross') {
+    ctx.arc(0, 0, s, 0, Math.PI * 2);
+    ctx.moveTo(-s, 0); ctx.lineTo(s, 0);
+    ctx.moveTo(0, -s); ctx.lineTo(0, s);
+  } else {
+    const up = (kind === 'fire' || kind === 'air');
+    const dir = up ? -1 : 1;
+    ctx.moveTo(0, dir * s);
+    ctx.lineTo(s * 0.9, -dir * s * 0.75);
+    ctx.lineTo(-s * 0.9, -dir * s * 0.75);
+    ctx.closePath();
+    if (kind === 'air' || kind === 'earth') { // poprzeczka: powietrze / ziemia
+      ctx.moveTo(-s * 0.45, -dir * s * 0.05);
+      ctx.lineTo(s * 0.45, -dir * s * 0.05);
+    }
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+// Korek: sprężyna + podskoki na akcentach, wyskok przy success
+let corkY = 0, corkVy = 0, corkRot = 0, corkRotV = 0;
+
+let sceneAlpha = 0;
+let stateEnteredAt = 0;
+let prevLevel = 0;
+let lastAccentAt = 0;
+let flash = 0;
+let swirlAngle = 0;
+let lastFrameAt = performance.now();
+
+// Kształt szkła: szyjka + bańka (współrzędne sceny, mnożone przez half)
+function flaskPath(cx, cy, S) {
+  const nw = CFG.neckHalfW * S, top = cy + CFG.neckTopY * S;
+  const by = cy + CFG.bulbY * S, R = CFG.bulbR * S;
+  // punkty styku szyjki z bańką
+  const joinY = by - Math.sqrt(Math.max(0, R * R - nw * nw));
+  const aJoin = Math.atan2(joinY - by, nw); // prawy punkt styku
+  ctx.beginPath();
+  ctx.moveTo(cx - nw, top);
+  ctx.lineTo(cx - nw, joinY - 0.10 * S);
+  ctx.quadraticCurveTo(cx - nw, joinY + 0.02 * S,
+                       cx + Math.cos(Math.PI - aJoin) * R, joinY);
+  ctx.arc(cx, by, R, Math.PI - aJoin, aJoin, true); // dołem bańki, nie górą
+  ctx.quadraticCurveTo(cx + nw, joinY + 0.02 * S, cx + nw, joinY - 0.10 * S);
+  ctx.lineTo(cx + nw, top);
+}
+
+function drawFlame(cx, cy, S, unit, t, size, voice) {
+  if (size <= 0.01) return;
+  const baseY = cy + 0.90 * S;
+  const flick = 1 + Math.sin(t * 11.3) * 0.07 + Math.sin(t * 23.7 + 1.7) * 0.05
+              + voice * 0.25;
+  const h = 0.30 * S * size * flick;
+  const w = 0.085 * S * (0.7 + size * 0.3);
+  const sway = Math.sin(t * 5.1) * 0.012 * S + Math.sin(t * 13.7) * 0.006 * S;
+  // poświata palnika
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  const g = ctx.createRadialGradient(cx, baseY - h * 0.4, 0, cx, baseY - h * 0.4, 0.42 * S);
+  g.addColorStop(0, 'rgba(255,140,40,' + (0.20 * size) + ')');
+  g.addColorStop(1, 'rgba(255,140,40,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(cx - 0.42 * S, baseY - h * 0.4 - 0.42 * S, 0.84 * S, 0.84 * S);
+  ctx.restore();
+  // warstwy płomienia: zewnętrzna, środkowa, rdzeń
+  const layers = [
+    [1.0, 'rgba(255,110,25,0.55)'],
+    [0.68, 'rgba(255,175,60,0.75)'],
+    [0.40, 'rgba(255,240,180,0.95)']
+  ];
+  for (const [k, col] of layers) {
+    const lh = h * k, lw = w * k;
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.moveTo(cx - lw, baseY);
+    ctx.quadraticCurveTo(cx - lw * 0.9, baseY - lh * 0.55,
+                         cx + sway * k, baseY - lh);
+    ctx.quadraticCurveTo(cx + lw * 0.9, baseY - lh * 0.55, cx + lw, baseY);
+    ctx.quadraticCurveTo(cx, baseY + 0.018 * S, cx - lw, baseY);
+    ctx.fill();
+  }
+  // niebieska nasada przy knocie
+  ctx.fillStyle = 'rgba(90,160,255,0.5)';
+  ctx.beginPath();
+  ctx.ellipse(cx, baseY - 0.008 * S, w * 0.55, 0.02 * S * size, 0, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawStand(cx, cy, S, unit, color, brightness) {
+  const metal = '#333a44', metalDark = '#1d222a';
+  ctx.lineCap = 'round';
+  // nogi statywu
+  ctx.strokeStyle = metalDark;
+  ctx.lineWidth = 5.5 * unit;
+  for (const side of [-1, 1]) {
+    ctx.beginPath();
+    ctx.moveTo(cx + side * 0.44 * S, cy + 0.52 * S);
+    ctx.lineTo(cx + side * 0.52 * S, cy + 0.96 * S);
+    ctx.stroke();
+  }
+  // podstawa
+  ctx.strokeStyle = metal;
+  ctx.lineWidth = 4.5 * unit;
+  ctx.beginPath();
+  ctx.ellipse(cx, cy + 0.97 * S, 0.56 * S, 0.045 * S, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  // pierścień trzymający kolbę
+  ctx.lineWidth = 5 * unit;
+  ctx.beginPath();
+  ctx.ellipse(cx, cy + 0.52 * S, 0.465 * S, 0.075 * S, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.strokeStyle = rgba(color, 0.35 * brightness);
+  ctx.lineWidth = 1.6 * unit;
+  ctx.beginPath();
+  ctx.ellipse(cx, cy + 0.505 * S, 0.465 * S, 0.075 * S, 0, Math.PI * 1.05, Math.PI * 1.95);
+  ctx.stroke();
+  // palnik spirytusowy: mosiężny zbiorniczek i knot
+  const byy = cy + 0.90 * S;
+  const brass = ctx.createLinearGradient(cx - 0.11 * S, 0, cx + 0.11 * S, 0);
+  brass.addColorStop(0, '#5d4a22'); brass.addColorStop(0.5, '#a07f3d');
+  brass.addColorStop(1, '#4c3c1c');
+  ctx.fillStyle = brass;
+  ctx.beginPath();
+  ctx.moveTo(cx - 0.055 * S, byy);
+  ctx.lineTo(cx + 0.055 * S, byy);
+  ctx.lineTo(cx + 0.115 * S, byy + 0.075 * S);
+  ctx.quadraticCurveTo(cx, byy + 0.095 * S, cx - 0.115 * S, byy + 0.075 * S);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#2b2113';
+  ctx.fillRect(cx - 0.016 * S, byy - 0.012 * S, 0.032 * S, 0.016 * S);
+}
+
+function draw() {
+  const now = performance.now();
+  const dt = Math.min(0.05, (now - lastFrameAt) / 1000);
+  lastFrameAt = now;
+  const t = now * 0.001;
+  const stateAge = t - stateEnteredAt;
+
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  if (currentState === 'hidden') return;
+
+  // Poziom audio i parametry per stan — jak w oryginale
+  const level = (GLaSSISTOverlay.level ?? processAudioLevel(audioData));
+  let brightness, voice = 0;
+  switch (currentState) {
+    case 'listening':  voice = level; brightness = 0.55 + level * 0.45; break;
+    case 'responding': voice = level; brightness = 0.55 + level * 0.45; break;
+    case 'processing': brightness = 0.6 + 0.4 * Math.sin(t * 2.0); break;
+    case 'error':      brightness = 0.6 + 0.4 * Math.sin(t * 6.0); break;
+    case 'connecting': brightness = 0.6 + 0.4 * Math.sin(t * 1.0); break;
+    case 'success':    brightness = 0.7 + 0.8 * 0.3; break;
+    case 'update':     brightness = 0.6 + 0.4 * Math.sin(t * 4.5); break;
+    default:           brightness = 0.7;
+  }
+  const dim = currentState === 'connecting' ? 0.6 : 1;
+  const color = CFG.colors[currentState] || CFG.colors.listening;
+  const stateRgb = hexToRgb(color);
+  const stateFlash = (currentState === 'success' || currentState === 'update')
+    ? Math.max(0, 1 - stateAge / 1.4) : 0;
+
+  // kolor mikstury dąży do koloru stanu
+  potionRgb = mixRgb(potionRgb, stateRgb, Math.min(1, dt * 3.2));
+
+  // natężenie wrzenia per stan
+  let boil = 0.12;
+  if (currentState === 'listening') boil = 0.15 + voice * 0.85;
+  else if (currentState === 'responding') boil = 0.25 + voice * 0.6;
+  else if (currentState === 'processing') boil = 0.45 + 0.2 * Math.sin(t * 2.0);
+  else if (currentState === 'error') boil = 1.35;
+  else if (currentState === 'success') boil = 0.8;
+  else if (currentState === 'update') boil = 0.55;
+  else if (currentState === 'connecting')
+    boil = 0.05 + 0.3 * Math.min(1, stateAge / CFG.fillSeconds);
+
+  // Akcent głosu: podmuch pary, iskry, podskok korka, rozbłysk
+  if ((currentState === 'listening' || currentState === 'responding') &&
+      level - prevLevel > CFG.accentJump && now - lastAccentAt > CFG.accentCooldownMs) {
+    flash = 1;
+    lastAccentAt = now;
+    for (let i = 0; i < 5; i++) spawnVapor(false, 1);
+    spawnSparks(7, color, 0.8);
+    corkVy -= 0.55;
+    for (let i = 0; i < 10; i++) spawnBubble(1);
+  }
+  prevLevel = level;
+  flash = Math.max(0, flash - dt * 3.0);
+  sceneAlpha = Math.min(1, sceneAlpha + dt * 4);
+
+  const half = Math.min(W, H) / 2;
+  const S = half;
+  const unit = half / 250;
+  const shake = currentState === 'error' ? Math.sin(t * 31) * 2.2 * unit : 0;
+  const scalePulse = currentState === 'responding' ? 1 + voice * 0.02 : 1;
+  const cx = W / 2 + shake;
+  const cy = H / 2 - 0.09 * half + shake * 0.6;
+
+  ctx.save();
+  ctx.globalAlpha = sceneAlpha;
+  ctx.translate(cx, cy);
+  ctx.scale(scalePulse, scalePulse);
+  ctx.translate(-cx, -cy);
+
+  // Poświata w kolorze stanu za kolbą
+  const glowR = half * 1.05;
+  const glow = ctx.createRadialGradient(cx, cy + 0.1 * S, 0, cx, cy + 0.1 * S, glowR);
+  glow.addColorStop(0, rgba(color, (CFG.glowAlpha * brightness + flash * 0.08) * dim));
+  glow.addColorStop(1, rgba(color, 0));
+  ctx.fillStyle = glow;
+  ctx.fillRect(cx - glowR, cy + 0.1 * S - glowR, glowR * 2, glowR * 2);
+
+  // Symbole alchemiczne na orbicie (za kolbą)
+  sigilAngle += dt * (currentState === 'processing'
+    ? CFG.sigilSpeedProcessing : CFG.sigilSpeed + voice * 0.25);
+  for (let i = 0; i < SIGILS.length; i++) {
+    const a = sigilAngle + (i / SIGILS.length) * Math.PI * 2;
+    const sx = cx + Math.cos(a) * CFG.sigilOrbit * S;
+    const sy = cy + 0.06 * S + Math.sin(a) * CFG.sigilOrbit * 0.96 * S;
+    const binVal = audioData.length > i * 4 ? audioData[i * 4] : 0;
+    const pulse = 1 + binVal * 0.35 *
+      (currentState === 'listening' || currentState === 'responding' ? 1 : 0.25);
+    const alpha = (0.30 + 0.35 * brightness + flash * 0.25) * dim;
+    drawSigil(SIGILS[i], sx, sy, 0.042 * S * pulse, a + Math.PI / 2,
+              rgba(color, alpha), Math.max(1, 1.7 * unit));
+  }
+
+  // Palnik i statyw (płomień za szkłem, czubek liże dno kolby)
+  const ignite = currentState === 'connecting'
+    ? Math.min(1, stateAge / CFG.igniteSeconds) : 1;
+  const flameSize = ignite * (currentState === 'error' ? 1.25
+    : currentState === 'success' ? 1.15 : 1);
+  drawStand(cx, cy, S, unit, color, brightness * dim);
+  drawFlame(cx, cy, S, unit, t, flameSize, voice);
+
+  // ---- Mikstura ----
+  const fillIn = currentState === 'connecting'
+    ? Math.min(1, stateAge / CFG.fillSeconds) : 1;
+  const surfY = CFG.liquidYLow + (CFG.liquidY - CFG.liquidYLow) * fillIn;
+  const waveAmp = (CFG.waveAmp + voice * CFG.waveAmpVoice +
+    (currentState === 'error' ? 0.035 : 0) + boil * 0.006) * fillIn;
+  const waveAt = (x) => {
+    const chord = Math.sqrt(Math.max(0.0001,
+      CFG.bulbR * CFG.bulbR - (surfY - CFG.bulbY) * (surfY - CFG.bulbY)));
+    const taper = Math.sqrt(Math.max(0, 1 - (x / chord) * (x / chord)));
+    return surfY + taper * waveAmp *
+      (Math.sin(x * 14 - t * (3 + boil * 5)) * 0.7 +
+       Math.sin(x * 23 + t * (4.5 + boil * 6)) * 0.3);
+  };
+
+  // spawnowanie bąbli i pary
+  bubbleAcc += dt * (CFG.bubbleRate + boil * CFG.bubbleRateVoice +
+    (currentState === 'error' ? CFG.bubbleRateBoil : 0)) * fillIn;
+  while (bubbleAcc >= 1) { bubbleAcc -= 1; spawnBubble(boil); }
+  vaporAcc += dt * (CFG.vaporRate + boil * CFG.vaporRateVoice) * ignite;
+  while (vaporAcc >= 1) {
+    vaporAcc -= 1;
+    spawnVapor(currentState === 'error', boil * 0.6);
+  }
+
+  // klip do wnętrza bańki dla mikstury i bąbli
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy + CFG.bulbY * S, CFG.bulbR * S, 0, Math.PI * 2);
+  ctx.clip();
+
+  const chord = Math.sqrt(Math.max(0.0001,
+    CFG.bulbR * CFG.bulbR - (surfY - CFG.bulbY) * (surfY - CFG.bulbY)));
+  const lightRgb = mixRgb(potionRgb, [255, 255, 255], 0.35 + flash * 0.3);
+  const deepRgb = mixRgb(potionRgb, [4, 10, 14], 0.55);
+  const liqGrad = ctx.createLinearGradient(0, cy + surfY * S,
+                                           0, cy + (CFG.bulbY + CFG.bulbR) * S);
+  liqGrad.addColorStop(0, rgbaRgb(lightRgb, 0.92));
+  liqGrad.addColorStop(0.25, rgbaRgb(potionRgb, 0.94));
+  liqGrad.addColorStop(1, rgbaRgb(deepRgb, 0.97));
+  ctx.globalAlpha = sceneAlpha * dim;
+  ctx.fillStyle = liqGrad;
+  ctx.beginPath();
+  const steps = 42;
+  for (let i = 0; i <= steps; i++) {
+    const x = -chord + (i / steps) * chord * 2;
+    const px = cx + x * S, py = cy + waveAt(x) * S;
+    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  }
+  const aR = Math.atan2(surfY - CFG.bulbY, chord);
+  const aL = Math.atan2(surfY - CFG.bulbY, -chord);
+  ctx.arc(cx, cy + CFG.bulbY * S, CFG.bulbR * S, aR, aL, false);
+  ctx.closePath();
+  ctx.fill();
+  ctx.globalAlpha = sceneAlpha;
+
+  // wirujące smugi w miksturze (processing: wyraźny wir)
+  swirlAngle += dt * (currentState === 'processing' ? 1.6 : 0.25 + boil * 0.5);
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 5; i++) {
+    const rr = (0.13 + i * 0.075) * S;
+    const a0 = swirlAngle * (i % 2 ? -0.7 : 1) + i * 1.7;
+    ctx.strokeStyle = rgbaRgb(lightRgb,
+      (currentState === 'processing' ? 0.30 : 0.13) * brightness * dim);
+    ctx.lineWidth = Math.max(1, (3.2 - i * 0.4) * unit);
+    ctx.beginPath();
+    ctx.arc(cx, cy + (CFG.bulbY + 0.10) * S, rr, a0, a0 + 1.9);
+    ctx.stroke();
+  }
+
+  // bąble
+  for (let i = bubbles.length - 1; i >= 0; i--) {
+    const b = bubbles[i];
+    b.y -= b.vy * dt * (0.6 + boil * 0.7);
+    b.x += Math.sin(t * 6 + b.phase) * 0.05 * dt;
+    if (currentState === 'processing') { // wir wciąga bąble w spiralę
+      const dx = b.x, dy = b.y - (CFG.bulbY + 0.10);
+      const d = Math.hypot(dx, dy) || 1;
+      b.x += (-dy / d) * 0.22 * dt;
+      b.y += (dx / d) * 0.10 * dt;
+    }
+    const binBoost = audioData.length > b.bin ? audioData[b.bin] : 0;
+    if (b.y - b.r <= waveAt(b.x)) { bubbles.splice(i, 1); continue; }
+    const bx = cx + b.x * S, byy = cy + b.y * S;
+    const br = b.r * S * (1 + binBoost * 0.3);
+    ctx.fillStyle = rgbaRgb(mixRgb(potionRgb, [255, 255, 255], 0.55), 0.20 * dim);
+    ctx.beginPath(); ctx.arc(bx, byy, br, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = rgbaRgb([255, 255, 255], 0.38 * brightness * dim);
+    ctx.lineWidth = Math.max(0.7, 1.1 * unit);
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,' + (0.65 * brightness * dim) + ')';
+    ctx.beginPath();
+    ctx.arc(bx - br * 0.35, byy - br * 0.35, Math.max(0.6, br * 0.22), 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // piana na powierzchni
+  ctx.fillStyle = rgbaRgb(lightRgb, 0.5 * brightness * dim);
+  for (let i = 0; i < 26; i++) {
+    const fx = Math.sin(i * 127.1) * chord * 0.92;
+    const fr = (0.010 + (Math.sin(i * 311.7) * 0.5 + 0.5) * 0.016) *
+               (0.7 + boil * 0.6);
+    ctx.beginPath();
+    ctx.arc(cx + fx * S, cy + (waveAt(fx) - fr * 0.4) * S, fr * S, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // rozbłysk success/update wewnątrz mikstury
+  if (stateFlash > 0.01) {
+    const fg = ctx.createRadialGradient(cx, cy + CFG.bulbY * S, 0,
+                                        cx, cy + CFG.bulbY * S, CFG.bulbR * S);
+    fg.addColorStop(0, rgba(color, 0.55 * stateFlash));
+    fg.addColorStop(1, rgba(color, 0));
+    ctx.fillStyle = fg;
+    ctx.fillRect(cx - CFG.bulbR * S, cy + (CFG.bulbY - CFG.bulbR) * S,
+                 CFG.bulbR * 2 * S, CFG.bulbR * 2 * S);
+  }
+  ctx.restore(); // koniec klipu bańki
+
+  // error: piana wykipia w szyjkę
+  if (currentState === 'error') {
+    const foamTop = CFG.neckTopY + 0.10 + Math.sin(t * 9) * 0.03;
+    ctx.fillStyle = rgbaRgb(mixRgb(potionRgb, [255, 255, 255], 0.3), 0.85);
+    ctx.beginPath();
+    const nw = CFG.neckHalfW * 0.92;
+    ctx.moveTo(cx - nw * S, cy + (CFG.bulbY - 0.2) * S);
+    ctx.lineTo(cx - nw * S, cy + foamTop * S);
+    for (let i = 0; i <= 6; i++) {
+      const fx = -nw + (i / 6) * nw * 2;
+      ctx.arc(cx + fx * S, cy + (foamTop - Math.sin(i * 2.4 + t * 7) * 0.02) * S,
+              0.035 * S, Math.PI, 0);
+    }
+    ctx.lineTo(cx + nw * S, cy + (CFG.bulbY - 0.2) * S);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // ---- Szkło ----
+  flaskPath(cx, cy, S);
+  ctx.fillStyle = 'rgba(170,215,255,0.05)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(205,235,255,' + (0.55 * brightness * dim + 0.15) + ')';
+  ctx.lineWidth = Math.max(1.2, 2.4 * unit);
+  ctx.stroke();
+  // rant szyjki
+  ctx.beginPath();
+  ctx.ellipse(cx, cy + CFG.neckTopY * S, CFG.neckHalfW * S, 0.022 * S, 0, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(205,235,255,' + (0.7 * brightness * dim + 0.15) + ')';
+  ctx.stroke();
+  // podziałka na szyjce
+  ctx.strokeStyle = 'rgba(205,235,255,0.35)';
+  ctx.lineWidth = Math.max(0.8, 1.2 * unit);
+  for (let i = 0; i < 4; i++) {
+    const ty = cy + (CFG.neckTopY + 0.10 + i * 0.09) * S;
+    ctx.beginPath();
+    ctx.moveTo(cx + CFG.neckHalfW * S * 0.45, ty);
+    ctx.lineTo(cx + CFG.neckHalfW * S * (i % 2 ? 0.72 : 0.88), ty);
+    ctx.stroke();
+  }
+  // refleks na bańce i szyjce
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = 'rgba(255,255,255,' + (0.5 * brightness * dim) + ')';
+  ctx.lineWidth = Math.max(1.5, 4.5 * unit);
+  ctx.beginPath();
+  ctx.arc(cx, cy + CFG.bulbY * S, CFG.bulbR * 0.86 * S, Math.PI * 1.08, Math.PI * 1.42);
+  ctx.stroke();
+  ctx.lineWidth = Math.max(1, 2.6 * unit);
+  ctx.beginPath();
+  ctx.moveTo(cx - CFG.neckHalfW * 0.62 * S, cy + (CFG.neckTopY + 0.05) * S);
+  ctx.lineTo(cx - CFG.neckHalfW * 0.62 * S, cy + (CFG.neckTopY + 0.30) * S);
+  ctx.stroke();
+
+  // update: pas światła wędrujący po kolbie
+  if (currentState === 'update') {
+    ctx.save();
+    flaskPath(cx, cy, S);
+    ctx.clip();
+    const sweepX = cx - CFG.bulbR * S + ((stateAge % 1.8) / 1.8) * CFG.bulbR * 2 * S;
+    const sg = ctx.createLinearGradient(sweepX - 0.16 * S, 0, sweepX + 0.16 * S, 0);
+    sg.addColorStop(0, rgba(color, 0));
+    sg.addColorStop(0.5, rgba(color, 0.25));
+    sg.addColorStop(1, rgba(color, 0));
+    ctx.fillStyle = sg;
+    ctx.fillRect(cx - CFG.bulbR * S, cy + CFG.neckTopY * S,
+                 CFG.bulbR * 2 * S, 1.4 * S);
+    ctx.restore();
+  }
+
+  // przedni łuk pierścienia statywu — przed szkłem
+  ctx.strokeStyle = '#333a44';
+  ctx.lineWidth = 5 * unit;
+  ctx.beginPath();
+  ctx.ellipse(cx, cy + 0.52 * S, 0.465 * S, 0.075 * S, 0, 0.08, Math.PI - 0.08);
+  ctx.stroke();
+  ctx.strokeStyle = rgba(color, 0.30 * brightness * dim);
+  ctx.lineWidth = 1.6 * unit;
+  ctx.beginPath();
+  ctx.ellipse(cx, cy + 0.512 * S, 0.465 * S, 0.075 * S, 0, 0.3, Math.PI - 0.3);
+  ctx.stroke();
+
+  // ---- Korek ----
+  corkVy += (-46 * corkY - 7.5 * corkVy) * dt;
+  corkY += corkVy * dt;
+  corkRotV += (-60 * corkRot - 8 * corkRotV) * dt;
+  corkRot += corkRotV * dt;
+  const rattle = currentState === 'error' ? Math.sin(t * 47) * 0.006 : 0;
+  ctx.save();
+  ctx.translate(cx + rattle * S, cy + (CFG.neckTopY - 0.055 + corkY) * S);
+  ctx.rotate(corkRot + rattle * 2);
+  const corkGrad = ctx.createLinearGradient(-0.16 * S, 0, 0.16 * S, 0);
+  corkGrad.addColorStop(0, '#8a6238'); corkGrad.addColorStop(0.45, '#c79a5e');
+  corkGrad.addColorStop(1, '#77522c');
+  ctx.fillStyle = corkGrad;
+  ctx.beginPath();
+  ctx.moveTo(-0.165 * S, -0.085 * S);
+  ctx.quadraticCurveTo(0, -0.115 * S, 0.165 * S, -0.085 * S);
+  ctx.lineTo(0.125 * S, 0.075 * S);
+  ctx.quadraticCurveTo(0, 0.095 * S, -0.125 * S, 0.075 * S);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(60,38,16,0.55)';
+  ctx.lineWidth = Math.max(0.8, 1.3 * unit);
+  ctx.stroke();
+  // pory korka
+  ctx.fillStyle = 'rgba(90,58,28,0.5)';
+  for (let i = 0; i < 9; i++) {
+    const px = Math.sin(i * 91.7) * 0.11 * S;
+    const py = (Math.sin(i * 47.3) * 0.5) * 0.11 * S;
+    ctx.beginPath();
+    ctx.ellipse(px, py, 0.016 * S, 0.007 * S, i, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // ---- Para / dym ----
+  for (let i = vapor.length - 1; i >= 0; i--) {
+    const v = vapor[i];
+    v.life -= dt * v.decay;
+    if (v.life <= 0) { vapor.splice(i, 1); continue; }
+    v.x += (v.vx + Math.sin(t * 2.2 + v.phase) * 0.05) * dt;
+    v.y += v.vy * dt;
+    v.vy -= dt * 0.03;
+    v.r += dt * 0.055;
+    const vx = cx + v.x * S, vy = cy + v.y * S, vr = v.r * S;
+    const vg = ctx.createRadialGradient(vx, vy, 0, vx, vy, vr);
+    if (v.smoke) {
+      vg.addColorStop(0, 'rgba(70,66,66,' + (0.34 * v.life) + ')');
+      vg.addColorStop(1, 'rgba(70,66,66,0)');
+    } else {
+      vg.addColorStop(0, rgbaRgb(mixRgb(potionRgb, [255, 255, 255], 0.55),
+                                  0.20 * v.life * brightness));
+      vg.addColorStop(1, rgbaRgb(potionRgb, 0));
+    }
+    ctx.fillStyle = vg;
+    ctx.beginPath(); ctx.arc(vx, vy, vr, 0, Math.PI * 2); ctx.fill();
+  }
+
+  // ---- Krople mikstury ----
+  for (let i = droplets.length - 1; i >= 0; i--) {
+    const d = droplets[i];
+    d.vy += dt * 1.15; // grawitacja
+    d.x += d.vx * dt; d.y += d.vy * dt;
+    d.life -= dt * 0.55;
+    if (d.life <= 0 || d.y > 1.0) { droplets.splice(i, 1); continue; }
+    ctx.fillStyle = rgbaRgb(d.rgb, 0.85 * d.life);
+    ctx.beginPath();
+    ctx.arc(cx + d.x * S, cy + d.y * S, d.r * S, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // ---- Iskry ----
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  for (let i = sparks.length - 1; i >= 0; i--) {
+    const s = sparks[i];
+    s.vy += dt * 0.55;
+    s.vx *= (1 - dt * 0.7);
+    s.x += s.vx * dt; s.y += s.vy * dt;
+    s.life -= dt * s.decay;
+    if (s.life <= 0) { sparks.splice(i, 1); continue; }
+    ctx.fillStyle = rgba(s.color, s.life);
+    ctx.beginPath();
+    ctx.arc(cx + s.x * S, cy + s.y * S, s.r * S * s.life + 0.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,' + (s.life * 0.8) + ')';
+    ctx.beginPath();
+    ctx.arc(cx + s.x * S, cy + s.y * S, s.r * S * 0.4 * s.life + 0.3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+
+  ctx.restore();
+}
+
+// ---------- Pętla animacji (start/stop jak w oryginale) ----------
+function animate() {
+  if (!isAnimating) return;
+  // Linux/WebKitGTK: po 'hidden' jeszcze ~1,5 s przezroczystych klatek,
+  // żeby wyczyszczona klatka zdążyła się zaprezentować.
+  if (hiddenSince !== null) {
+    if (currentState !== 'hidden') {
+      hiddenSince = null;
+    } else if (performance.now() - hiddenSince > 1500) {
+      hiddenSince = null;
+      isAnimating = false;
+      animationFrameId = null;
+      draw();
+      return;
+    }
+  }
+  animationFrameId = requestAnimationFrame(animate);
+  draw();
+}
+
+function startAnimation() {
+  if (isAnimating) return;
+  isAnimating = true;
+  lastFrameAt = performance.now();
+  animate();
+}
+
+function stopAnimation() {
+  if (!isAnimating) return;
+  hideErrorText();
+  hideSuccessText();
+  if (navigator.userAgent.includes('Linux')) {
+    hiddenSince = performance.now();
+    return;
+  }
+  isAnimating = false;
+  if (animationFrameId) { cancelAnimationFrame(animationFrameId); animationFrameId = null; }
+  draw(); // jedna przezroczysta klatka
+}
+
+// ---------- Zmiana stanu ----------
+function changeState(newState, data) {
+  data = data || {};
+  if (!CFG.colors[newState]) newState = 'hidden';
+
+  // Komunikaty aktualizuj także przy tym samym stanie
+  if (newState === 'error' && data.errorMessage) errorMessage = data.errorMessage;
+  if ((newState === 'success' || newState === 'connecting' || newState === 'update') && data.successMessage) {
+    successMessage = data.successMessage;
+  }
+  if (currentState === newState) {
+    if (newState === 'error') showErrorText(errorMessage);
+    else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+    else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+    else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+    return;
+  }
+
+  hideErrorText();
+  hideSuccessText();
+  if (newState === 'hidden') hideResponseText();
+  audioBuffer = []; // reset bufora wygładzania jak w oryginale
+
+  const wasHidden = currentState === 'hidden';
+  currentState = newState;
+  stateEnteredAt = performance.now() * 0.001;
+  if (wasHidden) {
+    sceneAlpha = 0;
+    potionRgb = hexToRgb(CFG.colors[newState] || CFG.colors.listening);
+  }
+  if (newState === 'success') {
+    spawnSparks(46, '#4caf50', 1.25);
+    spawnSparks(18, '#c8e6c9', 1.0);
+    spawnDroplets(14, hexToRgb('#4caf50'));
+    for (let i = 0; i < 8; i++) spawnVapor(false, 1.2);
+    for (let i = 0; i < 26; i++) spawnBubble(1);
+    corkVy -= 2.6; corkRotV += 3.2; // korek wyskakuje
+    flash = 1;
+  }
+  if (newState === 'update') {
+    spawnSparks(26, '#00e5ff', 1.0);
+    for (let i = 0; i < 5; i++) spawnVapor(false, 0.8);
+    corkVy -= 1.1;
+    flash = 1;
+  }
+  if (newState === 'error') {
+    spawnDroplets(22, hexToRgb('#f44336'));
+    for (let i = 0; i < 10; i++) spawnVapor(true, 1);
+    for (let i = 0; i < 30; i++) spawnBubble(1.4);
+    corkVy -= 0.9; corkRotV -= 2.0;
+  }
+
+  if (newState === 'hidden') { stopAnimation(); return; }
+
+  if (newState === 'error') showErrorText(errorMessage);
+  else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+  else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+  else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+
+  startAnimation();
+  if (DEMO) markDemoActive();
+}
+
+// ---------- WebSocket (protokół GLaSSIST) ----------
+function initWebSocket() {
+  GLaSSISTOverlay.fitArtwork(0.7);
+  GLaSSISTOverlay.connect(packet => {
+    if (packet.type === 'state_change' && packet.state !== 'responding') hideResponseText();
+    handleWebSocketMessage(packet);
+  }, () => currentState);
+}
+
+function handleWebSocketMessage(data) {
+  switch (data.type) {
+    case 'state_change': changeState(data.state, data); break;
+    case 'audio_data': audioData = data.fft || []; break;
+    case 'response_text': if (responseTextEnabled) showResponseText(data.text); break;
+    case 'pong': break;
+    default: console.log('Unknown message:', data);
+  }
+}
+
+
+
+// ---------- Tryb demo (?demo=1): panel testowy, bez WebSocketa ----------
+let markDemoActive = function () {};
+function initDemo() {
+  document.body.classList.add('demo');
+  const panel = document.getElementById('demoPanel');
+  panel.style.display = 'flex';
+  const demoMessages = {
+    error: { errorMessage: 'Nie udało się połączyć z asystentem' },
+    success: { successMessage: 'Połączenie udane' },
+    connecting: { successMessage: 'Łączenie…' },
+    update: { successMessage: 'Dostępna nowa wersja' }
+  };
+  const buttons = {};
+  ['hidden', 'listening', 'processing', 'responding', 'connecting', 'success', 'error', 'update']
+    .forEach(state => {
+      const b = document.createElement('button');
+      b.textContent = state;
+      b.addEventListener('click', () => {
+        changeState(state, demoMessages[state] || {});
+        if (state === 'responding') showResponseText('To jest przykładowa odpowiedź asystenta.');
+      });
+      buttons[state] = b;
+      panel.appendChild(b);
+    });
+  markDemoActive = function () {
+    Object.keys(buttons).forEach(s => buttons[s].classList.toggle('active', s === currentState));
+  };
+
+  const label = document.createElement('label');
+  label.textContent = 'głos';
+  const slider = document.createElement('input');
+  slider.type = 'range'; slider.min = '0'; slider.max = '1'; slider.step = '0.01'; slider.value = '0.45';
+  label.appendChild(slider);
+  panel.appendChild(label);
+
+  const autoLabel = document.createElement('label');
+  const auto = document.createElement('input');
+  auto.type = 'checkbox'; auto.checked = true;
+  autoLabel.appendChild(auto);
+  autoLabel.appendChild(document.createTextNode('symulacja'));
+  panel.appendChild(autoLabel);
+
+  // Sztuczne widmo FFT (32 biny) o poziomie ze suwaka / symulacji mowy
+  setInterval(() => {
+    let lvl = parseFloat(slider.value);
+    if (auto.checked) {
+      const t = performance.now() * 0.001;
+      lvl = Math.max(0, Math.min(1,
+        0.45 + 0.35 * Math.sin(t * 2.7) * Math.sin(t * 0.9 + 1.3) +
+        (Math.random() - 0.5) * 0.25));
+      slider.value = lvl.toFixed(2);
+    }
+    const fft = [];
+    for (let i = 0; i < 32; i++) {
+      const shape = Math.exp(-i / 9);
+      fft.push(Math.max(0, Math.min(1, lvl * shape * (0.75 + Math.random() * 0.5))));
+    }
+    audioData = fft;
+  }, 50);
+
+  changeState('listening', {});
+  markDemoActive();
+}
+
+window.addEventListener('load', function () {
+  if (DEMO) {
+    initDemo();
+  } else {
+    initWebSocket();
+  }
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,870 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+
+<link rel="icon" href="data:," />
+<title>DNA — GLaSSIST</title>
+<link rel="stylesheet" href="theme-edge-fade.css" />
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  html, body { background: transparent; }
+  body {
+    overflow: hidden;
+    -webkit-app-region: drag;
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+  }
+
+  #container {
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    position: relative;
+    background: transparent;
+  }
+  #canvas { display: block; width: 100%; height: 100%; background: transparent; }
+
+  /* Teksty — jak w oryginalnym frontendzie GLaSSIST */
+  #errorText {
+    position: absolute; top: 50%; left: 50%;
+    transform: translate(-50%, -50%);
+    color: #f44336; font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(244, 67, 54, 0.8);
+    pointer-events: none; z-index: 1000; display: none;
+    max-width: 280px; line-height: 1.4;
+    background: rgba(0, 0, 0, 0.7); padding: 10px 15px;
+    border-radius: 8px; border: 1px solid #f44336;
+    animation: pulse-error 0.7s infinite alternate ease-in-out;
+  }
+  #successText {
+    position: absolute; top: 50%; left: 50%;
+    transform: translate(-50%, -50%);
+    color: #4caf50; font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(76, 175, 80, 0.8);
+    pointer-events: none; z-index: 1000; display: none;
+    max-width: 280px; line-height: 1.4;
+    background: rgba(0, 0, 0, 0.7); padding: 10px 15px;
+    border-radius: 8px; border: 1px solid #4caf50;
+  }
+  #responseText {
+    position: absolute; bottom: 20%; left: 50%;
+    transform: translateX(-50%);
+    color: #2196f3; font-size: 16px; font-weight: 500; text-align: center;
+    text-shadow: 0 0 10px rgba(33, 150, 243, 0.8);
+    pointer-events: none; z-index: 1000; display: none;
+    max-width: 80%; line-height: 1.5;
+    background: rgba(0, 0, 0, 0.8); padding: 15px 20px;
+    border-radius: 12px; border: 1px solid #2196f3;
+    animation: typewriter 0.8s ease-out;
+  }
+  @keyframes pulse-error {
+    from { opacity: 0.8; text-shadow: 0 0 10px rgba(244, 67, 54, 0.8); }
+    to   { opacity: 1.0; text-shadow: 0 0 20px rgba(244, 67, 54, 1.0); }
+  }
+  @keyframes typewriter {
+    from { opacity: 0; transform: translateX(-50%) scale(0.9); }
+    to   { opacity: 1; transform: translateX(-50%) scale(1); }
+  }
+
+  /* --- Tylko tryb demo (?demo=1): tło laboratorium i panel testowy --- */
+  body.demo {
+    background:
+      radial-gradient(ellipse 70% 90% at 50% 46%, rgba(45, 212, 191, 0.13), transparent 65%),
+      radial-gradient(circle, rgba(120, 220, 210, 0.10) 1px, transparent 1.4px),
+      #041014;
+    background-size: auto, 34px 34px, auto;
+  }
+  #demoPanel {
+    display: none;
+    position: absolute; left: 50%; z-index: 2000;
+    bottom: calc(14px + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)));
+    transform: translateX(-50%);
+    width: min(680px, calc(100vw - 20px));
+    padding: 10px 12px;
+    background: rgba(3, 18, 22, 0.88);
+    border: 1px solid rgba(45, 212, 191, 0.45);
+    border-radius: 10px;
+    box-shadow: 0 0 24px rgba(45, 212, 191, 0.22);
+    -webkit-app-region: no-drag;
+  }
+  body.demo #demoPanel { display: block; }
+  #demoPanel .row { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
+  #demoPanel .row + .row { margin-top: 6px; }
+  #demoPanel button {
+    min-height: 36px; padding: 6px 12px;
+    font: 600 13px 'Segoe UI', Tahoma, sans-serif;
+    color: #c9f5ee; background: rgba(8, 60, 58, 0.55);
+    border: 1px solid rgba(45, 212, 191, 0.5); border-radius: 6px;
+    cursor: pointer;
+  }
+  #demoPanel button:hover { background: rgba(13, 95, 90, 0.65); }
+  #demoPanel button.on { background: rgba(45, 212, 191, 0.9); color: #03211d; }
+  #demoPanel .hint {
+    margin-top: 8px; text-align: center;
+    font-size: 12px; color: rgba(180, 235, 228, 0.75);
+  }
+</style>
+</head>
+<body>
+<div id="container">
+  <canvas id="canvas"></canvas>
+  <div id="errorText"></div>
+  <div id="successText"></div>
+  <div id="responseText"></div>
+
+  <div id="demoPanel" aria-label="Panel testowy motywu DNA">
+    <div class="row" id="demoStates"></div>
+    <div class="row">
+      <button type="button" id="demoVoice">Symulacja głosu</button>
+      <button type="button" id="demoCaption">Napis odpowiedzi</button>
+    </div>
+    <p class="hint">Demo motywu DNA — bez serwera nakładka startuje w stanie hidden (przezroczysta) i czeka na GLaSSIST na ws://localhost:8765.</p>
+  </div>
+</div>
+
+<script src="theme-runtime.js"></script>
+<script>
+'use strict';
+/* Motyw DNA (podwójna helisa) dla nakładki GLaSSIST.
+   Protokół, stany, kolory, teksty i normalizacja audio: 1:1 z oryginalnego
+   frontend/index.html. Zmieniona jest tylko warstwa rysowania. */
+
+var DEMO = /[?&]demo=1(?:&|$)/.test(window.location.search);
+if (DEMO) document.body.classList.add('demo');
+
+var canvas = document.getElementById('canvas');
+var ctx = canvas.getContext('2d');
+
+var currentState = 'hidden';
+var audioData = [];
+var isAnimating = false;
+var animationFrameId = null;
+var errorMessage = '';
+var successMessage = '';
+var responseTextEnabled = true;
+var currentResponseText = '';
+var responseTextTimeout = null;
+
+/* Normalizacja audio — bez zmian względem oryginału */
+var audioBuffer = [];
+var AUDIO_BUFFER_SIZE = 5;
+var audioBaseline = 0.15;
+var audioMax = 0.5;
+var audioHistory = [];
+var HISTORY_SIZE = 100;
+
+/* Kolory stanów — bez zmian względem oryginału */
+var stateColors = {
+  hidden:     '#000000',
+  listening:  '#4fc3f7',
+  processing: '#ff9800',
+  responding: '#9c27b0',
+  error:      '#f44336',
+  success:    '#4caf50',
+  connecting: '#ffeb3b',
+  update:     '#00e5ff'
+};
+
+/* --- Konfiguracja motywu (tylko wygląd, protokół bez zmian) --- */
+var CFG = {
+  wysokosc: 0.86,        // wysokość helisy względem min(szerokość, wysokość)
+  amplituda: 0.185,      // połowa szerokości helisy, w tej samej jednostce
+  pary: 32,              // liczba par zasad = liczba binów FFT z serwera
+  skret: 0.44,           // skręt helisy na parę, w radianach (~2,2 obrotu)
+  czasWejsciaMs: 420     // składanie helisy po wake wordzie
+};
+
+/* Sekwencja jednej nici; druga to komplement (A-T, G-C) */
+var SEQUENCE = 'ATGCGTACGTTAGCCGTAACTGGCATCGATCG';
+var COMPLEMENT = { A: 'T', T: 'A', G: 'C', C: 'G' };
+
+/* --- Stan rysowania --- */
+var W = 0, H = 0, DPR = 1;
+var phase = 0;              // obrót helisy wokół własnej osi
+var lastFrameAt = 0;
+var stateEnteredAt = 0;
+var enteredFromHidden = false;
+var smoothLevel = 0;
+var prevLevel = 0;
+var accentCooldownUntil = 0;
+var binsSmooth = new Array(32).fill(0);
+var letters = [];           // unoszące się litery zasad po akcencie głosu
+var motes = [];             // drobne cząsteczki w tle
+var hiddenSince = null;
+var reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+function hexToRgb(hex) {
+  return {
+    r: parseInt(hex.slice(1, 3), 16),
+    g: parseInt(hex.slice(3, 5), 16),
+    b: parseInt(hex.slice(5, 7), 16)
+  };
+}
+function rgba(hex, a) {
+  var c = hexToRgb(hex);
+  return 'rgba(' + c.r + ',' + c.g + ',' + c.b + ',' + a + ')';
+}
+function mixHex(hexA, hexB, t) {
+  var a = hexToRgb(hexA), b = hexToRgb(hexB);
+  var r = Math.round(a.r + (b.r - a.r) * t);
+  var g = Math.round(a.g + (b.g - a.g) * t);
+  var bl = Math.round(a.b + (b.b - a.b) * t);
+  return 'rgb(' + r + ',' + g + ',' + bl + ')';
+}
+function mixWhite(hex, t) { return mixHex(hex, '#ffffff', t); }
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth;
+  H = window.innerHeight;
+  canvas.width = Math.round(W * DPR);
+  canvas.height = Math.round(H * DPR);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  if (!isAnimating) drawFrame(performance.now() * 0.001, 0);
+}
+
+/* --- Teksty (jak w oryginale) --- */
+function showErrorText(message) {
+  var el = document.getElementById('errorText');
+  if (el && message) { el.textContent = message; el.style.display = 'block'; }
+}
+function hideErrorText() {
+  var el = document.getElementById('errorText');
+  if (el) el.style.display = 'none';
+}
+function showSuccessText(message, color) {
+  color = color || '#4caf50';
+  var el = document.getElementById('successText');
+  if (el && message) {
+    el.textContent = message;
+    el.style.color = color;
+    el.style.textShadow = '0 0 10px ' + color + '88';
+    el.style.display = 'block';
+  }
+}
+function hideSuccessText() {
+  var el = document.getElementById('successText');
+  if (el) el.style.display = 'none';
+}
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  var el = document.getElementById('responseText');
+  if (el) {
+    if (responseTextTimeout) clearTimeout(responseTextTimeout);
+    el.textContent = text;
+    el.style.display = 'block';
+    currentResponseText = text;
+  }
+}
+function hideResponseText() {
+  var el = document.getElementById('responseText');
+  if (el) { el.style.display = 'none'; currentResponseText = ''; }
+  if (responseTextTimeout) { clearTimeout(responseTextTimeout); responseTextTimeout = null; }
+}
+
+/* --- Normalizacja audio (jak w oryginale) --- */
+function normalizeAudioLevel(rawLevel) {
+  var cappedLevel = Math.min(rawLevel, audioMax);
+  var range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+  if (cappedLevel < audioBaseline) {
+    return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  }
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+
+function processAudioLevel(data) {
+  if (!data || data.length === 0) return 0;
+  var avgLevel = 0, count = 0;
+  var relevantRange = Math.min(data.length, 20);
+  for (var i = 0; i < relevantRange; i++) {
+    var weight = (relevantRange - i) / relevantRange;
+    avgLevel += data[i] * weight;
+    count += weight;
+  }
+  if (count <= 0) return 0;
+  var rawLevel = avgLevel / count;
+
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+
+  if (audioHistory.length > 10) {
+    var sortedHistory = audioHistory.slice().sort(function (a, b) { return a - b; });
+    var baselineIndex = Math.floor(sortedHistory.length * 0.15);
+    var maxIndex = Math.floor(sortedHistory.length * 0.9);
+    audioBaseline = audioBaseline * 0.9 + sortedHistory[baselineIndex] * 0.1;
+    audioMax = audioMax * 0.9 + sortedHistory[maxIndex] * 0.1;
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+
+  var normalizedLevel = normalizeAudioLevel(rawLevel);
+  audioBuffer.push(normalizedLevel);
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+
+  var smoothedLevel = 0;
+  for (var j = 0; j < audioBuffer.length; j++) smoothedLevel += audioBuffer[j];
+  smoothedLevel /= audioBuffer.length;
+  return smoothedLevel;
+}
+
+/* Parametry stanu — odpowiednik switcha z updateAnimation() oryginału:
+   listening/responding: tryb audio; processing: puls 2.0; error: 6.0;
+   connecting: 1.0; success: stała jasność (audioLevel 0.8); update: 4.5. */
+function stateParams(time, audioLevel) {
+  switch (currentState) {
+    case 'listening':
+      /* helisa obraca się szybciej i pęcznieje z głosem */
+      return { pulse: 0.7 + audioLevel * 0.3, level: audioLevel,
+               spin: 0.35 + audioLevel * 1.5, dim: 1, spread: 0 };
+    case 'responding':
+      /* obrót w drugą stronę, fala światła schodzi w dół helisy */
+      return { pulse: 0.7 + audioLevel * 0.3, level: audioLevel,
+               spin: -(0.45 + audioLevel * 1.1), dim: 1, spread: 0 };
+    case 'processing':
+      /* szybki obrót i pasmo skanowania wędrujące po parach zasad */
+      return { pulse: 0.6 + 0.4 * Math.sin(time * 2.0), level: 0.45,
+               spin: 2.1, dim: 1, spread: 0 };
+    case 'error':
+      /* denaturacja: nici rozchodzą się, pary pękają w środku */
+      return { pulse: 0.6 + 0.4 * Math.sin(time * 6.0), level: 0.5,
+               spin: 0.06, dim: 1, spread: 1 };
+    case 'connecting':
+      /* przygaszona, helisa buduje się od dołu */
+      return { pulse: 0.6 + 0.4 * Math.sin(time * 1.0), level: 0.35,
+               spin: 0.3, dim: 0.68, spread: 0.25 };
+    case 'success':
+      return { pulse: 0.7 + 0.8 * 0.3, level: 0.8,
+               spin: 0.7, dim: 1, spread: 0 };
+    case 'update':
+      return { pulse: 0.6 + 0.4 * Math.sin(time * 4.5), level: 0.55,
+               spin: 3.0, dim: 1, spread: 0 };
+    default:
+      return { pulse: 0, level: 0, spin: 0, dim: 1, spread: 0 };
+  }
+}
+
+function spawnLetters(cx, cy, size, count, col) {
+  var chars = 'ATGC';
+  for (var i = 0; i < count; i++) {
+    letters.push({
+      x: cx + (Math.random() - 0.5) * size * 0.42,
+      y: cy + (Math.random() - 0.5) * size * 0.7,
+      vx: (Math.random() - 0.5) * 26,
+      vy: -22 - Math.random() * 34,
+      ch: chars[Math.floor(Math.random() * 4)],
+      size: size * (0.028 + Math.random() * 0.026),
+      life: 1,
+      decay: 0.45 + Math.random() * 0.55,
+      color: col
+    });
+  }
+  if (letters.length > 90) letters.splice(0, letters.length - 90);
+}
+
+function ensureMotes(size) {
+  if (motes.length) return;
+  for (var i = 0; i < 42; i++) {
+    motes.push({
+      x: Math.random(), y: Math.random(),
+      r: 0.8 + Math.random() * 1.9,
+      drift: 0.004 + Math.random() * 0.012,
+      tw: Math.random() * Math.PI * 2
+    });
+  }
+}
+
+/* Jasność pary i: biny FFT w stanach audio, w pozostałych syntetyczna fala */
+function pairValue(i, time) {
+  if (currentState === 'listening' || currentState === 'responding') {
+    var v = binsSmooth[i];
+    if (currentState === 'responding') {
+      /* fala biegnąca w dół dokłada jasności w rytm głosu */
+      var wave = 0.5 + 0.5 * Math.sin(time * 5.2 - i * 0.55);
+      v = Math.min(1, v * 0.8 + wave * smoothLevel * 0.45);
+    }
+    return v;
+  }
+  if (currentState === 'processing' || currentState === 'update') {
+    var speed = currentState === 'update' ? 0.85 : 0.5;
+    var pos = ((time * speed) % 1.25) * CFG.pary;
+    var d = Math.abs(i - pos);
+    return Math.max(0.07, Math.exp(-d * d / 14));
+  }
+  if (currentState === 'success') {
+    var wavePos = ((performance.now() - stateEnteredAt) / 900) * CFG.pary;
+    var dd = Math.abs(i - wavePos);
+    return Math.min(1, 0.45 + Math.exp(-dd * dd / 10) * 0.75);
+  }
+  if (currentState === 'error') {
+    return 0.25 + 0.55 * Math.abs(Math.sin(time * 6.0 + i * 1.3)) *
+           (Math.random() < 0.12 ? 0.25 : 1);
+  }
+  /* connecting */
+  return 0.3 + 0.3 * Math.sin(time * 1.0 - i * 0.3);
+}
+
+function drawHelix(time, dt) {
+  var color = stateColors[currentState] || stateColors.hidden;
+  var audioLevel = (GLaSSISTOverlay.level ?? processAudioLevel(audioData));
+  var p = stateParams(time, audioLevel);
+  var motion = reducedMotion ? 0.25 : 1;
+  var nowMs = performance.now();
+
+  smoothLevel += (p.level - smoothLevel) * Math.min(1, dt * 14);
+
+  var size = Math.min(W, H);
+  var cx = W / 2, cy = H / 2 - (DEMO ? size * 0.045 : 0);
+
+  /* Akcent głosu: litery zasad odrywają się od helisy */
+  if ((currentState === 'listening' || currentState === 'responding') &&
+      audioLevel - prevLevel > 0.16 && audioLevel > 0.45 &&
+      nowMs > accentCooldownUntil) {
+    accentCooldownUntil = nowMs + 280;
+    spawnLetters(cx, cy, size, 7, color);
+  }
+  prevLevel = audioLevel;
+
+  for (var bi = 0; bi < 32; bi++) {
+    var target = (audioData && audioData[bi]) || 0;
+    binsSmooth[bi] += (target - binsSmooth[bi]) * Math.min(1, dt * 18);
+  }
+
+  phase += p.spin * motion * dt;
+
+  /* Wejście po wake wordzie: helisa składa się para po parze od góry */
+  var boot = 1;
+  if (enteredFromHidden) {
+    boot = Math.min(1, (nowMs - stateEnteredAt) / CFG.czasWejsciaMs);
+  }
+
+  /* connecting: składanie w cyklu, potem od nowa */
+  var assemble = boot;
+  if (currentState === 'connecting') {
+    assemble = Math.min(1, ((nowMs - stateEnteredAt) / 2800) % 1 * 1.25);
+  }
+
+  var height = size * CFG.wysokosc;
+  /* error: nici rozchodzą się na boki; głos lekko poszerza helisę */
+  var amp = size * CFG.amplituda * (1 + smoothLevel * 0.10 + p.spread * 0.38);
+  var top = cy - height / 2;
+  var stepY = height / (CFG.pary - 1);
+  var alpha = p.dim;
+  var glow = 0.55 + p.pulse * 0.65;
+
+  /* Error: jitter całej helisy */
+  var jx = 0;
+  if (currentState === 'error' && !reducedMotion && Math.random() < 0.4) {
+    jx = (Math.random() - 0.5) * size * 0.012;
+  }
+
+  ctx.save();
+  ctx.lineCap = 'round';
+
+  /* Poświata za helisą */
+  var halo = ctx.createRadialGradient(cx, cy, 0, cx, cy, height * 0.62);
+  halo.addColorStop(0, rgba(color, 0.16 * glow * alpha));
+  halo.addColorStop(0.55, rgba(color, 0.06 * glow * alpha));
+  halo.addColorStop(1, rgba(color, 0));
+  ctx.fillStyle = halo;
+  ctx.fillRect(cx - height * 0.62, cy - height * 0.62, height * 1.24, height * 1.24);
+
+  /* Cząsteczki w tle */
+  ensureMotes(size);
+  for (var mi = 0; mi < motes.length; mi++) {
+    var mo = motes[mi];
+    mo.y -= mo.drift * dt * motion;
+    if (mo.y < -0.02) { mo.y = 1.02; mo.x = Math.random(); }
+    var tw = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(time * 1.6 + mo.tw));
+    ctx.beginPath();
+    ctx.arc(mo.x * W, mo.y * H, mo.r, 0, Math.PI * 2);
+    ctx.fillStyle = rgba(color, 0.20 * tw * alpha);
+    ctx.fill();
+  }
+
+  /* Oś helisy — ledwo widoczna linia przerywana */
+  ctx.beginPath();
+  ctx.setLineDash([2, 7]);
+  ctx.moveTo(cx + jx, top - size * 0.035);
+  ctx.lineTo(cx + jx, top + height + size * 0.035);
+  ctx.strokeStyle = rgba(color, 0.20 * alpha);
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  /* Pozycje par zasad */
+  var pairs = [];
+  for (var i = 0; i < CFG.pary; i++) {
+    var a = phase + i * CFG.skret;
+    var s = Math.sin(a), c = Math.cos(a);
+    var y = top + i * stepY;
+    var order = currentState === 'connecting' ? (CFG.pary - 1 - i) : i;
+    var shown = Math.max(0, Math.min(1, assemble * (CFG.pary + 4) - order));
+    pairs.push({
+      i: i, y: y, shown: shown,
+      x1: cx + jx + s * amp, z1: c,
+      x2: cx + jx - s * amp, z2: -c,
+      v: pairValue(i, time),
+      base: SEQUENCE[i % SEQUENCE.length]
+    });
+  }
+
+  /* Szczeble (pary zasad): dwie połówki w kolorach zasad, przerwa przy error.
+     Rysowane od tylnych do przednich. */
+  var sorted = pairs.slice().sort(function (u, v2) {
+    return Math.min(u.z1, u.z2) - Math.min(v2.z1, v2.z2);
+  });
+  sorted.forEach(function (pr) {
+    if (pr.shown <= 0) return;
+    var depth = 0.45 + 0.55 * ((Math.max(pr.z1, pr.z2) + 1) / 2);
+    var lit = 0.16 + pr.v * 0.84;
+    var gap = p.spread * amp * 0.34 + (1 - pr.shown) * amp * 0.5;
+    var midX = (pr.x1 + pr.x2) / 2;
+    var halves = [
+      { from: pr.x1, to: midX - gap, col: color },
+      { from: pr.x2, to: midX + gap, col: mixWhite(color, 0.38) }
+    ];
+    halves.forEach(function (half) {
+      var baseCol = half.col;
+      ctx.beginPath();
+      ctx.moveTo(half.from, pr.y);
+      ctx.lineTo(half.to, pr.y);
+      ctx.strokeStyle = baseCol;
+      ctx.globalAlpha = lit * depth * alpha * pr.shown;
+      ctx.lineWidth = Math.max(1.4, size * 0.0075 * (0.7 + pr.v * 0.9));
+      ctx.shadowColor = baseCol;
+      ctx.shadowBlur = size * 0.028 * pr.v;
+      ctx.stroke();
+    });
+    ctx.globalAlpha = 1;
+    ctx.shadowBlur = 0;
+  });
+
+  /* Szkielety nici: gładkie krzywe przez węzły, jasność i grubość od głębi.
+     Segmenty tylne rysowane przed szczeblami byłyby dokładniejsze, ale przy
+     tej skali kolejność szczeble -> nici czyta się lepiej. */
+  [0, 1].forEach(function (strand) {
+    var strandCol = strand === 0 ? color : mixWhite(color, 0.38);
+    var samples = 160;
+    for (var k = 0; k < samples; k++) {
+      var t0 = k / samples, t1 = (k + 1) / samples;
+      var idx = t0 * (CFG.pary - 1);
+      var orderSeg = currentState === 'connecting' ? (CFG.pary - 1 - idx) : idx;
+      var shownSeg = Math.max(0, Math.min(1, assemble * (CFG.pary + 4) - orderSeg));
+      if (shownSeg <= 0) continue;
+      var a0 = phase + idx * CFG.skret + strand * Math.PI;
+      var a1 = phase + t1 * (CFG.pary - 1) * CFG.skret + strand * Math.PI;
+      var z = Math.cos(a0);
+      var depthA = 0.30 + 0.70 * ((z + 1) / 2);
+      ctx.beginPath();
+      ctx.moveTo(cx + jx + Math.sin(a0) * amp, top + t0 * height);
+      ctx.lineTo(cx + jx + Math.sin(a1) * amp, top + t1 * height);
+      ctx.strokeStyle = strandCol;
+      ctx.globalAlpha = depthA * alpha * shownSeg * (0.55 + glow * 0.45);
+      ctx.lineWidth = Math.max(1.6, size * 0.0105 * (0.65 + depthA * 0.6));
+      ctx.shadowColor = rgba(color, 0.9);
+      ctx.shadowBlur = size * 0.022 * depthA * glow;
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    ctx.shadowBlur = 0;
+  });
+
+  /* Węzły cukrowo-fosforanowe i litery zasad na przedniej stronie */
+  var fontPx = Math.max(9, size * 0.030);
+  ctx.font = '700 ' + fontPx + 'px "Segoe UI", Tahoma, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  pairs.forEach(function (pr) {
+    if (pr.shown <= 0) return;
+    [
+      { x: pr.x1, z: pr.z1, base: pr.base, strand: 0 },
+      { x: pr.x2, z: pr.z2, base: COMPLEMENT[pr.base], strand: 1 }
+    ].forEach(function (node) {
+      var depthA = 0.35 + 0.65 * ((node.z + 1) / 2);
+      var r = size * 0.0135 * (0.7 + depthA * 0.55) * (1 + pr.v * 0.35);
+      var nodeCol = node.strand === 0 ? color : mixWhite(color, 0.38);
+      ctx.beginPath();
+      ctx.arc(node.x, pr.y, r, 0, Math.PI * 2);
+      ctx.fillStyle = nodeCol;
+      ctx.globalAlpha = depthA * alpha * pr.shown;
+      ctx.shadowColor = rgba(color, 0.95);
+      ctx.shadowBlur = size * 0.03 * depthA * (0.4 + pr.v);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      /* biały rdzeń węzła z przodu */
+      if (node.z > 0.25) {
+        ctx.beginPath();
+        ctx.arc(node.x, pr.y, r * 0.42, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(255,255,255,0.9)';
+        ctx.globalAlpha = depthA * alpha * pr.shown;
+        ctx.fill();
+      }
+      /* litera zasady obok węzła, tylko gdy węzeł jest z przodu */
+      if (node.z > 0.45 && pr.v > 0.12) {
+        var dir = node.x >= cx ? 1 : -1;
+        var baseCol = mixWhite(color, 0.3);
+        ctx.fillStyle = baseCol;
+        ctx.globalAlpha = Math.min(1, pr.v + 0.25) * depthA * alpha * pr.shown;
+        ctx.shadowColor = baseCol;
+        ctx.shadowBlur = size * 0.02 * pr.v;
+        ctx.fillText(node.base, node.x + dir * size * 0.034, pr.y);
+        ctx.shadowBlur = 0;
+      }
+      ctx.globalAlpha = 1;
+    });
+  });
+
+  /* success / update: rozbłysk przy wejściu w stan */
+  if (currentState === 'success' || currentState === 'update') {
+    var flash = Math.max(0, 1 - (nowMs - stateEnteredAt) / 650);
+    if (flash > 0) {
+      var fg = ctx.createRadialGradient(cx, cy, 0, cx, cy, height * 0.6);
+      fg.addColorStop(0, rgba(color, flash * flash * 0.30 * alpha));
+      fg.addColorStop(1, rgba(color, 0));
+      ctx.fillStyle = fg;
+      ctx.fillRect(cx - height * 0.6, cy - height * 0.6, height * 1.2, height * 1.2);
+    }
+  }
+
+  /* Unoszące się litery zasad */
+  for (var li = letters.length - 1; li >= 0; li--) {
+    var lt = letters[li];
+    lt.x += lt.vx * dt;
+    lt.y += lt.vy * dt;
+    lt.vy -= 8 * dt;
+    lt.life -= lt.decay * dt;
+    if (lt.life <= 0) { letters.splice(li, 1); continue; }
+    ctx.font = '700 ' + lt.size + 'px "Segoe UI", Tahoma, sans-serif';
+    ctx.fillStyle = lt.color;
+    ctx.globalAlpha = lt.life * 0.9 * alpha;
+    ctx.shadowColor = lt.color;
+    ctx.shadowBlur = 10;
+    ctx.fillText(lt.ch, lt.x, lt.y);
+  }
+  ctx.globalAlpha = 1;
+  ctx.shadowBlur = 0;
+
+  ctx.restore();
+}
+
+function drawFrame(time, dt) {
+  ctx.clearRect(0, 0, W, H);
+  if (currentState === 'hidden') return;
+  drawHelix(time, dt);
+}
+
+function animate() {
+  if (!isAnimating) return;
+
+  /* Linux/WebKitGTK: po 'hidden' rysuj przezroczyste klatki przez okres
+     łaski, żeby wyczyszczona klatka na pewno się pokazała, potem stop. */
+  if (hiddenSince !== null) {
+    if (currentState !== 'hidden') {
+      hiddenSince = null;
+    } else if (performance.now() - hiddenSince > 1500) {
+      hiddenSince = null;
+      isAnimating = false;
+      animationFrameId = null;
+      ctx.clearRect(0, 0, W, H);
+      return;
+    }
+  }
+
+  animationFrameId = requestAnimationFrame(animate);
+  var now = performance.now();
+  var dt = lastFrameAt ? Math.min(0.05, (now - lastFrameAt) / 1000) : 0.016;
+  lastFrameAt = now;
+  drawFrame(now * 0.001, dt);
+}
+
+function startAnimation() {
+  if (isAnimating) return;
+  isAnimating = true;
+  lastFrameAt = 0;
+  if (currentState !== 'hidden') {
+    if (currentState === 'error') showErrorText(errorMessage);
+    else if (currentState === 'success') showSuccessText(successMessage, '#4caf50');
+    else if (currentState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+    else if (currentState === 'update') showSuccessText(successMessage, '#00e5ff');
+  }
+  animate();
+}
+
+function stopAnimation() {
+  if (!isAnimating) return;
+  hideErrorText();
+  hideSuccessText();
+
+  if (navigator.userAgent.indexOf('Linux') !== -1) {
+    hiddenSince = performance.now();
+    return;
+  }
+
+  isAnimating = false;
+  if (animationFrameId) {
+    cancelAnimationFrame(animationFrameId);
+    animationFrameId = null;
+  }
+  ctx.clearRect(0, 0, W, H);
+}
+
+function changeState(newState, data) {
+  data = data || {};
+  if (currentState === newState && !data?.errorMessage && !data?.successMessage) return;
+  console.log('State change: ' + currentState + ' -> ' + newState);
+
+  hideErrorText();
+  hideSuccessText();
+  if (newState === 'hidden') hideResponseText();
+
+  audioBuffer = [];
+  enteredFromHidden = (currentState === 'hidden' && newState !== 'hidden');
+  currentState = newState;
+  stateEnteredAt = performance.now();
+  prevLevel = 0;
+
+  if (newState === 'error' && data.errorMessage) errorMessage = data.errorMessage;
+  if ((newState === 'success' || newState === 'connecting' || newState === 'update') && data.successMessage) {
+    successMessage = data.successMessage;
+  }
+
+  if (newState === 'hidden') {
+    letters = [];
+    stopAnimation();
+    return;
+  }
+
+  if (newState === 'success') {
+    spawnLetters(W / 2, H / 2, Math.min(W, H), 16, stateColors.success);
+  }
+  if (newState === 'error') {
+    spawnLetters(W / 2, H / 2, Math.min(W, H), 10, stateColors.error);
+  }
+
+  if (newState === 'error') showErrorText(errorMessage);
+  else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+  else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+  else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+
+  if (!isAnimating) startAnimation();
+  markDemoState();
+}
+
+/* --- WebSocket (jak w oryginale) --- */
+function initWebSocket() {
+  GLaSSISTOverlay.fitArtwork(0.7);
+  GLaSSISTOverlay.connect(packet => {
+    if (packet.type === 'state_change' && packet.state !== 'responding') hideResponseText();
+    handleWebSocketMessage(packet);
+  }, () => currentState);
+}
+
+function handleWebSocketMessage(data) {
+  switch (data.type) {
+    case 'state_change':
+      changeState(data.state, data);
+      break;
+    case 'audio_data':
+      audioData = data.fft || [];
+      break;
+    case 'response_text':
+      if (responseTextEnabled) showResponseText(data.text);
+      break;
+    case 'pong':
+      break;
+    default:
+      console.log('Unknown message:', data);
+  }
+}
+
+
+window.addEventListener('resize', resize);
+
+
+/* --- Demo (?demo=1): panel stanów i symulacja głosu, bez WebSocketa --- */
+var demoVoiceOn = false;
+var demoVoiceTimer = null;
+var demoStates = [
+  ['hidden', 'hidden', {}],
+  ['listening', 'listening', {}],
+  ['processing', 'processing', {}],
+  ['responding', 'responding', {}],
+  ['connecting', 'connecting', { successMessage: 'Łączenie…' }],
+  ['success', 'success', { successMessage: 'Połączenie udane' }],
+  ['error', 'error', { errorMessage: 'Błąd połączenia z serwerem' }],
+  ['update', 'update', { successMessage: 'Dostępna nowa wersja' }]
+];
+
+function markDemoState() {
+  if (!DEMO) return;
+  var buttons = document.querySelectorAll('#demoStates button');
+  buttons.forEach(function (b) {
+    b.classList.toggle('on', b.getAttribute('data-state') === currentState);
+  });
+}
+
+function initDemo() {
+  var wrap = document.getElementById('demoStates');
+  demoStates.forEach(function (entry) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = entry[1];
+    b.setAttribute('data-state', entry[0]);
+    b.addEventListener('click', function () { changeState(entry[0], entry[2]); });
+    wrap.appendChild(b);
+  });
+  markDemoState();
+
+  var voiceBtn = document.getElementById('demoVoice');
+  voiceBtn.addEventListener('click', function () {
+    demoVoiceOn = !demoVoiceOn;
+    voiceBtn.classList.toggle('on', demoVoiceOn);
+    if (demoVoiceOn) {
+      var t0 = performance.now();
+      demoVoiceTimer = setInterval(function () {
+        var t = (performance.now() - t0) / 1000;
+        /* frazy z pauzami, jak mowa: obwiednia + widmo opadające z częstotliwością */
+        var phrase = Math.max(0, Math.sin(t * 1.15)) * (0.55 + 0.45 * Math.sin(t * 7.3));
+        var fft = [];
+        for (var i = 0; i < 32; i++) {
+          var fall = Math.exp(-i / 11);
+          var wobble = 0.55 + 0.45 * Math.sin(t * (5 + i * 0.7) + i * 1.7);
+          fft.push(Math.max(0.02, Math.min(1, phrase * fall * wobble + Math.random() * 0.08 * phrase)));
+        }
+        audioData = fft;
+      }, 50);
+    } else {
+      clearInterval(demoVoiceTimer);
+      demoVoiceTimer = null;
+      audioData = [];
+    }
+  });
+
+  var captionBtn = document.getElementById('demoCaption');
+  captionBtn.addEventListener('click', function () {
+    if (currentResponseText) {
+      hideResponseText();
+      captionBtn.classList.remove('on');
+    } else {
+      showResponseText('Jasne, już sprawdzam. Daj mi chwilę.');
+      captionBtn.classList.add('on');
+    }
+  });
+}
+
+window.addEventListener('load', function () {
+  resize();
+  if (DEMO) {
+    initDemo();
+    /* W demo od razu pokaż helisę, żeby podgląd nie był pusty */
+    changeState('listening', {});
+  } else {
+    initWebSocket();
+  }
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>Pentagram — GLaSSIST</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { background:transparent; overflow:hidden; height:100%; }
+  body { -webkit-app-region: drag; font-family:'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+  #container { width:100vw; height:100vh; position:relative; background:transparent; }
+  #canvas { display:block; width:100%; height:100%; background:transparent; }
+
+  #errorText, #successText {
+    position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+    font-size:14px; font-weight:bold; text-align:center; pointer-events:none;
+    z-index:1000; display:none; max-width:280px; line-height:1.4;
+    background:rgba(0,0,0,.7); padding:10px 15px; border-radius:8px;
+  }
+  #errorText { color:#f44336; border:1px solid #f44336;
+    text-shadow:0 0 10px rgba(244,67,54,.8); animation:pulse-error .7s infinite alternate ease-in-out; }
+  #successText { color:#4caf50; border:1px solid #4caf50; text-shadow:0 0 10px rgba(76,175,80,.8); }
+  #responseText {
+    position:absolute; bottom:20%; left:50%; transform:translateX(-50%);
+    color:#2196f3; font-size:16px; font-weight:500; text-align:center;
+    text-shadow:0 0 10px rgba(33,150,243,.8); pointer-events:none; z-index:1000;
+    display:none; max-width:80%; line-height:1.5; background:rgba(0,0,0,.8);
+    padding:15px 20px; border-radius:12px; border:1px solid #2196f3;
+    animation:typewriter .8s ease-out;
+  }
+  @keyframes pulse-error { from{opacity:.8} to{opacity:1} }
+  @keyframes typewriter { from{opacity:0; transform:translateX(-50%) scale(.9)}
+                          to{opacity:1; transform:translateX(-50%) scale(1)} }
+
+  #demo { position:fixed; left:10px; bottom:10px; z-index:2000; display:none;
+    gap:6px; flex-wrap:wrap; max-width:92vw; -webkit-app-region:no-drag; }
+  #demo button { min-height:36px; padding:6px 12px; border-radius:8px; cursor:pointer;
+    border:1px solid rgba(255,255,255,.35); background:rgba(10,10,14,.85); color:#eee; font-size:13px; }
+  #demo button.on { border-color:#fff; background:rgba(60,60,80,.9); }
+</style>
+</head>
+<body>
+<div id="container">
+  <canvas id="canvas"></canvas>
+  <div id="errorText"></div>
+  <div id="successText"></div>
+  <div id="responseText"></div>
+</div>
+<div id="demo"></div>
+
+<script src="theme-runtime.js"></script>
+<script>
+'use strict';
+/* Motyw Doom dla GLaSSIST — zamienny frontend na protokół animation_server.py.
+   WebSocket ws://localhost:8765 (port z hasha #animation_port), komunikaty
+   state_change / audio_data (FFT, 32 biny) / response_text; klient wysyła
+   ready, ping co 30 s, klik przy hidden = activate_voice_command.
+   Kolory stanów, teksty i normalizacja poziomu identyczne jak w oryginale.
+   Podgląd bez serwera: dopisz ?demo=1 do adresu. */
+
+const CFG = {
+  sealR: 0.38,        // promień pieczęci jako ułamek min(szerokość, wysokość)
+  runes: 32,          // runy na obwodzie = biny FFT
+  spin: {             // prędkość obrotu pierścienia run [rad/s] per stan
+    listening: 0.12, responding: -0.12, processing: 0.55,
+    connecting: 0.05, success: 0.12, error: 0.0, update: 0.35
+  },
+  boltGain: 2.6,      // czułość wyładowań na akcent głosu
+};
+
+const stateColors = {
+  hidden:'#000000', listening:'#4fc3f7', processing:'#ff9800',
+  responding:'#9c27b0', error:'#f44336', success:'#4caf50',
+  connecting:'#ffeb3b', update:'#00e5ff'
+};
+
+let currentState = 'hidden', audioData = [];
+let errorMessage = '', successMessage = '', responseTextEnabled = true;
+let isAnimating = false, animationFrameId = null, hiddenSince = null;
+
+/* --- normalizacja poziomu: identyczna jak w oryginalnym frontendzie --- */
+let audioBuffer = [], audioHistory = [];
+const AUDIO_BUFFER_SIZE = 5, HISTORY_SIZE = 100;
+let audioBaseline = 0.15, audioMax = 0.5;
+
+function normalizeAudioLevel(rawLevel) {
+  const cappedLevel = Math.min(rawLevel, audioMax);
+  const range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+  if (cappedLevel < audioBaseline) return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+function processAudioLevel(data) {
+  if (!data || data.length === 0) return 0;
+  let avgLevel = 0, count = 0;
+  const relevantRange = Math.min(data.length, 20);
+  for (let i = 0; i < relevantRange; i++) {
+    const weight = (relevantRange - i) / relevantRange;
+    avgLevel += data[i] * weight; count += weight;
+  }
+  if (count <= 0) return 0;
+  const rawLevel = avgLevel / count;
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+  if (audioHistory.length > 10) {
+    const sorted = [...audioHistory].sort((a, b) => a - b);
+    audioBaseline = audioBaseline * 0.9 + sorted[Math.floor(sorted.length * 0.15)] * 0.1;
+    audioMax = audioMax * 0.9 + sorted[Math.floor(sorted.length * 0.9)] * 0.1;
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+  audioBuffer.push(normalizeAudioLevel(rawLevel));
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+  return audioBuffer.reduce((a, b) => a + b, 0) / audioBuffer.length;
+}
+
+/* --- rysowanie --- */
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, DPR = 1;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = W * DPR; canvas.height = H * DPR;
+}
+window.addEventListener('resize', resize); resize();
+
+function hexRGB(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [n >> 16 & 255, n >> 8 & 255, n & 255];
+}
+const rgba = (hex, a) => { const c = hexRGB(hex); return `rgba(${c[0]},${c[1]},${c[2]},${a})`; };
+const mixWhite = (hex, f, a) => {
+  const c = hexRGB(hex).map(v => Math.round(v + (255 - v) * f));
+  return `rgba(${c[0]},${c[1]},${c[2]},${a})`;
+};
+
+/* kształty run: kreski w układzie [-1..1]x[-1..1], deterministyczne per indeks */
+const RUNE_SHAPES = [
+  [[0,-1,0,1],[0,-1,0.7,-0.2],[0,0,0.7,0.8]],
+  [[-0.5,-1,-0.5,1],[-0.5,-1,0.6,-0.3],[-0.5,0.1,0.6,0.8]],
+  [[0,-1,0,1],[-0.7,-0.4,0.7,-0.4]],
+  [[-0.6,1,0,-1],[0,-1,0.6,1],[-0.35,0.1,0.35,0.1]],
+  [[0,-1,0,1],[0,-0.6,0.8,0.2],[0,0.2,-0.8,0.9]],
+  [[-0.6,-1,0.6,-1],[0,-1,0,1]],
+  [[0.5,-1,-0.5,0],[ -0.5,0,0.5,1]],
+  [[0,-1,0,1],[0,-1,-0.8,-0.1],[0,-1,0.8,-0.1]],
+];
+
+let ringAngle = 0, spinVel = 0, prevLevel = 0, boltEnergy = 0;
+let stateSince = 0, lastT = 0;
+let smoothBins = new Array(32).fill(0);
+let bolts = [];    // {pts:[x,y...], life}
+let embers = [];   // {x,y,vx,vy,life,size} we współrzędnych względnych R
+
+function spawnBolt(cx, cy, R, color) {
+  // wyładowanie z rdzenia do losowego wierzchołka pentagramu albo runy
+  const a = Math.random() * Math.PI * 2;
+  const rEnd = R * (0.78 + Math.random() * 0.2);
+  const ex = cx + Math.cos(a) * rEnd, ey = cy + Math.sin(a) * rEnd;
+  const pts = [[cx, cy]];
+  const segs = 7;
+  for (let i = 1; i < segs; i++) {
+    const f = i / segs, spread = R * 0.09 * Math.sin(f * Math.PI);
+    pts.push([cx + (ex - cx) * f + (Math.random() - 0.5) * 2 * spread,
+              cy + (ey - cy) * f + (Math.random() - 0.5) * 2 * spread]);
+  }
+  pts.push([ex, ey]);
+  bolts.push({ pts, life: 1, color });
+  if (bolts.length > 14) bolts.shift();
+}
+
+function draw(t, dt) {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  if (currentState === 'hidden') return;
+
+  const color = stateColors[currentState] || '#4fc3f7';
+  const audioMode = currentState === 'listening' || currentState === 'responding';
+  const level = audioMode ? (GLaSSISTOverlay.level ?? processAudioLevel(audioData))
+              : currentState === 'success' ? 0.8 : 0.35;
+  const pulse = currentState === 'processing' ? 0.6 + 0.4 * Math.sin(t * 2)
+              : currentState === 'error' ? 0.6 + 0.4 * Math.sin(t * 6)
+              : currentState === 'connecting' ? 0.6 + 0.4 * Math.sin(t * 1)
+              : currentState === 'update' ? 0.6 + 0.4 * Math.sin(t * 4.5)
+              : 0.7 + level * 0.3;
+
+  const cx = W / 2, cy = H / 2, R = Math.min(W, H) * CFG.sealR;
+  const age = t - stateSince;
+
+  // akcent głosu -> wyładowania argentowej energii
+  const spike = Math.max(0, level - prevLevel);
+  prevLevel = level;
+  boltEnergy = Math.max(boltEnergy * Math.exp(-dt * 7), spike * CFG.boltGain);
+  if (audioMode && boltEnergy > 0.45 && Math.random() < boltEnergy) spawnBolt(cx, cy, R, color);
+  if (currentState === 'error' && Math.random() < dt * 9) spawnBolt(cx, cy, R, color);
+  if (currentState === 'processing' && Math.random() < dt * 2.2) spawnBolt(cx, cy, R, color);
+
+  // obrót pierścienia run; pentagram kręci się przeciwnie i wolniej
+  const targetSpin = CFG.spin[currentState] ?? 0.12;
+  spinVel += (targetSpin - spinVel) * Math.min(1, dt * 1.8);
+  ringAngle += spinVel * dt;
+  const starAngle = -ringAngle * 0.45 - Math.PI / 2;
+
+  // wejście: pieczęć rysuje się w ~0,45 s po wake wordzie
+  const enter = Math.min(1, age / 0.45);
+  const enterEase = 1 - Math.pow(1 - enter, 3);
+  // error: glitch — losowe przesunięcie warstw
+  const glitch = currentState === 'error' ? (Math.random() - 0.5) * R * 0.03 * pulse : 0;
+
+  /* poświata piekielna */
+  const glow = ctx.createRadialGradient(cx, cy, R * 0.1, cx, cy, R * 1.5);
+  glow.addColorStop(0, rgba(color, 0.26 * pulse * enterEase));
+  glow.addColorStop(0.55, rgba(color, 0.10 * pulse * enterEase));
+  glow.addColorStop(1, rgba(color, 0));
+  ctx.fillStyle = glow;
+  ctx.beginPath(); ctx.arc(cx, cy, R * 1.5, 0, Math.PI * 2); ctx.fill();
+
+  ctx.save();
+  ctx.translate(cx + glitch, cy);
+  ctx.globalAlpha = enterEase;
+
+  /* pierścienie zewnętrzne */
+  ctx.lineCap = 'round';
+  const ring = (r, w, a, col) => {
+    ctx.strokeStyle = col || rgba(color, a);
+    ctx.lineWidth = w;
+    ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.stroke();
+  };
+  // ciemna tarcza pod pieczęcią, żeby linie czytały się na jasnym tle
+  const disc = ctx.createRadialGradient(0, 0, R * 0.2, 0, 0, R * 1.04);
+  disc.addColorStop(0, 'rgba(8,4,4,0.55)');
+  disc.addColorStop(0.85, 'rgba(8,4,4,0.42)');
+  disc.addColorStop(1, 'rgba(8,4,4,0)');
+  ctx.fillStyle = disc;
+  ctx.beginPath(); ctx.arc(0, 0, R * 1.04, 0, Math.PI * 2); ctx.fill();
+
+  ring(R, Math.max(2, R * 0.016), 0.85 * pulse);
+  ring(R * 0.965, Math.max(1, R * 0.006), 0.45 * pulse);
+  ring(R * 0.80, Math.max(1.4, R * 0.010), 0.65 * pulse);
+
+  // processing: jasny segment energii obiega zewnętrzny pierścień
+  if (currentState === 'processing') {
+    const a0 = t * 2.4;
+    ctx.strokeStyle = mixWhite(color, 0.45, 0.95);
+    ctx.lineWidth = Math.max(3, R * 0.026);
+    ctx.shadowColor = rgba(color, 0.9); ctx.shadowBlur = R * 0.06;
+    ctx.beginPath(); ctx.arc(0, 0, R, a0, a0 + 0.85); ctx.stroke();
+    ctx.shadowBlur = 0;
+  }
+  // success/update: fala uderzeniowa od rdzenia do krawędzi
+  if (currentState === 'success' || currentState === 'update') {
+    const f = (age % 1.4) / 1.4;
+    ring(R * (0.15 + 0.85 * f), Math.max(2, R * 0.03 * (1 - f) + 1), (1 - f) * 0.8);
+  }
+
+  /* runy na obwodzie: 32 = biny FFT, jasność z widma */
+  const runeR = R * 0.885, runeSize = R * 0.052;
+  for (let i = 0; i < CFG.runes; i++) {
+    const bin = audioData.length ? (audioData[i] || 0) : 0;
+    smoothBins[i] += (bin - smoothBins[i]) * Math.min(1, dt * 14);
+    const v = audioMode ? Math.min(1, smoothBins[i] * 1.7) : pulse * 0.4;
+    const a = ringAngle + (i / CFG.runes) * Math.PI * 2;
+    ctx.save();
+    ctx.translate(Math.cos(a) * runeR, Math.sin(a) * runeR);
+    ctx.rotate(a + Math.PI / 2);
+    const s = runeSize * (0.85 + v * 0.45);
+    ctx.strokeStyle = v > 0.55 ? mixWhite(color, 0.5, 0.55 + v * 0.45)
+                                : rgba(color, 0.28 + v * 0.72);
+    ctx.lineWidth = Math.max(1.2, R * 0.009) * (0.8 + v * 0.7);
+    if (v > 0.5) { ctx.shadowColor = rgba(color, 0.9); ctx.shadowBlur = R * 0.045 * v; }
+    ctx.beginPath();
+    for (const [x1, y1, x2, y2] of RUNE_SHAPES[i % RUNE_SHAPES.length]) {
+      ctx.moveTo(x1 * s, y1 * s); ctx.lineTo(x2 * s, y2 * s);
+    }
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+    ctx.restore();
+  }
+
+  /* pentagram {5/2} */
+  const starR = R * 0.78;
+  const verts = [];
+  for (let i = 0; i < 5; i++) {
+    const a = starAngle + (i / 5) * Math.PI * 2;
+    verts.push([Math.cos(a) * starR, Math.sin(a) * starR]);
+  }
+  const order = [0, 2, 4, 1, 3, 0];
+  const drawStar = (w, style, blur) => {
+    ctx.strokeStyle = style; ctx.lineWidth = w;
+    ctx.lineJoin = 'round';
+    if (blur) { ctx.shadowColor = rgba(color, 0.85); ctx.shadowBlur = blur; }
+    ctx.beginPath();
+    // connecting: gwiazda domyka się kreska po kresce
+    const total = currentState === 'connecting' ? Math.min(1, age / 1.6) * 5 : 5;
+    for (let i = 0; i < 5; i++) {
+      const f = Math.min(1, Math.max(0, total - i));
+      if (f <= 0) break;
+      const [x1, y1] = verts[order[i]], [x2, y2] = verts[order[i + 1]];
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x1 + (x2 - x1) * f, y1 + (y2 - y1) * f);
+    }
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+  };
+  drawStar(Math.max(5, R * 0.045), rgba(color, 0.16 * pulse), R * 0.05);   // aura
+  drawStar(Math.max(2, R * 0.016), rgba(color, 0.55 + 0.45 * pulse), 0);    // linia
+  drawStar(Math.max(1, R * 0.006), mixWhite(color, 0.55, 0.5 + 0.5 * pulse), 0); // rdzeń linii
+
+  // wierzchołki: żarzące punkty, rosną z głosem
+  for (const [x, y] of verts) {
+    const vr = Math.max(2.5, R * 0.020) * (0.8 + level * 0.9);
+    const vg = ctx.createRadialGradient(x, y, 0, x, y, vr * 2.6);
+    vg.addColorStop(0, mixWhite(color, 0.7, 0.95 * pulse));
+    vg.addColorStop(0.4, rgba(color, 0.65 * pulse));
+    vg.addColorStop(1, rgba(color, 0));
+    ctx.fillStyle = vg;
+    ctx.beginPath(); ctx.arc(x, y, vr * 2.6, 0, Math.PI * 2); ctx.fill();
+  }
+
+  /* argentowy rdzeń */
+  const coreR = R * (0.13 + level * 0.075) * (0.92 + 0.08 * Math.sin(t * 3.1));
+  const core = ctx.createRadialGradient(0, 0, 0, 0, 0, coreR * 2.4);
+  core.addColorStop(0, mixWhite(color, 0.85, 0.98));
+  core.addColorStop(0.28, mixWhite(color, 0.35, 0.9 * pulse));
+  core.addColorStop(0.55, rgba(color, 0.45 * pulse));
+  core.addColorStop(1, rgba(color, 0));
+  ctx.fillStyle = core;
+  ctx.beginPath(); ctx.arc(0, 0, coreR * 2.4, 0, Math.PI * 2); ctx.fill();
+  // niestabilna krawędź rdzenia — trzaskająca energia
+  ctx.strokeStyle = mixWhite(color, 0.6, 0.75 * pulse);
+  ctx.lineWidth = Math.max(1.2, R * 0.008);
+  ctx.beginPath();
+  const spikes = 26;
+  for (let i = 0; i <= spikes; i++) {
+    const a = (i / spikes) * Math.PI * 2;
+    const rr = coreR * (1 + (Math.random() - 0.5) * (0.22 + boltEnergy * 0.5));
+    const x = Math.cos(a) * rr, y = Math.sin(a) * rr;
+    i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+
+  ctx.restore();
+
+  /* wyładowania */
+  bolts = bolts.filter(b => (b.life -= dt * 6) > 0);
+  for (const b of bolts) {
+    ctx.strokeStyle = mixWhite(b.color, 0.65, b.life * 0.95);
+    ctx.lineWidth = Math.max(1.2, R * 0.008) * b.life;
+    ctx.shadowColor = rgba(b.color, 0.9); ctx.shadowBlur = R * 0.05 * b.life;
+    ctx.beginPath();
+    b.pts.forEach(([x, y], i) => i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y));
+    ctx.stroke();
+  }
+  ctx.shadowBlur = 0;
+
+  /* iskry unoszące się z pieczęci */
+  const spawnRate = audioMode ? 6 + level * 26 : currentState === 'error' ? 30 : 10;
+  if (Math.random() < dt * spawnRate && embers.length < 90) {
+    const a = Math.random() * Math.PI * 2, rr = R * (0.3 + Math.random() * 0.65);
+    embers.push({ x: Math.cos(a) * rr, y: Math.sin(a) * rr,
+                  vx: (Math.random() - 0.5) * R * 0.05, vy: -R * (0.10 + Math.random() * 0.16),
+                  life: 1, size: 0.8 + Math.random() * 1.9 });
+  }
+  embers = embers.filter(e => (e.life -= dt * 0.55) > 0);
+  for (const e of embers) {
+    e.x += e.vx * dt + Math.sin(t * 4 + e.y * 0.05) * R * 0.02 * dt;
+    e.y += e.vy * dt;
+    ctx.fillStyle = rgba(color, e.life * 0.75 * enterEase);
+    ctx.beginPath();
+    ctx.arc(cx + e.x, cy + e.y, e.size * (0.6 + e.life * 0.6), 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function animate(now) {
+  if (!isAnimating) return;
+  if (hiddenSince !== null) {
+    if (currentState !== 'hidden') hiddenSince = null;
+    else if (performance.now() - hiddenSince > 1500) {
+      hiddenSince = null; isAnimating = false; animationFrameId = null;
+      draw(0, 0); return;
+    }
+  }
+  animationFrameId = requestAnimationFrame(animate);
+  const t = now * 0.001, dt = Math.min(0.05, lastT ? t - lastT : 0.016);
+  lastT = t;
+  draw(t, dt);
+}
+function startAnimation() {
+  if (isAnimating) return;
+  isAnimating = true; lastT = 0;
+  animationFrameId = requestAnimationFrame(animate);
+}
+function stopAnimation() {
+  hideErrorText(); hideSuccessText();
+  bolts = []; embers = [];
+  if (!isAnimating) { draw(0, 0); return; }
+  if (navigator.userAgent.includes('Linux')) { hiddenSince = performance.now(); return; }
+  isAnimating = false;
+  if (animationFrameId) cancelAnimationFrame(animationFrameId);
+  animationFrameId = null;
+  draw(0, 0);
+}
+
+/* --- teksty: jak w oryginale --- */
+const $ = id => document.getElementById(id);
+function showErrorText(m) { if (m) { $('errorText').textContent = m; $('errorText').style.display = 'block'; } }
+function hideErrorText() { $('errorText').style.display = 'none'; }
+function showSuccessText(m, color = '#4caf50') {
+  if (!m) return;
+  const el = $('successText');
+  el.textContent = m; el.style.color = color;
+  el.style.borderColor = color; el.style.textShadow = `0 0 10px ${color}88`;
+  el.style.display = 'block';
+}
+function hideSuccessText() { $('successText').style.display = 'none'; }
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  $('responseText').textContent = text;
+  $('responseText').style.display = 'block';
+}
+function hideResponseText() { $('responseText').style.display = 'none'; }
+
+function changeState(newState, data = {}) {
+  if (currentState === newState && !data?.errorMessage && !data?.successMessage) return;
+  hideErrorText(); hideSuccessText();
+  if (newState === 'hidden') hideResponseText();
+  audioBuffer = [];
+  currentState = newState;
+  stateSince = performance.now() * 0.001;
+  if (newState === 'error' && data.errorMessage) errorMessage = data.errorMessage;
+  if (['success', 'connecting', 'update'].includes(newState) && data.successMessage)
+    successMessage = data.successMessage;
+  if (newState === 'hidden') { stopAnimation(); return; }
+  if (newState === 'error') showErrorText(errorMessage);
+  else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+  else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+  else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+  startAnimation();
+}
+
+/* --- WebSocket: protokół animation_server.py --- */
+const DEMO = new URLSearchParams(location.search).has('demo');
+function initWebSocket() {
+  GLaSSISTOverlay.fitArtwork(0.7);
+  GLaSSISTOverlay.connect(packet => {
+    if (packet.type === 'state_change' && packet.state !== 'responding') hideResponseText();
+    if (packet.type === 'state_change') changeState(packet.state, packet);
+    if (packet.type === 'audio_data') audioData = packet.fft;
+    if (packet.type === 'response_text' &&
+        (typeof responseTextEnabled === 'undefined' || responseTextEnabled)) {
+      showResponseText(packet.text);
+    }
+  }, () => currentState);
+}
+function handleMessage(data) {
+  switch (data.type) {
+    case 'state_change': changeState(data.state, data); break;
+    case 'audio_data': audioData = data.fft || []; break;
+    case 'response_text': showResponseText(data.text); break;
+    case 'pong': break;
+  }
+}
+
+/* --- demo (?demo=1): panel stanów + symulowany głos --- */
+if (DEMO) {
+  document.body.style.background = '#0d0505';
+  const bar = $('demo'); bar.style.display = 'flex';
+  const msgs = { error: { errorMessage: 'Brak połączenia z serwerem' },
+                 success: { successMessage: 'Połączenie udane' },
+                 connecting: { successMessage: 'Łączenie…' },
+                 update: { successMessage: 'Dostępna nowa wersja' } };
+  ['hidden','listening','processing','responding','connecting','success','error','update']
+    .forEach(s => {
+      const b = document.createElement('button');
+      b.textContent = s;
+      b.onclick = () => {
+        bar.querySelectorAll('button').forEach(x => x.classList.remove('on'));
+        b.classList.add('on');
+        changeState(s, msgs[s] || {});
+        if (s === 'responding') showResponseText('Jasne, już sprawdzam.');
+      };
+      bar.appendChild(b);
+    });
+  setInterval(() => { // symulacja widma głosu: sylaby + pauzy
+    const t = performance.now() * 0.001;
+    const env = Math.max(0, Math.sin(t * 1.7)) * (0.55 + 0.45 * Math.sin(t * 7.3));
+    audioData = Array.from({ length: 32 }, (_, i) =>
+      Math.max(0, env * Math.exp(-i / 11) * (0.7 + 0.5 * Math.random())));
+  }, 50);
+  changeState('listening');
+}
+
+initWebSocket();
+</script>
+</body>
+</html>

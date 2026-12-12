@@ -487,19 +487,25 @@ class TestHAAssistApp:
         assert app.satellite_server is mock_satellite.return_value
         assert mock_thread.return_value.start.call_count == 2
 
+    @pytest.mark.parametrize(('theme', 'filename'), [
+        ('classic', 'index.html'), ('invalid', 'index.html'),
+        ('ognisko', 'campfire.html'), ('pustka', 'void.html'),
+        *((theme, f'{theme}.html') for theme in main.utils.ANIMATION_THEMES if theme != 'classic'),
+    ])
     @patch('main.webview.create_window')
-    def test_setup_webview_success(self, mock_create_window):
-        """Test successful webview setup."""
+    def test_setup_webview_success(self, mock_create_window, theme, filename):
+        """Load the selected overlay without changing the window configuration."""
         mock_window = MagicMock()
         mock_create_window.return_value = mock_window
         
         with patch.dict('os.environ', {
             'HA_HOST': 'localhost:8123',
-            'HA_TOKEN': 'test_token'
+            'HA_TOKEN': 'test_token',
+            'HA_ANIMATION_THEME': theme,
+            'HA_ANIMATION_SIZE': '100',
         }):
             with patch('main.platform.system', return_value="Windows"), \
-                 patch('main.WakeWordDetector'), \
-                 patch('os.path.exists', return_value=True):
+                 patch('main.WakeWordDetector'):
                 
                 app = main.HAAssistApp()
                 app.animation_server = Mock(port=4820)
@@ -508,7 +514,28 @@ class TestHAAssistApp:
                 assert result is True
                 assert app.window == mock_window
                 mock_create_window.assert_called_once()
-                assert mock_create_window.call_args.args[1].endswith("index.html#animation_port=4820")
+                assert mock_create_window.call_args.args[1].endswith(f"{filename}#animation_port=4820")
+                assert mock_create_window.call_args.kwargs["transparent"] is True
+
+    @pytest.mark.parametrize("theme", ["classic", "hud"])
+    @patch('main.webview.create_window')
+    def test_setup_webview_scales_the_animation(self, mock_create_window, theme):
+        app = main.HAAssistApp.__new__(main.HAAssistApp)
+        app.animation_server = Mock(port=4820)
+        app.is_windows = True
+        window = mock_create_window.return_value
+        loaded_event = window.events.loaded
+        with patch.dict('os.environ', {'HA_ANIMATION_THEME': theme, 'HA_ANIMATION_SIZE': '70'}):
+            assert app.setup_webview()
+
+        url = mock_create_window.call_args.args[1]
+        if theme == 'hud':
+            assert url.endswith('hud.html#animation_port=4820&animation_size=70')
+        else:
+            assert url.endswith('index.html#animation_port=4820')
+            callback = loaded_event.__iadd__.call_args.args[0]
+            callback(window)
+            window.load_css.assert_called_once_with('#canvas { transform: scale(0.7); }')
     
     @patch('main.webview.create_window')
     def test_setup_webview_missing_frontend(self, mock_create_window):

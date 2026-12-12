@@ -35,7 +35,7 @@ def setup_logger():
     """Return the shared logger; repeated calls do not recreate files/handlers."""
     from logging_config import configure_logging
     configure_logging(
-        get_env_bool('DEBUG', False),
+        os.environ.get('GLASSIST_PREVIEW_PROCESS') != '1' and get_env_bool('DEBUG', False),
         platform_utils.get_config_dir() / 'logs',
     )
     return logging.getLogger('haassist')
@@ -97,6 +97,97 @@ def _read_from_env_file(key):
                 logger.warning(f"Error reading .env file: {e}")
     
     return None
+
+ANIMATION_THEMES = {
+    "classic": "Classic ring",
+    "hud": "HUD",
+    "ember": "Ember",
+    "campfire": "Campfire",
+    "wireframe": "Wireframe",
+    "void": "Void",
+    "summoning-circle": "Summoning Circle",
+    "golden-arcs": "Golden Arcs",
+    "enso": "Ensō",
+    "shade": "Shade",
+    "black-hole": "Black Hole",
+    "constellation": "Constellation",
+    "vinyl": "Vinyl",
+    "vortex": "Vortex",
+    "pentagram": "Pentagram",
+    "crystal-shrine": "Crystal Shrine",
+    "norse-runes": "Norse Runes",
+    "orbital-ring": "Orbital Ring",
+    "golden-triangles": "Golden Triangles",
+    "bullet-hell": "Bullet Hell",
+    "masquerade": "Masquerade",
+    "shards": "Shards",
+    "logogram": "Logogram",
+    "reactor": "Reactor",
+    "lens": "Lens",
+    "neon-disc": "Neon Disc",
+    "triquetra": "Triquetra",
+    "maze": "Maze",
+    "hex-field": "Hex Field",
+    "glyph-ring": "Glyph Ring",
+    "tendrils": "Tendrils",
+    "aurora": "Aurora",
+    "jellyfish": "Jellyfish",
+    "thunderstorm": "Thunderstorm",
+    "tree": "Tree",
+    "ice-crystal": "Ice Crystal",
+    "ocean": "Ocean",
+    "chladni-pattern": "Chladni Pattern",
+    "atom": "Atom",
+    "dna": "DNA",
+    "oscilloscope": "Oscilloscope",
+    "radar": "Radar",
+    "ferrofluid": "Ferrofluid",
+    "stained-glass": "Stained Glass",
+    "kaleidoscope": "Kaleidoscope",
+    "soap-bubble": "Soap Bubble",
+    "starry-night": "Starry Night",
+    "clockwork": "Clockwork",
+    "lighthouse": "Lighthouse",
+    "origami": "Origami",
+    "ink-in-water": "Ink in Water",
+    "nebula": "Nebula",
+    "spiral-galaxy": "Spiral Galaxy",
+    "pulsar": "Pulsar",
+    "eclipse": "Eclipse",
+    "comet": "Comet",
+    "armillary-sphere": "Armillary Sphere",
+    "meteor-shower": "Meteor Shower",
+    "fractal": "Fractal",
+    "phoenix": "Phoenix",
+    "glowing-coals": "Glowing Coals",
+    "plasma-globe": "Plasma Globe",
+    "volcano": "Volcano",
+    "fireworks": "Fireworks",
+    "eye": "Eye",
+    "swarm": "Swarm",
+    "glowing-plankton": "Glowing Plankton",
+    "window-frost": "Window Frost",
+    "tarot-card": "Tarot Card",
+    "alchemists-flask": "Alchemist’s Flask",
+    "heart": "Heart",
+}
+ANIMATION_THEME_ALIASES = {"ognisko": "campfire", "pustka": "void"}
+ANIMATION_SIZE_MIN = 50
+ANIMATION_SIZE_MAX = 150
+
+
+def get_animation_theme():
+    """Return a supported overlay theme, with the original ring as the default."""
+    theme = get_env("HA_ANIMATION_THEME", "classic").strip().lower()
+    theme = ANIMATION_THEME_ALIASES.get(theme, theme)
+    return theme if theme in ANIMATION_THEMES else "classic"
+
+
+def get_animation_size():
+    """Return the size as a percentage of the selected theme's standard size."""
+    size = get_env("HA_ANIMATION_SIZE", 100, int)
+    return max(ANIMATION_SIZE_MIN, min(ANIMATION_SIZE_MAX, size))
+
 
 def get_mic_on_demand():
     """Open the microphone only during conversations (#72).

@@ -1,0 +1,583 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>Heart — GLaSSIST</title>
+<link rel="stylesheet" href="theme-edge-fade.css" />
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { background:transparent; overflow:hidden; height:100%; }
+  body { -webkit-app-region: drag; font-family:'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+  #container { width:100vw; height:100vh; position:relative; background:transparent; }
+  #canvas { display:block; width:100%; height:100%; background:transparent; }
+  #errorText, #successText {
+    position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+    font-size:14px; font-weight:bold; text-align:center; pointer-events:none;
+    z-index:1000; display:none; max-width:280px; line-height:1.4;
+    background:rgba(0,0,0,.7); padding:10px 15px; border-radius:8px;
+  }
+  #errorText { color:#f44336; border:1px solid #f44336;
+    text-shadow:0 0 10px rgba(244,67,54,.8); animation:pulse-error .7s infinite alternate ease-in-out; }
+  #successText { color:#4caf50; border:1px solid #4caf50; text-shadow:0 0 10px rgba(76,175,80,.8); }
+  #responseText {
+    position:absolute; bottom:20%; left:50%; transform:translateX(-50%);
+    color:#2196f3; font-size:16px; font-weight:500; text-align:center;
+    text-shadow:0 0 10px rgba(33,150,243,.8); pointer-events:none; z-index:1000;
+    display:none; max-width:80%; line-height:1.5; background:rgba(0,0,0,.8);
+    padding:15px 20px; border-radius:12px; border:1px solid #2196f3;
+    animation:typewriter .8s ease-out;
+  }
+  @keyframes pulse-error { from{opacity:.8} to{opacity:1} }
+  @keyframes typewriter { from{opacity:0; transform:translateX(-50%) scale(.9)}
+                          to{opacity:1; transform:translateX(-50%) scale(1)} }
+  #demo { position:fixed; left:10px; bottom:10px; z-index:2000; display:none;
+    gap:6px; flex-wrap:wrap; max-width:92vw; -webkit-app-region:no-drag; }
+  #demo button { min-height:36px; padding:6px 12px; border-radius:8px; cursor:pointer;
+    border:1px solid rgba(255,255,255,.35); background:rgba(10,10,14,.85); color:#eee; font-size:13px; }
+  #demo button.on { border-color:#fff; background:rgba(60,60,80,.9); }
+</style>
+</head>
+<body>
+<div id="container">
+  <canvas id="canvas"></canvas>
+  <div id="errorText"></div>
+  <div id="successText"></div>
+  <div id="responseText"></div>
+</div>
+<div id="demo"></div>
+<script src="theme-runtime.js"></script>
+<script>
+'use strict';
+/* Motyw Serce dla GLaSSIST — zamienny frontend na protokół animation_server.py.
+   WebSocket ws://localhost:8765 (port z hasha #animation_port), komunikaty
+   state_change / audio_data (FFT, 32 biny) / response_text; klient wysyła
+   ready, ping co 30 s, klik przy hidden = activate_voice_command.
+   Kolory stanów, teksty i normalizacja poziomu identyczne jak w oryginale.
+   Podgląd bez serwera: dopisz ?demo=1 do adresu. */
+
+const CFG = {
+  heartR: 0.295,      // połowa szerokości serca jako ułamek min(szerokość, wysokość)
+  heartTilt: -0.14,   // pochylenie serca (rad), koniuszek w lewo jak w anatomii
+  ekgOffsetY: 0.335,  // linia EKG poniżej środka sceny (ułamek min(w,h))
+  ekgAmp: 0.15,       // wysokość załamka R jako ułamek min(w,h)
+  ekgSamples: 320,    // długość śladu EKG (próbki)
+  particles: 110,     // cząsteczki krwi w tle
+};
+
+const stateColors = {
+  hidden:'#000000', listening:'#4fc3f7', processing:'#ff9800',
+  responding:'#9c27b0', error:'#f44336', success:'#4caf50',
+  connecting:'#ffeb3b', update:'#00e5ff'
+};
+
+let currentState = 'hidden', audioData = [];
+let errorMessage = '', successMessage = '', responseTextEnabled = true;
+let isAnimating = false, animationFrameId = null, hiddenSince = null;
+
+/* --- normalizacja poziomu: identyczna jak w oryginalnym frontendzie --- */
+let audioBuffer = [], audioHistory = [];
+const AUDIO_BUFFER_SIZE = 5, HISTORY_SIZE = 100;
+let audioBaseline = 0.15, audioMax = 0.5;
+
+function normalizeAudioLevel(rawLevel) {
+  const cappedLevel = Math.min(rawLevel, audioMax);
+  const range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+  if (cappedLevel < audioBaseline) return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+function processAudioLevel(data) {
+  if (!data || data.length === 0) return 0;
+  let avgLevel = 0, count = 0;
+  const relevantRange = Math.min(data.length, 20);
+  for (let i = 0; i < relevantRange; i++) {
+    const weight = (relevantRange - i) / relevantRange;
+    avgLevel += data[i] * weight; count += weight;
+  }
+  if (count <= 0) return 0;
+  const rawLevel = avgLevel / count;
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+  if (audioHistory.length > 10) {
+    const sorted = [...audioHistory].sort((a, b) => a - b);
+    audioBaseline = audioBaseline * 0.9 + sorted[Math.floor(sorted.length * 0.15)] * 0.1;
+    audioMax = audioMax * 0.9 + sorted[Math.floor(sorted.length * 0.9)] * 0.1;
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+  audioBuffer.push(normalizeAudioLevel(rawLevel));
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+  return audioBuffer.reduce((a, b) => a + b, 0) / audioBuffer.length;
+}
+
+/* --- rysowanie --- */
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, DPR = 1;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = W * DPR; canvas.height = H * DPR;
+}
+window.addEventListener('resize', resize); resize();
+
+function hexRGB(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [n >> 16 & 255, n >> 8 & 255, n & 255];
+}
+const rgba = (hex, a) => { const c = hexRGB(hex); return `rgba(${c[0]},${c[1]},${c[2]},${a})`; };
+const clamp01 = v => Math.max(0, Math.min(1, v));
+const mixWhite = (hex, f, a) => { const c = hexRGB(hex);
+  return `rgba(${Math.round(c[0]+(255-c[0])*f)},${Math.round(c[1]+(255-c[1])*f)},${Math.round(c[2]+(255-c[2])*f)},${a})`; };
+/* kolor RGB przeskalowany jasnością (przyciemnianie serca) */
+const shade = (r, g, b, f, a) =>
+  `rgba(${Math.round(r*f)},${Math.round(g*f)},${Math.round(b*f)},${a})`;
+
+/* kontur serca: krzywa parametryczna, znormalizowana do ok. [-1,1] x [-1,1],
+   y rośnie w dół (konwencja canvas) */
+function heartPoint(t) {
+  const s = Math.sin(t);
+  const x = 16 * s * s * s;
+  const y = 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t);
+  return [x / 17, -y / 17 - 0.06];
+}
+function heartPath(cx, cy, r, squash) {
+  ctx.beginPath();
+  for (let i = 0; i <= 72; i++) {
+    const p = heartPoint(i / 72 * Math.PI * 2);
+    const x = cx + p[0] * r, y = cy + p[1] * r * squash;
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+}
+
+/* naczynia wieńcowe: gałęzie we współrzędnych lokalnych serca [-1,1] */
+const coronary = [
+  [[-0.08,-0.52],[-0.30,-0.30],[-0.48,-0.05],[-0.55,0.28],[-0.46,0.55]],
+  [[-0.30,-0.30],[-0.55,-0.22],[-0.72,-0.02]],
+  [[-0.48,-0.05],[-0.68,0.12],[-0.74,0.34]],
+  [[0.10,-0.50],[0.16,-0.22],[0.10,0.08],[0.02,0.40],[-0.04,0.68]],
+  [[0.16,-0.22],[0.42,-0.34],[0.62,-0.28]],
+  [[0.10,0.08],[0.38,0.02],[0.58,0.14]],
+  [[0.02,0.40],[0.28,0.38],[0.44,0.52]],
+];
+
+/* cząsteczki krwi: dryfują wokół serca, przyspieszają przy uderzeniu */
+const cells = Array.from({ length: CFG.particles }, () => ({
+  a: Math.random() * Math.PI * 2,          // kąt wokół środka
+  d: 0.35 + Math.random() * 0.85,          // odległość (ułamek min(w,h)/2)
+  r: 0.8 + Math.random() * 2.4,
+  sp: 0.02 + Math.random() * 0.07,         // prędkość kątowa
+  ph: Math.random() * Math.PI * 2,
+  bright: Math.random() < 0.3,
+}));
+
+let rings = [];        // fale w kształcie serca (responding / success / akcenty)
+let ekg = new Array(CFG.ekgSamples).fill(0);
+let lastT = 0, stateSince = 0, smoothBins = new Array(32).fill(0);
+let levelSm = 0, prevLevel = 0, bpmSm = 62, beatPhase = 0.3, errorBpm = 70;
+let sampleAcc = 0, wakeSm = 0;
+
+/* kształt uderzenia: lub-dub — dwa garby na cykl */
+function thump(ph) {
+  const g = (c, w) => { let d = Math.abs(ph - c); d = Math.min(d, 1 - d);
+    return Math.exp(-(d * d) / (2 * w * w)); };
+  return g(0, 0.055) + 0.55 * g(0.21, 0.045);
+}
+/* morfologia EKG jednego cyklu: P, Q, R, S, T (R na początku cyklu) */
+function ekgWave(ph) {
+  const g = (c, w, a) => { let d = Math.abs(ph - c); d = Math.min(d, 1 - d);
+    return a * Math.exp(-(d * d) / (2 * w * w)); };
+  return g(0.80, 0.035, 0.14)      // załamek P
+       + g(0.955, 0.012, -0.16)    // Q
+       + g(0.0, 0.014, 1.0)        // R
+       + g(0.045, 0.013, -0.28)    // S
+       + g(0.30, 0.05, 0.30);      // T
+}
+
+function draw(t, dt) {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  if (currentState === 'hidden') return;
+
+  const color = stateColors[currentState] || '#4fc3f7';
+  const audioMode = currentState === 'listening' || currentState === 'responding';
+  const level = audioMode ? (GLaSSISTOverlay.level ?? processAudioLevel(audioData))
+              : currentState === 'success' ? 0.85 : 0.3;
+  levelSm += (level - levelSm) * Math.min(1, dt * 10);
+
+  /* puls jasności per stan, jak w oryginale */
+  let pulse = currentState === 'processing' ? 0.6 + 0.4 * Math.sin(t * 2)
+            : currentState === 'error' ? 0.6 + 0.4 * Math.sin(t * 6)
+            : currentState === 'connecting' ? 0.6 + 0.4 * Math.sin(t * 1)
+            : currentState === 'update' ? 0.6 + 0.4 * Math.sin(t * 4.5)
+            : currentState === 'success' ? 1
+            : 0.7 + levelSm * 0.3;
+  if (currentState === 'error') // szybkie, nieregularne migotanie
+    pulse *= 0.72 + 0.28 * Math.sin(t * 31) * Math.sin(t * 17.3);
+  const dim = currentState === 'connecting' ? 0.55 : 1;
+
+  /* budzenie przy connecting: serce rusza słabo i nabiera siły */
+  const wakeTarget = currentState === 'connecting'
+    ? Math.min(1, 0.15 + (t - stateSince) * 0.14) : 1;
+  wakeSm += (wakeTarget - wakeSm) * Math.min(1, dt * 1.8);
+
+  /* rytm: listening/responding przyspiesza z głosem, error = arytmia */
+  const bpmTarget = currentState === 'listening' ? 68 + levelSm * 58
+                  : currentState === 'responding' ? 76 + levelSm * 52
+                  : currentState === 'processing' ? 62
+                  : currentState === 'connecting' ? 34 + wakeSm * 26
+                  : currentState === 'success' ? 98
+                  : currentState === 'update' ? 88
+                  : errorBpm;
+  bpmSm += (bpmTarget - bpmSm) * Math.min(1, dt * (currentState === 'error' ? 9 : 3.5));
+  const prevPhase = beatPhase;
+  beatPhase = (beatPhase + dt * bpmSm / 60) % 1;
+  const beatNow = beatPhase < prevPhase; // nowy cykl = uderzenie
+  if (beatNow && currentState === 'error')
+    errorBpm = 42 + Math.random() * 95;  // nieregularne odstępy
+  const th = thump(beatPhase);
+
+  /* siła skurczu per stan */
+  const amp = (currentState === 'listening' ? 0.045 + levelSm * 0.075
+             : currentState === 'responding' ? 0.065 + levelSm * 0.095
+             : currentState === 'processing' ? 0.055
+             : currentState === 'connecting' ? 0.055 * wakeSm
+             : currentState === 'success' ? 0.105
+             : currentState === 'update' ? 0.09
+             : 0.04) * (currentState === 'error' ? 0.7 + 0.6 * Math.abs(Math.sin(t * 2.7)) : 1);
+  const scale = 1 + amp * th;
+  const squash = 1 - amp * 0.45 * th; // skurcz lekko spłaszcza serce
+
+  const S = Math.min(W, H);
+  const cx = W / 2 + (currentState === 'error' ? Math.sin(t * 23) * 2 * pulse : 0);
+  const cy = H / 2 - S * 0.045 + (currentState === 'error' ? Math.cos(t * 19) * 1.6 * pulse : 0);
+  const R = S * CFG.heartR * scale;
+  const ekgY = H / 2 + S * CFG.ekgOffsetY;
+
+  /* wygładzone biny FFT */
+  for (let i = 0; i < 32; i++) {
+    const bin = audioData.length ? (audioData[i] || 0) : 0;
+    smoothBins[i] += (bin - smoothBins[i]) * Math.min(1, dt * 14);
+  }
+
+  /* akcent głosu / uderzenie = fala w kształcie serca */
+  const spike = Math.max(0, level - prevLevel);
+  prevLevel = level;
+  if ((currentState === 'responding' && spike > 0.13) ||
+      (currentState === 'listening' && spike > 0.22) ||
+      (beatNow && (currentState === 'success' || currentState === 'update')))
+    rings.push({ f: 1, a: 0.5, color });
+  if (rings.length > 16) rings.splice(0, rings.length - 16);
+
+  /* --- poświata za sercem w kolorze stanu --- */
+  const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, R * 2.1);
+  glow.addColorStop(0, rgba(color, (0.15 + 0.13 * th) * pulse * dim));
+  glow.addColorStop(0.55, rgba('#c2182f', 0.10 * pulse * dim));
+  glow.addColorStop(1, rgba(color, 0));
+  ctx.fillStyle = glow;
+  ctx.beginPath(); ctx.arc(cx, cy, R * 2.1, 0, Math.PI * 2); ctx.fill();
+
+  /* --- cząsteczki krwi --- */
+  for (const c of cells) {
+    c.a += c.sp * dt * (1 + levelSm * 2 + th * 1.5);
+    const d = c.d * S * 0.5 * (1 + 0.03 * Math.sin(t * 1.3 + c.ph) + 0.05 * th);
+    const x = cx + Math.cos(c.a) * d, y = cy + Math.sin(c.a) * d * 0.92;
+    const tw = 0.5 + 0.5 * Math.sin(t * 2 + c.ph);
+    ctx.fillStyle = c.bright
+      ? rgba(color, (0.10 + 0.30 * tw) * pulse * dim)
+      : shade(215, 48, 66, 0.75 + 0.25 * tw, (0.14 + 0.30 * tw) * pulse * dim);
+    ctx.beginPath(); ctx.arc(x, y, c.r * (0.8 + 0.5 * th), 0, Math.PI * 2); ctx.fill();
+  }
+
+  /* --- fale w kształcie serca --- */
+  rings = rings.filter(r => r.a > 0.01);
+  ctx.save();
+  ctx.translate(cx, cy); ctx.rotate(CFG.heartTilt); ctx.translate(-cx, -cy);
+  for (const r of rings) {
+    r.f += dt * 0.85;
+    r.a *= Math.pow(0.10, dt);
+    ctx.strokeStyle = rgba(r.color, r.a * pulse);
+    ctx.lineWidth = Math.max(1, S * 0.004);
+    heartPath(cx, cy, S * CFG.heartR * r.f, 1);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  /* --- serce --- */
+  const dark = currentState === 'error' ? 0.52
+             : currentState === 'connecting' ? 0.45 + 0.55 * wakeSm : 1;
+  ctx.save();
+  ctx.translate(cx, cy); ctx.rotate(CFG.heartTilt); ctx.translate(-cx, -cy);
+
+  /* wielkie naczynia u góry: łuk aorty i kikuty (za bryłą serca) */
+  ctx.lineCap = 'round';
+  const vessel = (pts, wdt, f) => {
+    ctx.strokeStyle = shade(150, 26, 42, f * dark, 0.95 * dim + 0.05);
+    ctx.lineWidth = wdt;
+    ctx.beginPath();
+    ctx.moveTo(cx + pts[0][0] * R, cy + pts[0][1] * R * squash);
+    for (let i = 1; i < pts.length; i++)
+      ctx.lineTo(cx + pts[i][0] * R, cy + pts[i][1] * R * squash);
+    ctx.stroke();
+    ctx.strokeStyle = rgba(color, 0.35 * pulse * dim); // refleks w kolorze stanu
+    ctx.lineWidth = Math.max(1, wdt * 0.22);
+    ctx.beginPath();
+    ctx.moveTo(cx + (pts[0][0] - 0.05) * R, cy + pts[0][1] * R * squash);
+    for (let i = 1; i < pts.length; i++)
+      ctx.lineTo(cx + (pts[i][0] - 0.05) * R, cy + pts[i][1] * R * squash);
+    ctx.stroke();
+  };
+  /* łuk aorty: w górę i zawija w prawo w dół */
+  const aorta = [];
+  for (let i = 0; i <= 16; i++) {
+    const a = Math.PI * (0.95 - i / 16 * 1.25);
+    aorta.push([0.18 + Math.cos(a) * 0.34, -0.78 + Math.sin(a) * -0.30]);
+  }
+  aorta.push([0.55, -0.62], [0.58, -0.42]);
+  vessel(aorta, R * 0.30, 0.95);
+  vessel([[-0.42, -0.55], [-0.50, -0.92]], R * 0.26, 0.8);   // żyła główna
+  vessel([[0.02, -0.62], [-0.06, -0.98]], R * 0.22, 0.88);   // pień płucny
+  vessel([[0.38, -0.70], [0.52, -1.0]], R * 0.17, 0.75);     // tętnica płucna
+
+  /* bryła serca: głęboka czerwień, jaśniejsza przy uderzeniu */
+  ctx.save();
+  ctx.shadowColor = rgba('#e0233c', 0.75 * pulse);
+  ctx.shadowBlur = R * 0.55 * (0.5 + th) * pulse * dim;
+  const body = ctx.createRadialGradient(
+    cx - R * 0.35, cy - R * 0.45, R * 0.1, cx, cy + R * 0.1, R * 1.45);
+  const lift = (0.82 + 0.30 * th) * dark;
+  body.addColorStop(0, shade(232, 72, 88, lift, 1));
+  body.addColorStop(0.45, shade(190, 28, 48, lift, 1));
+  body.addColorStop(0.8, shade(122, 14, 30, lift, 1));
+  body.addColorStop(1, shade(74, 7, 18, lift, 1));
+  ctx.fillStyle = body;
+  heartPath(cx, cy, R, squash);
+  ctx.fill();
+  ctx.restore();
+
+  /* wnętrze: ciemniejsze komory (łuki) */
+  ctx.save();
+  heartPath(cx, cy, R, squash); ctx.clip();
+  ctx.strokeStyle = shade(60, 5, 14, dark, 0.55);
+  ctx.lineWidth = R * 0.09;
+  ctx.beginPath();
+  ctx.arc(cx - R * 0.34, cy - R * 0.05, R * 0.52, 0.4, 2.5); ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(cx + R * 0.36, cy - R * 0.02, R * 0.46, 0.7, 2.9); ctx.stroke();
+
+  /* naczynia wieńcowe na powierzchni */
+  for (const branch of coronary) {
+    ctx.strokeStyle = shade(96, 10, 24, dark, 0.8);
+    ctx.lineWidth = Math.max(1.2, R * 0.035);
+    ctx.beginPath();
+    branch.forEach((p, i) => {
+      const x = cx + p[0] * R, y = cy + p[1] * R * squash;
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+    ctx.strokeStyle = rgba(color, (0.18 + 0.45 * th) * pulse * dim);
+    ctx.lineWidth = Math.max(1, R * 0.014);
+    ctx.beginPath();
+    branch.forEach((p, i) => {
+      const x = cx + (p[0] - 0.015) * R, y = cy + p[1] * R * squash;
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+  }
+
+  /* połysk na lewej komorze */
+  const shine = ctx.createRadialGradient(
+    cx - R * 0.42, cy - R * 0.48, 0, cx - R * 0.42, cy - R * 0.48, R * 0.75);
+  shine.addColorStop(0, `rgba(255,205,210,${0.34 * pulse * dim})`);
+  shine.addColorStop(1, 'rgba(255,205,210,0)');
+  ctx.fillStyle = shine;
+  ctx.fillRect(cx - R * 1.2, cy - R * 1.3, R * 2.4, R * 2.6);
+  ctx.restore();
+
+  /* kontur w kolorze stanu */
+  ctx.strokeStyle = rgba(color, (0.35 + 0.45 * th) * pulse * dim);
+  ctx.lineWidth = Math.max(1.2, S * 0.0035);
+  heartPath(cx, cy, R, squash);
+  ctx.stroke();
+  ctx.restore();
+
+  /* --- linia EKG przez scenę --- */
+  sampleAcc += dt;
+  const step = 1 / 90;
+  while (sampleAcc >= step) {
+    sampleAcc -= step;
+    let v = ekgWave(beatPhase);
+    if (currentState === 'listening') {
+      /* ślad rysowany z FFT: amplituda i drgania od widma głosu */
+      const bin = smoothBins[Math.floor(t * 24) % 32] || 0;
+      v = v * (0.45 + levelSm * 0.9) + (bin - 0.25) * 0.35 * levelSm;
+    } else if (currentState === 'responding') {
+      v *= 0.7 + levelSm * 0.7;
+    } else if (currentState === 'connecting') {
+      v *= 0.12 + 0.88 * wakeSm;
+    } else if (currentState === 'error') {
+      v = v * 0.7 + (Math.random() < 0.07
+        ? (Math.random() - 0.35) * 1.5 : (Math.random() - 0.5) * 0.16);
+    }
+    ekg.push(v);
+    if (ekg.length > CFG.ekgSamples) ekg.shift();
+  }
+  const ekgAmpPx = S * CFG.ekgAmp * (currentState === 'success' ? 1.15 : 1);
+  ctx.save();
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.shadowColor = rgba(color, 0.9);
+  ctx.shadowBlur = S * 0.012 * pulse;
+  for (let pass = 0; pass < 2; pass++) {
+    ctx.lineWidth = pass === 0 ? Math.max(2.5, S * 0.007) : Math.max(1.2, S * 0.0032);
+    for (let i = 1; i < ekg.length; i++) {
+      const f = i / ekg.length; // starszy ślad gaśnie w lewo
+      const x0 = (i - 1) / (ekg.length - 1) * W, x1 = i / (ekg.length - 1) * W;
+      ctx.strokeStyle = pass === 0
+        ? rgba(color, 0.16 * f * pulse * dim)
+        : mixWhite(color, 0.35, (0.12 + 0.88 * f) * pulse * dim);
+      ctx.beginPath();
+      ctx.moveTo(x0, ekgY - ekg[i - 1] * ekgAmpPx);
+      ctx.lineTo(x1, ekgY - ekg[i] * ekgAmpPx);
+      ctx.stroke();
+    }
+  }
+  /* jasna głowica na końcu śladu */
+  const headY = ekgY - ekg[ekg.length - 1] * ekgAmpPx;
+  ctx.fillStyle = mixWhite(color, 0.6, clamp01(pulse * dim + 0.2));
+  ctx.beginPath(); ctx.arc(W - 2, headY, Math.max(2, S * 0.006), 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+
+  /* success / update: rozbłysk koloru stanu */
+  if (currentState === 'success' || currentState === 'update') {
+    const age = (t - stateSince) % 1.8, f = age / 1.8;
+    const flash = ctx.createRadialGradient(cx, cy, 0, cx, cy, R * 2.2);
+    flash.addColorStop(0, rgba(color, (1 - f) * 0.45));
+    flash.addColorStop(1, rgba(color, 0));
+    ctx.fillStyle = flash;
+    ctx.beginPath(); ctx.arc(cx, cy, R * 2.2, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+function animate(now) {
+  if (!isAnimating) return;
+  if (hiddenSince !== null) {
+    if (currentState !== 'hidden') hiddenSince = null;
+    else if (performance.now() - hiddenSince > 1500) {
+      hiddenSince = null; isAnimating = false; animationFrameId = null;
+      draw(0, 0); return;
+    }
+  }
+  animationFrameId = requestAnimationFrame(animate);
+  const t = now * 0.001, dt = Math.min(0.05, lastT ? t - lastT : 0.016);
+  lastT = t;
+  draw(t, dt);
+}
+function startAnimation() {
+  if (isAnimating) return;
+  isAnimating = true; lastT = 0;
+  animationFrameId = requestAnimationFrame(animate);
+}
+function stopAnimation() {
+  hideErrorText(); hideSuccessText();
+  if (!isAnimating) { draw(0, 0); return; }
+  if (navigator.userAgent.includes('Linux')) { hiddenSince = performance.now(); return; }
+  isAnimating = false;
+  if (animationFrameId) cancelAnimationFrame(animationFrameId);
+  animationFrameId = null;
+  draw(0, 0);
+}
+
+/* --- teksty: jak w oryginale --- */
+const $ = id => document.getElementById(id);
+function showErrorText(m) { if (m) { $('errorText').textContent = m; $('errorText').style.display = 'block'; } }
+function hideErrorText() { $('errorText').style.display = 'none'; }
+function showSuccessText(m, color = '#4caf50') {
+  if (!m) return;
+  const el = $('successText');
+  el.textContent = m; el.style.color = color;
+  el.style.borderColor = color; el.style.textShadow = `0 0 10px ${color}88`;
+  el.style.display = 'block';
+}
+function hideSuccessText() { $('successText').style.display = 'none'; }
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  $('responseText').textContent = text;
+  $('responseText').style.display = 'block';
+}
+function hideResponseText() { $('responseText').style.display = 'none'; }
+
+function changeState(newState, data = {}) {
+  if (currentState === newState && !data?.errorMessage && !data?.successMessage) return;
+  hideErrorText(); hideSuccessText();
+  if (newState === 'hidden') hideResponseText();
+  audioBuffer = [];
+  currentState = newState;
+  stateSince = performance.now() * 0.001;
+  if (newState === 'connecting') wakeSm = 0.12; // serce budzi się od nowa
+  if (newState === 'error') errorBpm = 55 + Math.random() * 70;
+  if (newState === 'error' && data.errorMessage) errorMessage = data.errorMessage;
+  if (['success', 'connecting', 'update'].includes(newState) && data.successMessage)
+    successMessage = data.successMessage;
+  if (newState === 'hidden') { stopAnimation(); return; }
+  if (newState === 'error') showErrorText(errorMessage);
+  else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+  else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+  else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+  startAnimation();
+}
+
+/* --- WebSocket: protokół animation_server.py --- */
+const DEMO = new URLSearchParams(location.search).has('demo');
+function initWebSocket() {
+  GLaSSISTOverlay.fitArtwork(0.7);
+  GLaSSISTOverlay.connect(packet => {
+    if (packet.type === 'state_change' && packet.state !== 'responding') hideResponseText();
+    handleWebSocketMessage(packet);
+  }, () => currentState);
+}
+function handleWebSocketMessage(data) {
+  switch (data.type) {
+    case 'state_change': changeState(data.state, data); break;
+    case 'audio_data': audioData = data.fft || []; break;
+    case 'response_text': showResponseText(data.text); break;
+    case 'pong': break;
+  }
+}
+
+/* --- demo (?demo=1): panel stanów + symulowany głos --- */
+if (DEMO) {
+  document.body.style.background =
+    'radial-gradient(ellipse at 50% 42%, #1c0509 0%, #0d0205 55%, #050103 100%)';
+  const bar = $('demo'); bar.style.display = 'flex';
+  const msgs = { error: { errorMessage: 'Brak połączenia z serwerem' },
+                 success: { successMessage: 'Połączenie udane' },
+                 connecting: { successMessage: 'Łączenie…' },
+                 update: { successMessage: 'Dostępna nowa wersja' } };
+  ['hidden','listening','processing','responding','connecting','success','error','update']
+    .forEach(s => {
+      const b = document.createElement('button');
+      b.textContent = s;
+      b.onclick = () => {
+        bar.querySelectorAll('button').forEach(x => x.classList.remove('on'));
+        b.classList.add('on');
+        changeState(s, msgs[s] || {});
+        if (s === 'responding') showResponseText('Jasne, już sprawdzam.');
+      };
+      bar.appendChild(b);
+    });
+  setInterval(() => { // symulacja widma głosu: sylaby + pauzy
+    const t = performance.now() * 0.001;
+    const env = Math.max(0, Math.sin(t * 1.7)) * (0.55 + 0.45 * Math.sin(t * 7.3));
+    audioData = Array.from({ length: 32 }, (_, i) =>
+      Math.max(0, env * Math.exp(-i / 11) * (0.7 + 0.5 * Math.random())));
+  }, 50);
+  changeState('listening');
+}
+
+initWebSocket();
+</script>
+</body>
+</html>

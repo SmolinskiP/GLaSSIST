@@ -1,0 +1,1138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>GLaSSIST Desktop</title>
+<style>
+    * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+    }
+
+    body {
+        background: transparent;
+        overflow: hidden;
+        -webkit-app-region: drag;
+        font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    }
+
+    html {
+        background: transparent;
+    }
+
+    #container {
+        width: 100vw;
+        height: 100vh;
+        position: relative;
+        background: transparent;
+    }
+
+    /* Scena kuli: całe okno, kula wyśrodkowana, rozmiar od min(szerokość, wysokość). */
+    #stage {
+        position: absolute;
+        inset: 0;
+        background: transparent;
+    }
+    #stage canvas {
+        position: absolute;
+        inset: 0;
+        display: block;
+        width: 100%;
+        height: 100%;
+        background: transparent;
+    }
+
+    /* Error text */
+    #errorText {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        color: #f44336;
+        font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        font-size: 14px;
+        font-weight: bold;
+        text-align: center;
+        text-shadow: 0 0 10px rgba(244, 67, 54, 0.8);
+        pointer-events: none;
+        z-index: 1000;
+        display: none;
+        max-width: 280px;
+        line-height: 1.4;
+        background: rgba(0, 0, 0, 0.7);
+        padding: 10px 15px;
+        border-radius: 8px;
+        border: 1px solid #f44336;
+        animation: pulse-error 0.7s infinite alternate ease-in-out;
+    }
+
+    /* Success text */
+    #successText {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        color: #4caf50;
+        font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        font-size: 14px;
+        font-weight: bold;
+        text-align: center;
+        text-shadow: 0 0 10px rgba(76, 175, 80, 0.8);
+        pointer-events: none;
+        z-index: 1000;
+        display: none;
+        max-width: 280px;
+        line-height: 1.4;
+        background: rgba(0, 0, 0, 0.7);
+        padding: 10px 15px;
+        border-radius: 8px;
+        border: 1px solid #4caf50;
+    }
+
+    /* Response text */
+    #responseText {
+        position: absolute;
+        bottom: 20%;
+        left: 50%;
+        transform: translateX(-50%);
+        color: #2196f3;
+        font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        font-size: 16px;
+        font-weight: 500;
+        text-align: center;
+        text-shadow: 0 0 10px rgba(33, 150, 243, 0.8);
+        pointer-events: none;
+        z-index: 1000;
+        display: none;
+        max-width: 80%;
+        line-height: 1.5;
+        background: rgba(0, 0, 0, 0.8);
+        padding: 15px 20px;
+        border-radius: 12px;
+        border: 1px solid #2196f3;
+        animation: typewriter 0.8s ease-out;
+    }
+
+    @keyframes pulse-error {
+        from {
+            opacity: 0.8;
+            text-shadow: 0 0 10px rgba(244, 67, 54, 0.8);
+        }
+        to {
+            opacity: 1.0;
+            text-shadow: 0 0 20px rgba(244, 67, 54, 1.0);
+        }
+    }
+
+    @keyframes typewriter {
+        from {
+            opacity: 0;
+            transform: translateX(-50%) scale(0.9);
+        }
+        to {
+            opacity: 1;
+            transform: translateX(-50%) scale(1);
+        }
+    }
+
+    /* --- Tryb demo (?demo=1): tło testowe + panel. Bez parametru nic z tego nie ma. --- */
+    body.demo { background: #0a0812; }
+    body.demo.checker {
+        background-color: #14101f;
+        background-image:
+            linear-gradient(45deg, #1e1830 25%, transparent 25%, transparent 75%, #1e1830 75%),
+            linear-gradient(45deg, #1e1830 25%, transparent 25%, transparent 75%, #1e1830 75%);
+        background-size: 28px 28px;
+        background-position: 0 0, 14px 14px;
+    }
+    body.demo.light { background: #e8ebef; }
+    body.demo #stage { bottom: 148px; }
+    body.demo #errorText, body.demo #successText { top: calc(50% - 74px); }
+    body.demo #responseText { bottom: calc(20% + 110px); }
+    #panel {
+        position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
+        padding: 10px 14px calc(12px + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)));
+        background: rgba(13, 9, 24, .92); border-top: 1px solid #2a2145; color: #d9ccf5;
+        backdrop-filter: blur(8px);
+        -webkit-app-region: no-drag;
+    }
+    #panel .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: center; }
+    #panel .row + .row { margin-top: 8px; }
+    #panel button {
+        min-height: 36px; padding: 6px 12px; border-radius: 8px; cursor: pointer;
+        border: 1px solid #372c5c; background: #171130; color: #d9ccf5; font-size: 13px;
+        font-family: inherit;
+    }
+    #panel button:hover { border-color: #4d3d80; }
+    #panel button[aria-pressed="true"] { background: #2c1a5e; border-color: #8b3fff; color: #f3edff; }
+    #panel label { font-size: 13px; color: #a793d6; display: flex; align-items: center; gap: 8px; min-height: 36px; }
+    #panel input[type="range"] { width: 150px; accent-color: #8b3fff; min-height: 36px; }
+    #panel .sep { width: 1px; height: 24px; background: #372c5c; margin: 0 4px; }
+    #levelVal { font-variant-numeric: tabular-nums; min-width: 3ch; color: #d9ccf5; }
+    @media (max-width: 640px) {
+        body.demo #stage { bottom: 196px; }
+        body.demo #errorText, body.demo #successText { top: calc(50% - 98px); }
+        #panel input[type="range"] { width: 104px; }
+    }
+</style>
+</head>
+<body>
+<div id="container">
+    <div id="stage">
+        <canvas id="orb"></canvas>
+        <canvas id="discharge"></canvas>
+    </div>
+    <div id="errorText"></div>
+    <div id="successText"></div>
+    <div id="responseText"></div>
+</div>
+
+<script src="theme-runtime.js"></script>
+<script>
+"use strict";
+/* =====================================================================
+   EMBER — zamienny frontend nakładki GLaSSIST (zamiast pierścienia Three.js)
+   Mroczna fasetowana kula jak awatar Ember: ikosfera z przemieszczonymi
+   wierzchołkami, prawie czarne ściany, fresnel rim-light, dym w środku
+   i miękka poświata za kulą. Kolor stanu przyjmują rim, poświata i dym.
+   Trzaski na krawędzi sylwetki rysuje osobny canvas wyładowań.
+
+   Protokół dokładnie jak w animation_server.py / frontend/index.html:
+     WebSocket ws://localhost:PORT, PORT z hasha #animation_port=NNNN
+     (1024–65535), domyślnie 8765. Po otwarciu {"type":"ready"},
+     heartbeat {"type":"ping"} co 30 s, reconnect co 2 s po zamknięciu.
+     Serwer → klient:
+       {"type":"state_change","state":"hidden|listening|processing|
+        responding|connecting|success|error|update", ...}
+        + opcjonalnie "errorMessage" (error) / "successMessage"
+        (success/connecting/update). Przy połączeniu serwer od razu
+        wysyła bieżący stan; czasy success/error/update steruje serwer.
+       {"type":"audio_data","fft":[32 liczby 0..1]} — FFT normalizowane
+        per próbka (max = 1), poziom liczony jak w oryginale.
+       {"type":"response_text","text":"..."} — napisy znikają przy hidden.
+     Klient → serwer: klik przy stanie hidden wysyła
+       {"type":"activate_voice_command"}.
+
+   Bez parametrów: czysty frontend na protokole, tło przezroczyste,
+   start w stanie hidden. Z ?demo=1: panel testowy w przeglądarce
+   (stany, symulacja FFT, tła) bez WebSocketu.
+   Scena logiczna 500×500, skalowana do min(szerokość, wysokość) okna.
+   ===================================================================== */
+
+const CFG = {
+  // Kolory stanów [R, G, B] dokładnie jak w oryginale — rim-light,
+  // poświata i dym; ściany zostają prawie czarne
+  colors: {
+    listening:  [79, 195, 247],   // #4fc3f7 błękit
+    processing: [255, 152, 0],    // #ff9800 bursztyn
+    responding: [156, 39, 176],   // #9c27b0 fiolet
+    error:      [244, 67, 54],    // #f44336 czerwony
+    success:    [76, 175, 80],    // #4caf50 zielony
+    connecting: [255, 235, 59],   // #ffeb3b żółty
+    update:     [0, 229, 255],    // #00e5ff cyjan
+  },
+  // Geometria kuli
+  detail: 2,            // podziały ikosfery: 1 = 80 ścian, 2 = 320, 3 = 1280
+  roughness: 0.07,      // nieregularność wierzchołków (0 = idealna kula)
+  radius: 168,          // promień kuli w scenie 500×500
+  colorBase: [10, 6, 18], // ściana w cieniu, prawie czarna
+  litTint: 0.18,        // ile koloru stanu dostaje oświetlona ściana
+  // Światło i poświata
+  glow: 0.8,            // siła rim-lightu na krawędziach (fresnel)
+  halo: 0.18,           // siła miękkiej poświaty za kulą (0 = brak)
+  smoke: 0.75,          // natężenie dymu w środku (0 = brak)
+  lightSpeed: 0.16,     // prędkość wędrówki światła dookoła kuli [rad/s]
+  // Ruch
+  rotSpeed: 0.12,       // prędkość obrotu kuli [rad/s]
+  breathe: 0.018,       // amplituda „oddychania" skalą
+  float: 0.02,          // amplituda unoszenia (ułamek promienia)
+  parallax: 0,          // reakcja na mysz: 0 = brak (nakładka), 1 = mocna
+  // Dźwięk i trzaski (FFT jest normalizowane per próbka, więc akcent
+  // liczymy ze skoku przetworzonego poziomu — przybliżenie)
+  accentDelta: 0.16,    // skok przetworzonego poziomu uznawany za akcent
+  accentMinLevel: 0.24, // minimalny poziom, od którego akcent ma sens
+  accentCooldownMs: 110,// minimalny odstęp między trzaskami
+  dischargeMs: 160,     // czas życia trzasku (120–180 ms)
+  listeningGain: 0.03,  // jak mocno poziom pompuje kulę w listening
+  respondingGain: 0.045,// jak mocno poziom głosu pompuje kulę w responding
+};
+
+const SCENE = 500;
+const params = new URLSearchParams(location.search);
+const DEMO = params.get("demo") === "1";
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+const orbCanvas = document.getElementById("orb");
+const dischargeCanvas = document.getElementById("discharge");
+const ctx = orbCanvas.getContext("2d");
+const dctx = dischargeCanvas.getContext("2d");
+
+/* ---------- Ikosfera: podział ścian + stałe przemieszczenie wierzchołków ---------- */
+function buildIcosphere(detail) {
+  const t = (1 + Math.sqrt(5)) / 2;
+  let verts = [
+    [-1, t, 0], [1, t, 0], [-1, -t, 0], [1, -t, 0],
+    [0, -1, t], [0, 1, t], [0, -1, -t], [0, 1, -t],
+    [t, 0, -1], [t, 0, 1], [-t, 0, -1], [-t, 0, 1],
+  ];
+  let faces = [
+    [0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11],
+    [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
+    [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9],
+    [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
+  ];
+  const normalize = (v) => {
+    const len = Math.hypot(v[0], v[1], v[2]);
+    return [v[0] / len, v[1] / len, v[2] / len];
+  };
+  verts = verts.map(normalize);
+
+  for (let step = 0; step < detail; step++) {
+    const cache = new Map(); // wspólne środki krawędzi, żeby ściany się nie rozjechały
+    const midpoint = (a, b) => {
+      const key = a < b ? a + "_" + b : b + "_" + a;
+      if (!cache.has(key)) {
+        const va = verts[a], vb = verts[b];
+        cache.set(key, verts.length);
+        verts.push(normalize([
+          (va[0] + vb[0]) / 2, (va[1] + vb[1]) / 2, (va[2] + vb[2]) / 2,
+        ]));
+      }
+      return cache.get(key);
+    };
+    const next = [];
+    for (const [a, b, c] of faces) {
+      const ab = midpoint(a, b), bc = midpoint(b, c), ca = midpoint(c, a);
+      next.push([a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]);
+    }
+    faces = next;
+  }
+
+  // Hash z kierunku: ten sam „kryształ" przy każdym uruchomieniu.
+  const displaced = verts.map((v) => {
+    const h = Math.sin(v[0] * 127.1 + v[1] * 311.7 + v[2] * 74.7) * 43758.5453;
+    const rand = h - Math.floor(h); // 0..1
+    const scale = 1 + (rand - 0.5) * 2 * CFG.roughness;
+    return [v[0] * scale, v[1] * scale, v[2] * scale];
+  });
+  return { verts: displaced, faces };
+}
+const sphere = buildIcosphere(CFG.detail);
+
+/* ---------- Stan aplikacji (jak w oryginale) ---------- */
+let currentState = 'hidden';
+let audioData = [];
+let isAnimating = false;
+let animationFrameId = null;
+let errorMessage = '';
+let successMessage = '';
+let responseTextEnabled = true;
+let currentResponseText = '';
+
+// Audio normalization variables (jak w oryginale)
+let audioBuffer = [];
+const AUDIO_BUFFER_SIZE = 5;  // Smoothing buffer
+let audioBaseline = 0.15;     // Minimum level (for silence)
+let audioMax = 0.5;           // Maximum level (limiter)
+let audioHistory = [];        // History for adaptive normalization
+const HISTORY_SIZE = 100;     // History length for adaptation
+
+let color = CFG.colors.responding.slice(); // bieżący kolor stanu
+let audioLevel = 0;       // przetworzony poziom z processAudioLevel
+let displayLevel = 0;     // wygładzony do rysowania (szybki atak, wolny zanik)
+let levelBaseline = 0;    // wolna średnia poziomu — punkt odniesienia akcentów
+let lastAccentAt = 0;
+let fftMean = 0;          // średnia FFT, moduluje dym
+
+let yaw = 0;              // kąt obrotu kuli (akumulowany, prędkość zależy od stanu)
+let lightAngle = 0;       // kąt wędrówki światła
+let curRadius = CFG.radius; // bieżący promień z oddychaniem/pulsem (pod trzaski)
+let curCx = 250, curCy = 250;
+let hiddenSince = null;
+
+const discharges = [];    // aktywne trzaski na warstwie wyładowania
+const mouse = { x: 0, y: 0, tx: 0, ty: 0 };
+if (CFG.parallax > 0) {
+  addEventListener("pointermove", (e) => {
+    mouse.tx = (e.clientX / innerWidth) * 2 - 1;
+    mouse.ty = (e.clientY / innerHeight) * 2 - 1;
+  });
+}
+
+/* ---------- Rozmiar / skalowanie: canvas na całe okno, scena wyśrodkowana ---------- */
+let viewScale = 1, viewOffsetX = 0, viewOffsetY = 0;
+function resize() {
+  const stage = document.getElementById("stage");
+  const w = Math.max(50, stage.clientWidth);
+  const h = Math.max(50, stage.clientHeight);
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  for (const c of [orbCanvas, dischargeCanvas]) {
+    c.width = Math.round(w * dpr);
+    c.height = Math.round(h * dpr);
+  }
+  const square = Math.min(w, h) * (DEMO ? 1 : 0.72 * GLaSSISTOverlay.scale);
+  viewScale = (square * dpr) / SCENE;
+  viewOffsetX = (w * dpr - SCENE * viewScale) / 2;
+  viewOffsetY = (h * dpr - SCENE * viewScale) / 2;
+  if (!isAnimating) clearCanvases();
+}
+function clearCanvases() {
+  for (const [c, g] of [[orbCanvas, ctx], [dischargeCanvas, dctx]]) {
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, c.width, c.height);
+  }
+}
+function beginScene(g, canvas) {
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.clearRect(0, 0, canvas.width, canvas.height);
+  g.setTransform(viewScale, 0, 0, viewScale, viewOffsetX, viewOffsetY);
+}
+addEventListener("resize", resize);
+
+/* ---------- Teksty (jak w oryginale) ---------- */
+function showErrorText(message) {
+  const errorElement = document.getElementById('errorText');
+  if (errorElement && message) {
+    errorElement.textContent = message;
+    errorElement.style.display = 'block';
+    console.log('Showed error text:', message);
+  }
+}
+function hideErrorText() {
+  const errorElement = document.getElementById('errorText');
+  if (errorElement) {
+    errorElement.style.display = 'none';
+  }
+}
+function showSuccessText(message, color = '#4caf50') {
+  const successElement = document.getElementById('successText');
+  if (successElement && message) {
+    successElement.textContent = message;
+    successElement.style.color = color;
+    successElement.style.borderColor = color;
+    successElement.style.textShadow = `0 0 10px ${color}88`;
+    successElement.style.display = 'block';
+    console.log('Showed success text:', message);
+  }
+}
+function hideSuccessText() {
+  const successElement = document.getElementById('successText');
+  if (successElement) {
+    successElement.style.display = 'none';
+  }
+}
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  const responseElement = document.getElementById('responseText');
+  if (responseElement) {
+    responseElement.textContent = text;
+    responseElement.style.display = 'block';
+    currentResponseText = text;
+    console.log('Showed response text:', text);
+    // Text will stay visible until animation ends (state changes to 'hidden')
+  }
+}
+function hideResponseText() {
+  const responseElement = document.getElementById('responseText');
+  if (responseElement) {
+    responseElement.style.display = 'none';
+    currentResponseText = '';
+  }
+}
+
+/* ---------- Poziom audio: ta sama logika co w oryginale ---------- */
+// Audio level normalization function
+function normalizeAudioLevel(rawLevel) {
+  // Cap maximum value
+  const cappedLevel = Math.min(rawLevel, audioMax);
+
+  // Linear normalization between baseline and max
+  const range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+
+  // If level is below baseline, return small value
+  if (cappedLevel < audioBaseline) {
+    return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  }
+
+  // Normalize between baseline and max to 0.1-1.0 range
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+
+// Adaptive audio level processing function
+function processAudioLevel(audioData) {
+  if (!audioData || audioData.length === 0) return 0;
+
+  // Calculate average audio level from raw data
+  let avgLevel = 0;
+  let count = 0;
+
+  // Take data from lower and mid frequencies
+  const relevantRange = Math.min(audioData.length, 20);
+  for (let i = 0; i < relevantRange; i++) {
+    // Apply different weights for different frequencies
+    // Lower frequencies have higher weight
+    const weight = (relevantRange - i) / relevantRange;
+    avgLevel += audioData[i] * weight;
+    count += weight;
+  }
+
+  // Avoid division by zero
+  if (count <= 0) return 0;
+
+  // Raw audio level
+  const rawLevel = avgLevel / count;
+
+  // Add to history for adaptive normalization
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) {
+    audioHistory.shift();
+  }
+
+  // Update baseline and max adaptively
+  if (audioHistory.length > 10) {
+    // Sort history
+    const sortedHistory = [...audioHistory].sort((a, b) => a - b);
+    // Baseline is 15th percentile
+    const baselineIndex = Math.floor(sortedHistory.length * 0.15);
+    // Max is 90th percentile
+    const maxIndex = Math.floor(sortedHistory.length * 0.9);
+
+    // Update values with some inertia
+    audioBaseline = audioBaseline * 0.9 + sortedHistory[baselineIndex] * 0.1;
+    audioMax = audioMax * 0.9 + sortedHistory[maxIndex] * 0.1;
+
+    // Ensure baseline and max are reasonable
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+
+  // Normalize level
+  const normalizedLevel = normalizeAudioLevel(rawLevel);
+
+  // Add to smoothing buffer
+  audioBuffer.push(normalizedLevel);
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) {
+    audioBuffer.shift();
+  }
+
+  // Calculate average from buffer for smoother animation
+  let smoothedLevel = 0;
+  for (let i = 0; i < audioBuffer.length; i++) {
+    smoothedLevel += audioBuffer[i];
+  }
+  smoothedLevel /= audioBuffer.length;
+
+  return smoothedLevel;
+}
+
+// Nowa próbka FFT z serwera: poziom + wykrywanie akcentu na trzask.
+function onAudioData(fft) {
+  audioData = fft || [];
+  let sum = 0;
+  for (let i = 0; i < audioData.length; i++) sum += Math.max(0, Math.min(1, +audioData[i] || 0));
+  fftMean = audioData.length ? sum / audioData.length : 0;
+
+  audioLevel = GLaSSISTOverlay.level ?? processAudioLevel(audioData);
+
+  // Akcent = nagły skok przetworzonego poziomu ponad jego wolną średnią,
+  // więc w ciszy i przy równym poziomie trzasków nie ma.
+  const now = performance.now();
+  if (DEMO && (currentState === 'listening' || currentState === 'responding') &&
+      audioLevel >= CFG.accentMinLevel &&
+      audioLevel - levelBaseline >= CFG.accentDelta &&
+      now - lastAccentAt >= CFG.accentCooldownMs) {
+    triggerDischarge(Math.min(1, (audioLevel - levelBaseline) / 0.45));
+    lastAccentAt = now;
+  }
+  levelBaseline += (audioLevel - levelBaseline) * 0.04;
+}
+
+/* ---------- Warstwa wyładowania: trzaski na krawędzi sylwetki ---------- */
+function triggerDischarge(strength) {
+  if (currentState === 'hidden') return;
+  const count = 2 + Math.floor(Math.random() * 3); // 2–4 łuki
+  for (let k = 0; k < count; k++) {
+    const a0 = Math.random() * Math.PI * 2;
+    const span = (0.35 + Math.random() * 0.75) * (Math.random() < 0.5 ? -1 : 1);
+    const segs = 7 + Math.floor(Math.random() * 6);
+    const pts = [];
+    for (let s = 0; s <= segs; s++) {
+      const f = s / segs;
+      const ang = a0 + span * f;
+      // Łamana przy sylwetce: promień jitteruje wokół krawędzi, końce się zwężają.
+      const taper = Math.sin(Math.PI * Math.min(1, Math.max(0, f)));
+      const rad = curRadius * (1 + (Math.random() - 0.38) * 0.16 * taper * (0.5 + strength));
+      pts.push([curCx + Math.cos(ang) * rad, curCy + Math.sin(ang) * rad]);
+    }
+    discharges.push({
+      pts,
+      born: performance.now(),
+      life: CFG.dischargeMs * (0.75 + Math.random() * 0.5),
+      strength: 0.45 + strength * 0.55,
+    });
+  }
+  if (discharges.length > 24) discharges.splice(0, discharges.length - 24);
+}
+
+function drawDischarges(now) {
+  beginScene(dctx, dischargeCanvas);
+  if (currentState === 'hidden') { discharges.length = 0; return; }
+  dctx.lineJoin = "round";
+  dctx.lineCap = "round";
+  for (let i = discharges.length - 1; i >= 0; i--) {
+    const d = discharges[i];
+    const f = (now - d.born) / d.life;
+    if (f >= 1) { discharges.splice(i, 1); continue; }
+    const fade = (1 - f) * (1 - f);
+    const path = () => {
+      dctx.beginPath();
+      dctx.moveTo(d.pts[0][0], d.pts[0][1]);
+      for (let s = 1; s < d.pts.length; s++) dctx.lineTo(d.pts[s][0], d.pts[s][1]);
+    };
+    path(); // poświata w kolorze stanu
+    dctx.strokeStyle = rgba(color, 0.35 * fade * d.strength);
+    dctx.lineWidth = 5.5;
+    dctx.stroke();
+    path(); // jasny rdzeń
+    dctx.strokeStyle = rgba(mixWhite(color, 0.75), 0.95 * fade * d.strength);
+    dctx.lineWidth = 1.6;
+    dctx.stroke();
+  }
+}
+
+/* ---------- Pomocnicze ---------- */
+function rgba(c, a) {
+  const r = Math.max(0, Math.min(255, Math.round(c[0])));
+  const g = Math.max(0, Math.min(255, Math.round(c[1])));
+  const b = Math.max(0, Math.min(255, Math.round(c[2])));
+  return "rgba(" + r + "," + g + "," + b + "," + a + ")";
+}
+function mixWhite(c, f) {
+  return [c[0] + (255 - c[0]) * f, c[1] + (255 - c[1]) * f, c[2] + (255 - c[2]) * f];
+}
+function rotate(v, yawA, pitch, roll) {
+  let [x, y, z] = v;
+  let c = Math.cos(yawA), s = Math.sin(yawA);       // wokół Y
+  [x, z] = [x * c + z * s, -x * s + z * c];
+  c = Math.cos(pitch); s = Math.sin(pitch);          // wokół X
+  [y, z] = [y * c - z * s, y * s + z * c];
+  c = Math.cos(roll); s = Math.sin(roll);            // wokół Z
+  [x, y] = [x * c - y * s, x * s + y * c];
+  return [x, y, z];
+}
+
+/* ---------- Rysowanie kuli ---------- */
+// Intensywność stanu jak w oryginale: listening/responding z poziomu audio,
+// success stałe 0.8, reszta puls 0.6 + 0.4*sin(t*speed).
+function stateIntensity(t) {
+  switch (currentState) {
+    case 'listening':
+    case 'responding':
+      return displayLevel;
+    case 'success':
+      return 0.8; // Constant value for brightness
+    case 'processing':
+      return 0.6 + 0.4 * Math.sin(t * 2.0);  // slow pulsing
+    case 'error':
+      return 0.6 + 0.4 * Math.sin(t * 6.0);  // fast pulsing
+    case 'connecting':
+      return 0.6 + 0.4 * Math.sin(t * 1.0);  // very slow pulse
+    case 'update':
+      return 0.6 + 0.4 * Math.sin(t * 4.5);  // snappy fast pulse
+    default:
+      return 0;
+  }
+}
+
+function drawOrb(now, t) {
+  beginScene(ctx, orbCanvas);
+  if (currentState === 'hidden') return; // pełna przezroczystość
+
+  const intensity = stateIntensity(t);
+  const audioDriven = currentState === 'listening' || currentState === 'responding';
+  const bright = 0.55 + 0.65 * intensity;
+  const rimGain = CFG.glow * bright;
+
+  mouse.x += (mouse.tx - mouse.x) * 0.045;
+  mouse.y += (mouse.ty - mouse.y) * 0.045;
+
+  const breathe = 1 + Math.sin(t * 0.9) * CFG.breathe;
+  let scaleBoost = 0;
+  if (currentState === 'responding') scaleBoost = displayLevel * CFG.respondingGain;
+  else if (currentState === 'listening') scaleBoost = displayLevel * CFG.listeningGain;
+  else scaleBoost = (intensity - 0.6) * 0.03; // puls skali w rytm pulsu jasności
+  const radius = CFG.radius * breathe * (1 + scaleBoost);
+  const cx = 250 + mouse.x * CFG.radius * 0.05 * CFG.parallax;
+  const cy = 250 + Math.sin(t * 0.7) * CFG.radius * CFG.float
+           + mouse.y * CFG.radius * 0.035 * CFG.parallax;
+  curRadius = radius; curCx = cx; curCy = cy;
+
+  // Światło powoli wędruje dookoła, więc poświata przesuwa się po krawędziach.
+  const lightRaw = [Math.cos(lightAngle) * 0.85, 0.55, 0.65 + Math.sin(lightAngle) * 0.35];
+  const llen = Math.hypot(lightRaw[0], lightRaw[1], lightRaw[2]);
+  const light = lightRaw.map((v) => v / llen);
+
+  // Miękka poświata za kulą, w kolorze stanu.
+  const haloA = CFG.halo * bright * (audioDriven ? 1 + displayLevel * 0.8 : 1);
+  if (haloA > 0.003) {
+    const halo = ctx.createRadialGradient(cx, cy, radius * 0.55, cx, cy, radius * 1.55);
+    halo.addColorStop(0, rgba(color, haloA));
+    halo.addColorStop(0.55, rgba(color, haloA * 0.35));
+    halo.addColorStop(1, rgba(color, 0));
+    ctx.fillStyle = halo;
+    ctx.fillRect(cx - radius * 1.55, cy - radius * 1.55, radius * 3.1, radius * 3.1);
+  }
+
+  // Obrót: akumulowany yaw, lekkie kołysanie, opcjonalny tilt za myszą.
+  const pitch = Math.sin(t * 0.13) * 0.32 - mouse.y * 0.16 * CFG.parallax;
+  const roll = Math.sin(t * 0.09) * 0.08;
+  const yawTotal = yaw + mouse.x * 0.22 * CFG.parallax;
+  const rotated = sphere.verts.map((v) => rotate(v, yawTotal, pitch, roll));
+
+  // Pasmo jasności obiegające ściany w processing (po długości geograficznej).
+  const bandCenter = (t * 1.5) % (Math.PI * 2);
+
+  // Ściany: tylko front (normalna z > 0), malowane od tyłu (painter's algorithm).
+  const drawList = [];
+  for (const face of sphere.faces) {
+    const a = rotated[face[0]], b = rotated[face[1]], c = rotated[face[2]];
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+    const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    let nx = uy * vz - uz * vy;
+    let ny = uz * vx - ux * vz;
+    let nz = ux * vy - uy * vx;
+    const nlen = Math.hypot(nx, ny, nz) || 1;
+    nx /= nlen; ny /= nlen; nz /= nlen;
+    if (nz <= 0) continue;
+    drawList.push({
+      a, b, c, nx, ny, nz,
+      z: (a[2] + b[2] + c[2]) / 3,
+      lon: Math.atan2((a[0] + b[0] + c[0]) / 3, (a[2] + b[2] + c[2]) / 3),
+    });
+  }
+  drawList.sort((p, q) => p.z - q.z);
+
+  ctx.lineJoin = "round";
+  for (const f of drawList) {
+    const diffuse = Math.max(0, f.nx * light[0] + f.ny * light[1] + f.nz * light[2]);
+    const rim = Math.pow(1 - f.nz, 2.6); // fresnel: najmocniej przy sylwetce
+    const lit = Math.pow(diffuse, 1.35) * CFG.litTint * bright;
+
+    let band = 0;
+    if (currentState === 'processing') {
+      let dAng = f.lon - bandCenter;
+      dAng = Math.atan2(Math.sin(dAng), Math.cos(dAng));
+      band = Math.exp(-dAng * dAng * 4.5) * 0.55;
+    }
+
+    const add = rim * rimGain + band;
+    const spec = Math.pow(diffuse, 9) * 26 * bright;
+    const col = [
+      CFG.colorBase[0] + color[0] * (lit + add) + spec * 0.8,
+      CFG.colorBase[1] + color[1] * (lit + add) + spec * 0.65,
+      CFG.colorBase[2] + color[2] * (lit + add) + spec,
+    ];
+
+    ctx.beginPath();
+    ctx.moveTo(cx + f.a[0] * radius, cy - f.a[1] * radius);
+    ctx.lineTo(cx + f.b[0] * radius, cy - f.b[1] * radius);
+    ctx.lineTo(cx + f.c[0] * radius, cy - f.c[1] * radius);
+    ctx.closePath();
+    ctx.fillStyle = rgba(col, 1);
+    ctx.fill();
+    // Obrys ściany kolorem stanu, alfa proporcjonalna do rim (+ pasmo processing).
+    ctx.strokeStyle = rgba(color,
+      Math.min(0.9, rim * 1.15 * rimGain + band * 0.8 + 0.04 * bright));
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+
+  // Dym w środku: miękkie gradienty w trybie "lighter", przycięte do sylwetki.
+  const smokeA = CFG.smoke * bright
+    * (1 + (audioDriven ? displayLevel * 0.7 : 0) + fftMean * 0.3);
+  if (smokeA > 0.01) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius * 0.985, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.globalCompositeOperation = "lighter";
+    for (let i = 0; i < 7; i++) {
+      const seed = i * 2.39996; // złoty kąt: równomierne rozrzucenie smug
+      const drift = t * (0.03 + i * 0.006) + seed;
+      const dist = radius * (0.18 + (i % 3) * 0.2);
+      const sx = cx + Math.cos(drift) * dist;
+      const sy = cy + Math.sin(drift * 0.8 + seed) * dist * 0.75;
+      const sr = radius * (0.34 + (i % 4) * 0.09);
+      const alpha = smokeA * (0.09 + 0.05 * Math.sin(t * 0.4 + seed * 3) ** 2);
+      const grad = ctx.createRadialGradient(sx, sy, 0, sx, sy, sr);
+      grad.addColorStop(0, rgba(color, alpha));
+      grad.addColorStop(1, rgba(color, 0));
+      ctx.fillStyle = grad;
+      ctx.fillRect(sx - sr, sy - sr, sr * 2, sr * 2);
+    }
+    ctx.restore();
+  }
+
+  // Przyciemnienie środka, żeby kula miała głębię jak oryginał.
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius * 0.99, 0, Math.PI * 2);
+  ctx.clip();
+  const shade = ctx.createRadialGradient(cx, cy, radius * 0.1, cx, cy, radius);
+  shade.addColorStop(0, "rgba(0,0,0,0.34)");
+  shade.addColorStop(0.62, "rgba(0,0,0,0.10)");
+  shade.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = shade;
+  ctx.fillRect(cx - radius, cy - radius, radius * 2, radius * 2);
+  ctx.restore();
+
+  // Connecting: jeden jasny punkt krąży po równiku (front; tył chowa się za kulą).
+  if (currentState === 'connecting') {
+    const a = t * 1.9;
+    for (let k = 16; k >= 0; k--) {
+      const ang = a - k * 0.045;
+      const p = rotate([Math.cos(ang), 0, Math.sin(ang)], 0, pitch, roll);
+      if (p[2] < -0.02) continue; // za kulą — zasłonięty
+      const f = 1 - k / 17;
+      const px = cx + p[0] * radius, py = cy - p[1] * radius;
+      const depth = 0.35 + 0.65 * Math.max(0, p[2]);
+      if (k === 0) { // miękka poświata głowy punktu
+        const g = ctx.createRadialGradient(px, py, 0, px, py, 26);
+        g.addColorStop(0, rgba(color, 0.5));
+        g.addColorStop(1, rgba(color, 0));
+        ctx.fillStyle = g;
+        ctx.fillRect(px - 26, py - 26, 52, 52);
+      }
+      ctx.fillStyle = rgba(mixWhite(color, 0.55 * f), f * f * depth);
+      ctx.beginPath();
+      ctx.arc(px, py, 1.1 + 3.2 * f, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+}
+
+/* ---------- Pętla animacji (start/stop jak w oryginale) ---------- */
+let lastFrame = performance.now();
+function animate(now) {
+  if (!isAnimating) return;
+
+  // Linux/WebKitGTK: after 'hidden' keep rendering (transparent)
+  // frames for a grace period so the cleared frame is actually
+  // presented, then stop the loop for real.
+  if (hiddenSince !== null) {
+    if (currentState !== 'hidden') {
+      hiddenSince = null;
+    } else if (performance.now() - hiddenSince > 1500) {
+      hiddenSince = null;
+      isAnimating = false;
+      animationFrameId = null;
+      clearCanvases();
+      return;
+    }
+  }
+
+  animationFrameId = requestAnimationFrame(animate);
+  const dt = Math.min(0.05, (now - lastFrame) / 1000);
+  lastFrame = now;
+  const t = now / 1000;
+
+  // Wygładzanie poziomu do rysowania: szybki atak, wolniejszy zanik.
+  const kl = audioLevel > displayLevel
+    ? 1 - Math.exp(-dt / 0.03) : 1 - Math.exp(-dt / 0.16);
+  displayLevel += (audioLevel - displayLevel) * kl;
+  levelBaseline += (0 - levelBaseline) * dt * 0.25; // baza akcentów wraca do ciszy
+  fftMean *= Math.exp(-dt * 2);
+
+  // Prędkość obrotu zależy od stanu: processing żwawiej, connecting spokojniej.
+  const speedMul = (currentState === 'processing' ? 1.8
+    : currentState === 'connecting' ? 0.5 : 1) * (reducedMotion ? 0.3 : 1);
+  yaw += dt * CFG.rotSpeed * speedMul;
+  lightAngle += dt * CFG.lightSpeed * (reducedMotion ? 0.3 : 1);
+
+  if (DEMO) demoTick(now, dt);
+  drawOrb(now, t);
+  drawDischarges(now);
+}
+
+function startAnimation() {
+  if (isAnimating) return;
+  isAnimating = true;
+  hiddenSince = null;
+  lastFrame = performance.now();
+  console.log('Starting animation');
+  animationFrameId = requestAnimationFrame(animate);
+}
+
+function stopAnimation() {
+  // Hide all texts
+  hideErrorText();
+  hideSuccessText();
+  hideResponseText();
+  discharges.length = 0;
+
+  if (!isAnimating) {
+    clearCanvases();
+    return;
+  }
+  console.log('Stopping animation');
+
+  // Linux/WebKitGTK never presents a frame rendered synchronously
+  // after cancelAnimationFrame - the previous state stays frozen on
+  // screen. Keep the loop alive for a grace period instead (see
+  // animate()); it renders transparent frames and stops itself.
+  if (navigator.userAgent.includes('Linux')) {
+    hiddenSince = performance.now();
+    return;
+  }
+
+  isAnimating = false;
+  if (animationFrameId) {
+    cancelAnimationFrame(animationFrameId);
+    animationFrameId = null;
+  }
+  clearCanvases();
+}
+
+/* ---------- Zmiana stanu (jak w oryginale) ---------- */
+function changeState(newState, data = {}) {
+  if (newState !== 'hidden' && !CFG.colors[newState]) return;
+  if (currentState === newState && !data.errorMessage && !data.successMessage) return;
+
+  console.log(`State change: ${currentState} -> ${newState}`);
+
+  // Hide all elements before state change
+  hideErrorText();
+  hideSuccessText();
+
+  if (newState !== 'responding') hideResponseText();
+
+  // Reset audio buffers on state change
+  audioBuffer = [];
+  audioLevel = 0;
+  displayLevel = 0;
+  levelBaseline = 0;
+
+  currentState = newState;
+
+  // Save error message if available
+  if (newState === 'error' && data.errorMessage) {
+    errorMessage = data.errorMessage;
+  }
+
+  // Save success/connecting message if available
+  if ((newState === 'success' || newState === 'connecting' || newState === 'update')
+      && data.successMessage) {
+    successMessage = data.successMessage;
+  }
+
+  if (newState === 'hidden') {
+    stopAnimation();
+    if (DEMO) syncDemoButtons();
+    return;
+  }
+
+  color = CFG.colors[newState].slice();
+  hiddenSince = null;
+
+  if (newState === 'error') {
+    showErrorText(errorMessage);
+  } else if (newState === 'success') {
+    showSuccessText(successMessage, '#4caf50');
+  } else if (newState === 'connecting') {
+    showSuccessText(successMessage, '#ffeb3b');
+  } else if (newState === 'update') {
+    showSuccessText(successMessage, '#00e5ff');
+  }
+
+  if (!isAnimating) {
+    startAnimation();
+  }
+  if (DEMO) syncDemoButtons();
+}
+
+/* ---------- WebSocket (jak w oryginale) ---------- */
+function initWebSocket() {
+  GLaSSISTOverlay.connect(handleWebSocketMessage, () => currentState, triggerDischarge);
+}
+
+function handleWebSocketMessage(data) {
+  switch (data.type) {
+    case 'state_change':
+      changeState(data.state, data);
+      break;
+    case 'audio_data':
+      onAudioData(data.fft || []);
+      break;
+    case 'response_text':
+      if (responseTextEnabled) {
+        showResponseText(data.text);
+      }
+      break;
+    case 'pong':
+      break;
+    default:
+      console.log('Unknown message:', data);
+  }
+}
+
+document.addEventListener('click', event => {
+  if (DEMO && currentState === 'hidden' && !event.target.closest('#panel')) {
+    changeState('listening');
+  }
+});
+
+/* ---------- Panel testowy (?demo=1, bez WebSocketu) ---------- */
+let demoButtons = {};
+let voiceSim = false;
+let simTarget = 0, simNextChange = 0, simLevel = 0;
+let manualLevel = 0;
+let lastDemoFeed = 0;
+let sliderEl = null, levelValEl = null;
+
+const DEMO_MESSAGES = {
+  error: { errorMessage: 'Błąd połączenia' },
+  success: { successMessage: 'Połączenie udane' },
+  connecting: { successMessage: 'Łączenie…' },
+  update: { successMessage: 'Dostępna nowa wersja' },
+};
+
+function syncDemoButtons() {
+  for (const name in demoButtons) {
+    demoButtons[name].setAttribute("aria-pressed", name === currentState ? "true" : "false");
+  }
+}
+
+// Sztuczne FFT 32 binów o zadanym poziomie — demo karmi tym samą
+// ścieżkę co serwer (onAudioData → processAudioLevel).
+function makeDemoFft(level) {
+  const fft = new Array(32);
+  for (let i = 0; i < 32; i++) {
+    const shape = Math.max(0, 1 - i / 24);
+    fft[i] = Math.max(0, Math.min(1,
+      level * (0.35 + 0.65 * shape) * (0.85 + Math.random() * 0.3)));
+  }
+  return fft;
+}
+
+function demoTick(now, dt) {
+  if (voiceSim) {
+    // Symulacja mowy: sylaby i pauzy, poziom skacze jak prawdziwy głos.
+    if (now > simNextChange) {
+      const speaking = Math.random() < 0.78;
+      simTarget = speaking ? 0.18 + Math.random() * 0.72 : Math.random() * 0.05;
+      simNextChange = now + 70 + Math.random() * 190;
+    }
+    simLevel += (simTarget - simLevel) * Math.min(1, dt * 22);
+  }
+  // Próbki FFT co ~50 ms, jak strumień audio z serwera.
+  if (now - lastDemoFeed >= 50) {
+    lastDemoFeed = now;
+    const level = voiceSim
+      ? Math.max(0, Math.min(1, simLevel + (Math.random() - 0.5) * 0.05))
+      : manualLevel;
+    onAudioData(makeDemoFft(level));
+    if (voiceSim && sliderEl) sliderEl.value = String(Math.round(level * 100));
+  }
+  if (levelValEl) levelValEl.textContent = audioLevel.toFixed(2);
+}
+
+function buildDemo() {
+  document.body.classList.add("demo");
+  const panel = document.createElement("div");
+  panel.id = "panel";
+
+  const row1 = document.createElement("div"); row1.className = "row";
+  const states = ["hidden", "listening", "processing", "responding",
+                  "connecting", "success", "error", "update"];
+  for (const name of states) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = name;
+    b.setAttribute("aria-pressed", name === currentState ? "true" : "false");
+    b.addEventListener("click", () => changeState(name, DEMO_MESSAGES[name] || {}));
+    demoButtons[name] = b;
+    row1.appendChild(b);
+  }
+
+  const row2 = document.createElement("div"); row2.className = "row";
+
+  const voiceBtn = document.createElement("button");
+  voiceBtn.type = "button";
+  voiceBtn.textContent = "Symuluj głos";
+  voiceBtn.setAttribute("aria-pressed", "false");
+  voiceBtn.addEventListener("click", () => {
+    voiceSim = !voiceSim;
+    voiceBtn.setAttribute("aria-pressed", voiceSim ? "true" : "false");
+    if (!voiceSim) { simLevel = 0; manualLevel = 0; if (sliderEl) sliderEl.value = "0"; }
+  });
+  row2.appendChild(voiceBtn);
+
+  const accentBtn = document.createElement("button");
+  accentBtn.type = "button";
+  accentBtn.textContent = "Trzask";
+  accentBtn.addEventListener("click", () => triggerDischarge(0.9));
+  row2.appendChild(accentBtn);
+
+  const textBtn = document.createElement("button");
+  textBtn.type = "button";
+  textBtn.textContent = "response_text";
+  textBtn.addEventListener("click", () =>
+    showResponseText("Przykładowy tekst odpowiedzi asystenta."));
+  row2.appendChild(textBtn);
+
+  const label = document.createElement("label");
+  label.textContent = "Poziom FFT";
+  sliderEl = document.createElement("input");
+  sliderEl.type = "range"; sliderEl.min = "0"; sliderEl.max = "100"; sliderEl.value = "0";
+  sliderEl.setAttribute("aria-label", "Poziom FFT");
+  sliderEl.addEventListener("input", () => {
+    if (voiceSim) { voiceSim = false; voiceBtn.setAttribute("aria-pressed", "false"); }
+    manualLevel = sliderEl.value / 100;
+  });
+  levelValEl = document.createElement("span");
+  levelValEl.id = "levelVal";
+  levelValEl.textContent = "0.00";
+  label.appendChild(sliderEl);
+  label.appendChild(levelValEl);
+  row2.appendChild(label);
+
+  const sep = document.createElement("span"); sep.className = "sep";
+  row2.appendChild(sep);
+
+  const bgs = [["Ciemne", ""], ["Szachownica", "checker"], ["Jasne", "light"]];
+  const bgBtns = [];
+  for (const [text, cls] of bgs) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = text;
+    b.setAttribute("aria-pressed", cls === "" ? "true" : "false");
+    b.addEventListener("click", () => {
+      document.body.classList.remove("checker", "light");
+      if (cls) document.body.classList.add(cls);
+      bgBtns.forEach(x => x.setAttribute("aria-pressed", x === b ? "true" : "false"));
+    });
+    bgBtns.push(b);
+    row2.appendChild(b);
+  }
+
+  panel.appendChild(row1);
+  panel.appendChild(row2);
+  document.body.appendChild(panel);
+}
+
+/* ---------- Start ---------- */
+if (DEMO) buildDemo();
+resize();
+if (DEMO) {
+  // Demo pokazuje kulę od razu; prawdziwy frontend czeka na stan z serwera.
+  changeState('responding');
+} else {
+  initWebSocket();
+}
+</script>
+</body>
+</html>

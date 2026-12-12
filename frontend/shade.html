@@ -1,0 +1,894 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Shade — GLaSSIST</title>
+<link rel="stylesheet" href="theme-edge-fade.css" />
+<!--
+  Motyw „Hollow Knight" dla nakładki GLaSSIST. Zamienny frontend: wchodzi
+  w miejsce obecnego frontend/index.html z pierścieniem Three.js i mówi
+  dokładnie tym samym protokołem co oryginał (animation_server.py):
+
+    WebSocket ws://localhost:PORT  (PORT z #animation_port=NNNN, domyślnie 8765)
+    serwer → klient:  state_change / audio_data (fft, 32 biny) / response_text
+    klient → serwer:  ready, ping co 30 s, klik przy hidden = activate_voice_command
+
+  Jeden plik, canvas 2D, zero zasobów zewnętrznych. Tło przezroczyste także
+  podczas animacji. ?demo=1 włącza panel testowy w przeglądarce (bez WS);
+  bez parametru to czysty frontend nakładki.
+-->
+<style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+        background: transparent;
+        overflow: hidden;
+        -webkit-app-region: drag;
+    }
+    html { background: transparent; }
+
+    #container {
+        width: 100vw;
+        height: 100vh;
+        position: relative;
+        background: transparent;
+    }
+    #canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        background: transparent;
+    }
+
+    /* --- Teksty: te same id i style co w oryginalnym frontendzie --- */
+    #errorText {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        color: #f44336;
+        font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        font-size: 14px;
+        font-weight: bold;
+        text-align: center;
+        text-shadow: 0 0 10px rgba(244, 67, 54, 0.8);
+        pointer-events: none;
+        z-index: 1000;
+        display: none;
+        max-width: 280px;
+        line-height: 1.4;
+        background: rgba(0, 0, 0, 0.7);
+        padding: 10px 15px;
+        border-radius: 8px;
+        border: 1px solid #f44336;
+        animation: pulse-error 0.7s infinite alternate ease-in-out;
+    }
+    #successText {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        color: #4caf50;
+        font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        font-size: 14px;
+        font-weight: bold;
+        text-align: center;
+        text-shadow: 0 0 10px rgba(76, 175, 80, 0.8);
+        pointer-events: none;
+        z-index: 1000;
+        display: none;
+        max-width: 280px;
+        line-height: 1.4;
+        background: rgba(0, 0, 0, 0.7);
+        padding: 10px 15px;
+        border-radius: 8px;
+        border: 1px solid #4caf50;
+    }
+    #responseText {
+        position: absolute;
+        bottom: 20%;
+        left: 50%;
+        transform: translateX(-50%);
+        color: #2196f3;
+        font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        font-size: 16px;
+        font-weight: 500;
+        text-align: center;
+        text-shadow: 0 0 10px rgba(33, 150, 243, 0.8);
+        pointer-events: none;
+        z-index: 1000;
+        display: none;
+        max-width: 80%;
+        line-height: 1.5;
+        background: rgba(0, 0, 0, 0.8);
+        padding: 15px 20px;
+        border-radius: 12px;
+        border: 1px solid #2196f3;
+        animation: typewriter 0.8s ease-out;
+    }
+    @keyframes pulse-error {
+        from { opacity: 0.8; text-shadow: 0 0 10px rgba(244, 67, 54, 0.8); }
+        to   { opacity: 1.0; text-shadow: 0 0 20px rgba(244, 67, 54, 1.0); }
+    }
+    @keyframes typewriter {
+        from { opacity: 0; transform: translateX(-50%) scale(0.9); }
+        to   { opacity: 1; transform: translateX(-50%) scale(1); }
+    }
+
+    /* --- Tylko ?demo=1: tło testowe + panel. Bez parametru nic z tego nie ma. --- */
+    body.demo { background: #0b0d12; }
+    body.demo.light { background: #cfd4da; }
+    body.demo.checker {
+        background-color: #23262c;
+        background-image:
+            linear-gradient(45deg, #31353d 25%, transparent 25%),
+            linear-gradient(-45deg, #31353d 25%, transparent 25%),
+            linear-gradient(45deg, transparent 75%, #31353d 75%),
+            linear-gradient(-45deg, transparent 75%, #31353d 75%);
+        background-size: 24px 24px;
+        background-position: 0 0, 0 12px, 12px -12px, -12px 0;
+    }
+    #demoPanel {
+        position: fixed;
+        left: 0; right: 0; bottom: 0;
+        z-index: 2000;
+        background: #10131a;
+        color: #e8ecf2;
+        font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        font-size: 13px;
+        padding: 10px 14px calc(10px + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)));
+        border-top: 1px solid #3a4152;
+        -webkit-app-region: no-drag;
+    }
+    #demoPanel .row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        align-items: center;
+        max-width: 860px;
+        margin: 0 auto;
+    }
+    #demoPanel .row + .row { margin-top: 8px; }
+    #demoPanel .label { font-weight: 600; letter-spacing: .04em; margin-right: 2px; }
+    #demoPanel button {
+        min-height: 36px;
+        padding: 6px 12px;
+        background: transparent;
+        color: #e8ecf2;
+        border: 1px solid #4a5266;
+        font: inherit;
+        cursor: pointer;
+    }
+    #demoPanel button:hover { background: #1c212d; }
+    #demoPanel button[aria-pressed="true"] { background: #e8ecf2; color: #10131a; }
+    #demoPanel label.voice {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        min-height: 36px;
+        cursor: pointer;
+    }
+    #demoPanel input[type="checkbox"] { width: 18px; height: 18px; accent-color: #e8ecf2; }
+</style>
+</head>
+<body>
+<div id="container">
+    <canvas id="canvas"></canvas>
+    <div id="errorText"></div>
+    <div id="successText"></div>
+    <div id="responseText"></div>
+</div>
+
+<script src="theme-runtime.js"></script>
+<script>
+"use strict";
+/* =====================================================================
+   CFG — strojenie motywu. Logika (protokół, stany, audio) jest jak
+   w oryginalnym frontendzie; tu zmienia się tylko wygląd sceny.
+   ===================================================================== */
+const CFG = {
+    rozmiarPlamy: 0.30,      // promień plamy pustki / min(szer., wys.) okna
+    falowaniePlamy: 0.055,   // amplituda nieregularności krawędzi plamy (× promień)
+    pulsAudio: 0.10,         // ile plama rośnie przy pełnym poziomie głosu
+    liczbaMacek: 11,         // czarne macki pustki dookoła plamy
+    dlugoscMacek: 0.85,      // długość macki (× promień plamy)
+    gruboscMacek: 0.16,      // grubość macki u nasady (× promień plamy)
+    falowanieMacek: 0.35,    // amplituda fali macki (rad)
+    wirowanieProcessing: 0.55, // prędkość wirowania macek w processing (rad/s)
+    rozstawOczu: 0.34,       // odległość środka oka od osi sceny (× promień plamy)
+    szerokoscOka: 0.17,      // półszerokość oka (× promień plamy)
+    wysokoscOka: 0.30,       // półwysokość oka przy pełnym otwarciu (× promień)
+    pochylenieOczu: 0.16,    // pochylenie oczu ku środkowi (rad), jak maska Rycerza
+    progAkcentu: 0.22,       // skok poziomu głosu, który wyrzuca cząsteczki duszy
+    czasteczkiMax: 110,      // pojemność puli cząsteczek duszy
+    blyskMs: 650,            // czas rozbłysku koloru stanu (success/update)
+    wejscieMs: 220           // czas pojawiania się po wyjściu z hidden
+};
+
+// Kolory stanów — jak w oryginale.
+const stateColors = {
+    hidden:     "#000000",
+    listening:  "#4fc3f7",
+    processing: "#ff9800",
+    responding: "#9c27b0",
+    error:      "#f44336",
+    success:    "#4caf50",
+    connecting: "#ffeb3b",
+    update:     "#00e5ff"
+};
+
+const params = new URLSearchParams(window.location.search);
+const DEMO = params.get("demo") === "1";
+
+/* ---------- Stan aplikacji (jak w oryginale) ---------- */
+let currentState = "hidden";
+let audioData = [];
+let isAnimating = false;
+let animationFrameId = null;
+let errorMessage = "";
+let successMessage = "";
+let responseTextEnabled = true;
+let currentResponseText = "";
+let responseTextTimeout = null;
+let hiddenSince = null;
+
+// Normalizacja audio — zmienne jak w oryginale.
+let audioBuffer = [];
+const AUDIO_BUFFER_SIZE = 5;
+let audioBaseline = 0.15;
+let audioMax = 0.5;
+let audioHistory = [];
+const HISTORY_SIZE = 100;
+
+/* ---------- Stan rysunku motywu ---------- */
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+let W = 0, H = 0, DPR = 1;
+let ostatniCzas = 0;
+let poziomPoprzedni = 0;
+let blyskOd = -1e9;
+let stanOd = 0;              // kiedy wszedł bieżący stan (budzenie, wejście)
+let demoPanelH = 0;
+
+// Macki: stałe parametry losowane raz, żeby każda miała własny charakter.
+const macki = [];
+for (let i = 0; i < CFG.liczbaMacek; i++) {
+    macki.push({
+        kat: (i / CFG.liczbaMacek) * Math.PI * 2 + (Math.random() - 0.5) * 0.3,
+        dlugosc: 0.7 + Math.random() * 0.6,
+        grubosc: 0.7 + Math.random() * 0.6,
+        faza: Math.random() * Math.PI * 2,
+        predkosc: 0.7 + Math.random() * 0.7,
+        skret: (Math.random() < 0.5 ? -1 : 1) * (0.4 + Math.random() * 0.8)
+    });
+}
+let katWirowania = 0;        // wspólny obrót macek (processing)
+
+// Cząsteczki duszy: białe drobinki unoszące się dookoła pustki.
+const czasteczki = [];
+
+function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth;
+    H = window.innerHeight;
+    canvas.width = Math.round(W * DPR);
+    canvas.height = Math.round(H * DPR);
+    if (currentState === "hidden" && !isAnimating) clearCanvas();
+}
+window.addEventListener("resize", resize);
+
+function clearCanvas() {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+}
+
+/* =====================================================================
+   Audio — processAudioLevel przepisane 1:1 z oryginału:
+   ważona średnia pierwszych 20 binów FFT, adaptacyjny baseline (15. pct)
+   i max (90. pct) z historii 100 próbek, normalizacja do 0.1–1.0,
+   wygładzanie buforem 5.
+   ===================================================================== */
+function normalizeAudioLevel(rawLevel) {
+    const cappedLevel = Math.min(rawLevel, audioMax);
+    const range = audioMax - audioBaseline;
+    if (range <= 0) return 0;
+    if (cappedLevel < audioBaseline) {
+        return Math.max(0, cappedLevel / audioBaseline * 0.1);
+    }
+    return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+
+function processAudioLevel(data) {
+    if (!data || data.length === 0) return 0;
+
+    let avgLevel = 0, count = 0;
+    const relevantRange = Math.min(data.length, 20);
+    for (let i = 0; i < relevantRange; i++) {
+        const weight = (relevantRange - i) / relevantRange;
+        avgLevel += data[i] * weight;
+        count += weight;
+    }
+    if (count <= 0) return 0;
+    const rawLevel = avgLevel / count;
+
+    audioHistory.push(rawLevel);
+    if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+
+    if (audioHistory.length > 10) {
+        const sortedHistory = [...audioHistory].sort((a, b) => a - b);
+        const baselineIndex = Math.floor(sortedHistory.length * 0.15);
+        const maxIndex = Math.floor(sortedHistory.length * 0.9);
+        audioBaseline = audioBaseline * 0.9 + sortedHistory[baselineIndex] * 0.1;
+        audioMax = audioMax * 0.9 + sortedHistory[maxIndex] * 0.1;
+        audioBaseline = Math.max(0.05, audioBaseline);
+        audioMax = Math.max(audioBaseline * 1.5, audioMax);
+    }
+
+    const normalizedLevel = normalizeAudioLevel(rawLevel);
+    audioBuffer.push(normalizedLevel);
+    if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+
+    let smoothedLevel = 0;
+    for (let i = 0; i < audioBuffer.length; i++) smoothedLevel += audioBuffer[i];
+    return smoothedLevel / audioBuffer.length;
+}
+
+/* =====================================================================
+   Rysunek Hollow Knight: ciemna plama pustki o falującej krawędzi,
+   w niej dwoje białych owalnych oczu, dookoła czarne macki falujące
+   jak dym i drobne cząsteczki duszy. Kolor stanu świeci na krawędzi
+   plamy i jako poświata oczu.
+   ===================================================================== */
+
+// Promień plamy w danym kierunku: suma fal, więc krawędź żyje i oddycha.
+function promienPlamy(kat, t, zywa) {
+    return 1
+        + Math.sin(kat * 3 + t * 0.9) * CFG.falowaniePlamy * zywa
+        + Math.sin(kat * 5 - t * 1.3) * CFG.falowaniePlamy * 0.6 * zywa
+        + Math.sin(kat * 8 + t * 2.1) * CFG.falowaniePlamy * 0.3 * zywa;
+}
+
+function sciezkaPlamy(g, cx, cy, R, t, zywa) {
+    g.beginPath();
+    const kroki = 72;
+    for (let i = 0; i <= kroki; i++) {
+        const kat = (i / kroki) * Math.PI * 2;
+        const r = R * promienPlamy(kat, t, zywa);
+        const x = cx + Math.cos(kat) * r;
+        const y = cy + Math.sin(kat) * r;
+        if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
+    }
+    g.closePath();
+}
+
+// Jedna macka: wstęga zwężająca się ku końcowi, falująca wzdłuż długości.
+// W processing dodatkowo skręca stycznie (wir), w error szarpie się.
+function rysujMacke(g, m, cx, cy, R, t, zywa, poziom) {
+    const segmenty = 22;
+    const dlugosc = R * CFG.dlugoscMacek * m.dlugosc;
+    const grubosc = R * CFG.gruboscMacek * m.grubosc;
+    const wir = currentState === "processing" ? 0.9 : 0;
+    const szarpanie = currentState === "error" ? 1 : 0;
+
+    const punkty = [];
+    for (let i = 0; i <= segmenty; i++) {
+        const s = i / segmenty;                       // 0 nasada, 1 koniec
+        const fala = Math.sin(t * m.predkosc * (1.4 + zywa) - s * 4.2 + m.faza)
+                   * CFG.falowanieMacek * s * (0.55 + zywa * 0.7 + poziom * 0.5);
+        const szarp = szarpanie
+            ? Math.sin(t * 23 + m.faza * 7 + s * 9) * 0.10 * s : 0;
+        const kat = m.kat + katWirowania + fala + szarp
+                  + wir * s * s * m.skret;            // skręt wiru rośnie ku końcowi
+        const r = R * 0.72 + dlugosc * s;
+        punkty.push({
+            x: cx + Math.cos(kat) * r,
+            y: cy + Math.sin(kat) * r,
+            kat: kat,
+            pol: grubosc * (1 - s) * (1 - s) * 0.5 + R * 0.004
+        });
+    }
+
+    g.beginPath();
+    for (let i = 0; i < punkty.length; i++) {
+        const p = punkty[i];
+        const px = p.x + Math.cos(p.kat + Math.PI / 2) * p.pol;
+        const py = p.y + Math.sin(p.kat + Math.PI / 2) * p.pol;
+        if (i === 0) g.moveTo(px, py); else g.lineTo(px, py);
+    }
+    for (let i = punkty.length - 1; i >= 0; i--) {
+        const p = punkty[i];
+        g.lineTo(p.x - Math.cos(p.kat + Math.PI / 2) * p.pol,
+                 p.y - Math.sin(p.kat + Math.PI / 2) * p.pol);
+    }
+    g.closePath();
+    g.fill();
+}
+
+// Oko: biały, wysoki owal pochylony ku środkowi; otwarcie skaluje wysokość.
+// Poświata w kolorze stanu, w error oko samo jest czerwone i migocze.
+function rysujOko(g, cx, cy, R, strona, otwarcie, akcent, jasnosc, blysk) {
+    const x = cx + strona * R * CFG.rozstawOczu;
+    const y = cy - R * 0.04;
+    const rx = R * CFG.szerokoscOka;
+    const ry = Math.max(R * 0.012, R * CFG.wysokoscOka * otwarcie);
+
+    g.save();
+    g.translate(x, y);
+    g.rotate(-strona * CFG.pochylenieOczu);
+    g.shadowColor = akcent;
+    g.shadowBlur = R * (0.16 + blysk * 0.35) * jasnosc;
+    g.fillStyle = currentState === "error"
+        ? "rgba(255," + Math.round(70 + 60 * jasnosc) + ",60," + (0.75 + 0.25 * jasnosc) + ")"
+        : "rgba(245,248,252," + (0.82 + 0.18 * jasnosc) + ")";
+    g.beginPath();
+    g.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+    g.fill();
+    // Drugi przebieg bez cienia: czysta biel w środku, poświata zostaje na zewnątrz.
+    g.shadowBlur = 0;
+    g.fillStyle = currentState === "error"
+        ? "rgba(255,120,100,0.95)" : "rgba(252,254,255,0.97)";
+    g.beginPath();
+    g.ellipse(0, 0, rx * 0.82, ry * 0.88, 0, 0, Math.PI * 2);
+    g.fill();
+    g.restore();
+}
+
+// Cząsteczki duszy: rodzą się przy plamie, unoszą się i gasną.
+// Akcent głosu w listening wyrzuca ich garść, responding wypuszcza strumień.
+let emisjaReszta = 0;        // ułamkowa reszta emisji między klatkami
+
+function aktualizujCzasteczki(dt, cx, cy, R, poziom, akcentEmisja) {
+    const audioStan = currentState === "listening" || currentState === "responding";
+    let doEmisji = emisjaReszta;
+    if (audioStan) doEmisji += poziom * (currentState === "responding" ? 26 : 7) * dt;
+    else doEmisji += 2.2 * dt;                        // spokojny dryf w tle
+    if (akcentEmisja) doEmisji += 14;
+    if (currentState === "success" || currentState === "update") doEmisji += 18 * dt;
+
+    while (doEmisji >= 1 && czasteczki.length < CFG.czasteczkiMax) {
+        doEmisji -= 1;
+        const kat = Math.random() * Math.PI * 2;
+        const r = R * (0.55 + Math.random() * 0.75);
+        czasteczki.push({
+            x: cx + Math.cos(kat) * r,
+            y: cy + Math.sin(kat) * r,
+            vx: Math.cos(kat) * R * (0.05 + Math.random() * 0.16),
+            vy: -R * (0.10 + Math.random() * 0.25),
+            zycie: 0,
+            maxZycie: 1.6 + Math.random() * 2.2,
+            rozmiar: R * (0.006 + Math.random() * 0.014),
+            faza: Math.random() * Math.PI * 2
+        });
+    }
+    emisjaReszta = Math.min(doEmisji, 1);
+
+    for (let i = czasteczki.length - 1; i >= 0; i--) {
+        const c = czasteczki[i];
+        c.zycie += dt;
+        if (c.zycie >= c.maxZycie) { czasteczki.splice(i, 1); continue; }
+        c.x += (c.vx + Math.sin(c.faza + c.zycie * 2.2) * R * 0.05) * dt;
+        c.y += c.vy * dt;
+        c.vx *= (1 - 0.6 * dt);
+    }
+}
+
+function rysujCzasteczki(g, akcent, jasnosc) {
+    for (const c of czasteczki) {
+        const s = c.zycie / c.maxZycie;
+        const alfa = Math.sin(s * Math.PI) * 0.85 * jasnosc;
+        g.fillStyle = "rgba(240,246,255," + alfa + ")";
+        g.shadowColor = akcent;
+        g.shadowBlur = c.rozmiar * 6;
+        g.beginPath();
+        g.arc(c.x, c.y, c.rozmiar, 0, Math.PI * 2);
+        g.fill();
+    }
+    g.shadowBlur = 0;
+}
+
+// Otwarcie oczu per stan; listening/responding rosną z głosem,
+// processing zwęża w skupieniu, connecting budzi się powoli.
+function otwarcieOczu(t, poziom, now) {
+    switch (currentState) {
+        case "listening":  return Math.min(1.25, 0.72 + poziom * 0.55);
+        case "responding": return Math.min(1.2, 0.85 + poziom * 0.35);
+        case "processing": return 0.42 + 0.07 * Math.sin(t * 2.0);
+        case "connecting": {
+            const budzenie = Math.min(0.5, (now - stanOd) / 6000);
+            return 0.16 + budzenie + 0.05 * Math.sin(t * 1.0);
+        }
+        case "success":
+        case "update":     return 1.05;
+        case "error":      return 0.85 + 0.25 * Math.sin(t * 6.0)
+                                  + (Math.random() - 0.5) * 0.12;
+        default:           return 0;
+    }
+}
+
+function updateAnimation() {
+    const now = performance.now();
+    const t = now * 0.001;
+    const dt = Math.min(0.05, ostatniCzas ? (now - ostatniCzas) / 1000 : 0.016);
+    ostatniCzas = now;
+
+    if (DEMO) demoTick(t);
+
+    // Poziom audio jak w oryginale; zachowanie per stan też:
+    // listening/responding reagują na głos, processing wolny puls,
+    // error szybki, connecting bardzo wolny, success stała jasność,
+    // update szybki puls.
+    const audioLevel = (GLaSSISTOverlay.level ?? processAudioLevel(audioData));
+    let poziom = 0, jasnosc = 1;
+    switch (currentState) {
+        case "listening":
+        case "responding":
+            poziom = audioLevel;
+            jasnosc = 0.7 + audioLevel * 0.3;
+            break;
+        case "processing":
+            jasnosc = 0.6 + 0.4 * Math.sin(t * 2.0);
+            break;
+        case "error":
+            jasnosc = 0.6 + 0.4 * Math.sin(t * 6.0);
+            break;
+        case "connecting":
+            jasnosc = (0.6 + 0.4 * Math.sin(t * 1.0)) * 0.75;
+            break;
+        case "success":
+            poziom = 0.8;
+            jasnosc = 0.7 + 0.8 * 0.3;
+            break;
+        case "update":
+            jasnosc = 0.6 + 0.4 * Math.sin(t * 4.5);
+            break;
+        default:
+            jasnosc = 0;
+    }
+
+    // Akcent głosu w listening wyrzuca cząsteczki duszy.
+    const akcent = currentState === "listening" &&
+                   audioLevel - poziomPoprzedni > CFG.progAkcentu;
+    poziomPoprzedni = audioLevel;
+
+    // Macki wirują tylko w processing; po wyjściu ze stanu kąt zostaje,
+    // więc nie ma skoku geometrii.
+    if (currentState === "processing") {
+        katWirowania += CFG.wirowanieProcessing * dt;
+    }
+
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    if (currentState === "hidden") return;
+
+    const dostepnaH = DEMO ? H - demoPanelH : H;
+    const cx = W / 2, cy = dostepnaH / 2;
+    const baza = Math.min(W, dostepnaH);
+    const audioStan = currentState === "listening" || currentState === "responding";
+    const zywa = audioStan ? 0.7 + poziom * 1.1
+              : currentState === "error" ? 1.5
+              : currentState === "connecting" ? 0.4 : 0.8;
+
+    // Wejście po wake wordzie: plama wyrasta z ciemności w ~220 ms.
+    const wejscie = Math.min(1, (now - stanOd) / CFG.wejscieMs);
+    const skalaWejscia = 0.82 + 0.18 * (1 - Math.pow(1 - wejscie, 3));
+
+    const R = baza * CFG.rozmiarPlamy * skalaWejscia
+            * (1 + (audioStan ? poziom * CFG.pulsAudio : 0)
+                 + (currentState === "success" ? 0.04 : 0));
+    const kolor = stateColors[currentState] || "#ffffff";
+    const blysk = Math.max(0, 1 - (now - blyskOd) / CFG.blyskMs);
+
+    ctx.save();
+    ctx.globalAlpha = wejscie;
+
+    // Miękka ciemna poświata dookoła: pustka pochłania światło tła.
+    const halo = ctx.createRadialGradient(cx, cy, R * 0.4, cx, cy, R * 2.1);
+    halo.addColorStop(0, "rgba(4,5,9," + (0.55 * jasnosc) + ")");
+    halo.addColorStop(0.55, "rgba(4,5,9," + (0.28 * jasnosc) + ")");
+    halo.addColorStop(1, "rgba(4,5,9,0)");
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(cx, cy, R * 2.1, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Macki pod plamą, żeby nasady znikały w ciemności.
+    ctx.fillStyle = "rgba(6,7,12," + (0.88 * Math.max(0.55, jasnosc)) + ")";
+    for (const m of macki) rysujMacke(ctx, m, cx, cy, R, t, zywa, poziom);
+
+    // Plama pustki.
+    sciezkaPlamy(ctx, cx, cy, R, t, zywa);
+    ctx.fillStyle = "rgba(5,6,10,0.94)";
+    ctx.fill();
+
+    // Krawędź plamy świeci kolorem stanu; rozbłysk dokłada grubości.
+    ctx.strokeStyle = kolor;
+    ctx.globalAlpha = wejscie * Math.min(1, (0.35 + 0.55 * jasnosc + blysk * 0.5));
+    ctx.lineWidth = Math.max(1, baza * 0.0035) * (1 + blysk * 1.6);
+    ctx.shadowColor = kolor;
+    ctx.shadowBlur = R * (0.10 + blysk * 0.30) * jasnosc;
+    sciezkaPlamy(ctx, cx, cy, R, t, zywa);
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+    ctx.globalAlpha = wejscie;
+
+    // Oczy.
+    const otwarcie = otwarcieOczu(t, poziom, now);
+    rysujOko(ctx, cx, cy, R, -1, otwarcie, kolor, jasnosc, blysk);
+    rysujOko(ctx, cx, cy, R, 1, otwarcie, kolor, jasnosc, blysk);
+
+    // Cząsteczki duszy na wierzchu.
+    aktualizujCzasteczki(dt, cx, cy, R, poziom, akcent);
+    rysujCzasteczki(ctx, kolor, Math.max(0.4, jasnosc));
+
+    ctx.restore();
+}
+
+/* ---------- Pętla animacji (jak w oryginale, z łaską dla Linux/WebKitGTK) ---------- */
+function animate() {
+    if (!isAnimating) return;
+    if (hiddenSince !== null) {
+        if (currentState !== "hidden") {
+            hiddenSince = null;
+        } else if (performance.now() - hiddenSince > 1500) {
+            hiddenSince = null;
+            isAnimating = false;
+            animationFrameId = null;
+            clearCanvas();
+            return;
+        }
+    }
+    animationFrameId = requestAnimationFrame(animate);
+    updateAnimation();
+}
+
+function startAnimation() {
+    if (isAnimating) return;
+    isAnimating = true;
+    if (currentState !== "hidden") {
+        if (currentState === "error") showErrorText(errorMessage);
+        else if (currentState === "success") showSuccessText(successMessage, "#4caf50");
+        else if (currentState === "connecting") showSuccessText(successMessage, "#ffeb3b");
+    }
+    animate();
+}
+
+function stopAnimation() {
+    if (!isAnimating) return;
+    hideErrorText();
+    hideSuccessText();
+    // Linux/WebKitGTK nie prezentuje klatki wyrenderowanej synchronicznie
+    // po cancelAnimationFrame — poprzedni stan zostaje zamrożony na ekranie.
+    // Pętla żyje więc jeszcze chwilę, rysując przezroczyste klatki.
+    if (navigator.userAgent.includes("Linux")) {
+        hiddenSince = performance.now();
+        return;
+    }
+    isAnimating = false;
+    if (animationFrameId) {
+        cancelAnimationFrame(animationFrameId);
+        animationFrameId = null;
+    }
+    clearCanvas();
+}
+
+/* ---------- Teksty (jak w oryginale) ---------- */
+function showErrorText(message) {
+    const el = document.getElementById("errorText");
+    if (el && message) {
+        el.textContent = message;
+        el.style.display = "block";
+    }
+}
+function hideErrorText() {
+    document.getElementById("errorText").style.display = "none";
+}
+function showSuccessText(message, color) {
+    const el = document.getElementById("successText");
+    if (el && message) {
+        el.textContent = message;
+        el.style.color = color || "#4caf50";
+        el.style.textShadow = "0 0 10px " + (color || "#4caf50") + "88";
+        el.style.display = "block";
+    }
+}
+function hideSuccessText() {
+    document.getElementById("successText").style.display = "none";
+}
+function showResponseText(text) {
+    if (!responseTextEnabled || !text) return;
+    const el = document.getElementById("responseText");
+    if (responseTextTimeout) clearTimeout(responseTextTimeout);
+    el.textContent = text;
+    el.style.display = "block";
+    currentResponseText = text;
+    // Tekst zostaje do końca animacji (stan hidden) — bez własnego timeoutu.
+}
+function hideResponseText() {
+    document.getElementById("responseText").style.display = "none";
+    currentResponseText = "";
+    if (responseTextTimeout) {
+        clearTimeout(responseTextTimeout);
+        responseTextTimeout = null;
+    }
+}
+
+/* ---------- Zmiana stanu (jak w oryginale) ---------- */
+function changeState(newState, data) {
+    data = data || {};
+    if (currentState === newState && !data?.errorMessage && !data?.successMessage) return;
+
+    hideErrorText();
+    hideSuccessText();
+    if (newState === "hidden") hideResponseText();
+
+    audioBuffer = [];               // reset bufora wygładzania
+    poziomPoprzedni = 0;
+    currentState = newState;
+    stanOd = performance.now();
+
+    if (newState === "error" && data.errorMessage) errorMessage = data.errorMessage;
+    if ((newState === "success" || newState === "connecting" || newState === "update") &&
+        data.successMessage) {
+        successMessage = data.successMessage;
+    }
+    if (newState === "success" || newState === "update") blyskOd = performance.now();
+
+    if (newState === "hidden") {
+        stopAnimation();
+        if (DEMO) demoOdswiez();
+        return;
+    }
+
+    if (newState === "error") showErrorText(errorMessage);
+    else if (newState === "success") showSuccessText(successMessage, "#4caf50");
+    else if (newState === "connecting") showSuccessText(successMessage, "#ffeb3b");
+    else if (newState === "update") showSuccessText(successMessage, "#00e5ff");
+
+    if (!isAnimating) startAnimation();
+    if (DEMO) demoOdswiez();
+}
+
+/* ---------- WebSocket (jak w oryginale) ---------- */
+function initWebSocket() {
+  GLaSSISTOverlay.fitArtwork(0.7);
+  GLaSSISTOverlay.connect(packet => {
+    if (packet.type === 'state_change' && packet.state !== 'responding') hideResponseText();
+    handleWebSocketMessage(packet);
+  }, () => currentState);
+}
+
+function handleWebSocketMessage(data) {
+    switch (data.type) {
+        case "state_change":
+            changeState(data.state, data);
+            break;
+        case "audio_data":
+            audioData = data.fft || [];
+            break;
+        case "response_text":
+            if (responseTextEnabled) showResponseText(data.text);
+            break;
+        case "pong":
+            break;
+        default:
+            console.log("Unknown message:", data);
+    }
+}
+
+
+
+/* =====================================================================
+   Demo (?demo=1): panel testowy + symulacja głosu, bez WebSocketa.
+   Bez parametru nic z tego się nie wykonuje.
+   ===================================================================== */
+let demoPrzyciski = {};
+let demoGlos = true;
+let demoObwiednia = 0, demoCel = 0, demoNastepnaSylaba = 0;
+
+function demoTick(t) {
+    // Symulacja mowy: obwiednia skacze sylabami, FFT opada z częstotliwością.
+    // Kształt binów jak z serwera; całość skalowana obwiednią, żeby w demo
+    // było widać oddech sceny (serwer normalizuje per próbka do max=1).
+    if (!demoGlos) { audioData = new Array(32).fill(0.02); return; }
+    if (t > demoNastepnaSylaba) {
+        demoNastepnaSylaba = t + 0.09 + Math.random() * 0.16;
+        demoCel = Math.random() < 0.22 ? 0.04 : 0.35 + Math.random() * 0.65;
+    }
+    demoObwiednia += (demoCel - demoObwiednia) * 0.45;
+    const fft = [];
+    let max = 0;
+    for (let i = 0; i < 32; i++) {
+        const v = demoObwiednia * Math.exp(-i / 9) *
+                  (0.75 + 0.25 * Math.sin(t * 17 + i * 1.7)) *
+                  (0.85 + Math.random() * 0.3);
+        fft.push(v);
+        if (v > max) max = v;
+    }
+    audioData = max > 0 ? fft.map(v => v / max * demoObwiednia) : fft;
+}
+
+function demoOdswiez() {
+    for (const name in demoPrzyciski) {
+        demoPrzyciski[name].setAttribute("aria-pressed",
+            name === currentState ? "true" : "false");
+    }
+}
+
+function initDemo() {
+    document.body.classList.add("demo");
+    const panel = document.createElement("div");
+    panel.id = "demoPanel";
+
+    const wiersz1 = document.createElement("div");
+    wiersz1.className = "row";
+    const etykieta = document.createElement("span");
+    etykieta.className = "label";
+    etykieta.textContent = "Hollow Knight — demo";
+    wiersz1.appendChild(etykieta);
+
+    const komunikaty = {
+        error:      { errorMessage: "Błąd połączenia z serwerem" },
+        success:    { successMessage: "Połączenie udane" },
+        connecting: { successMessage: "Łączenie…" },
+        update:     { successMessage: "Dostępna nowa wersja" }
+    };
+    for (const name of ["hidden", "listening", "processing", "responding",
+                        "connecting", "success", "error", "update"]) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = name;
+        b.setAttribute("aria-pressed", "false");
+        b.addEventListener("click", () => {
+            changeState(name, komunikaty[name] || {});
+            if (name === "responding") {
+                showResponseText("Jutro o 7:00 masz spotkanie zespołu SOC.");
+            }
+        });
+        demoPrzyciski[name] = b;
+        wiersz1.appendChild(b);
+    }
+    panel.appendChild(wiersz1);
+
+    const wiersz2 = document.createElement("div");
+    wiersz2.className = "row";
+    const label = document.createElement("label");
+    label.className = "voice";
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = true;
+    checkbox.addEventListener("change", () => { demoGlos = checkbox.checked; });
+    label.appendChild(checkbox);
+    label.appendChild(document.createTextNode("symulacja głosu"));
+    wiersz2.appendChild(label);
+
+    for (const [nazwa, klasa] of [["tło ciemne", ""], ["tło jasne", "light"],
+                                  ["szachownica", "checker"]]) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = nazwa;
+        b.addEventListener("click", () => {
+            document.body.classList.remove("light", "checker");
+            if (klasa) document.body.classList.add(klasa);
+        });
+        wiersz2.appendChild(b);
+    }
+    panel.appendChild(wiersz2);
+    document.body.appendChild(panel);
+    demoPanelH = panel.offsetHeight;
+    window.addEventListener("resize", () => { demoPanelH = panel.offsetHeight; });
+
+    changeState("listening");
+}
+
+window.addEventListener("load", function () {
+    resize();
+    if (DEMO) {
+        initDemo();
+    } else {
+        initWebSocket();
+    }
+});
+</script>
+</body>
+</html>

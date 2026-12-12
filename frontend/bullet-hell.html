@@ -1,0 +1,738 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>Bullet Hell — GLaSSIST</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { background:transparent; overflow:hidden; }
+  body { -webkit-app-region:drag; font-family:'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+  body.demo { background:#0b0b10; }
+  #container { width:100vw; height:100vh; position:relative; background:transparent; }
+  #canvas { display:block; width:100%; height:100%; background:transparent; image-rendering:pixelated; }
+
+  /* Teksty 1:1 z oryginalnego frontendu GLaSSIST */
+  #errorText {
+    position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+    color:#f44336; font-size:14px; font-weight:bold; text-align:center;
+    text-shadow:0 0 10px rgba(244,67,54,.8); pointer-events:none; z-index:1000;
+    display:none; max-width:280px; line-height:1.4; background:rgba(0,0,0,.7);
+    padding:10px 15px; border-radius:8px; border:1px solid #f44336;
+    animation:pulse-error .7s infinite alternate ease-in-out;
+  }
+  #successText {
+    position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+    color:#4caf50; font-size:14px; font-weight:bold; text-align:center;
+    text-shadow:0 0 10px rgba(76,175,80,.8); pointer-events:none; z-index:1000;
+    display:none; max-width:280px; line-height:1.4; background:rgba(0,0,0,.7);
+    padding:10px 15px; border-radius:8px; border:1px solid #4caf50;
+  }
+  #responseText {
+    position:absolute; bottom:20%; left:50%; transform:translateX(-50%);
+    color:#2196f3; font-size:16px; font-weight:500; text-align:center;
+    text-shadow:0 0 10px rgba(33,150,243,.8); pointer-events:none; z-index:1000;
+    display:none; max-width:80%; line-height:1.5; background:rgba(0,0,0,.8);
+    padding:15px 20px; border-radius:12px; border:1px solid #2196f3;
+    animation:typewriter .8s ease-out;
+  }
+  @keyframes pulse-error {
+    from { opacity:.8; text-shadow:0 0 10px rgba(244,67,54,.8); }
+    to   { opacity:1;  text-shadow:0 0 20px rgba(244,67,54,1); }
+  }
+  @keyframes typewriter {
+    from { opacity:0; transform:translateX(-50%) scale(.9); }
+    to   { opacity:1; transform:translateX(-50%) scale(1); }
+  }
+
+  /* Panel testowy tylko pod ?demo=1 */
+  #demo {
+    position:fixed; left:10px; bottom:10px; z-index:2000; display:none;
+    background:rgba(10,10,16,.92); border:2px solid #fff; color:#fff;
+    padding:10px; font-family:ui-monospace, Consolas, monospace; font-size:12px;
+    max-width:min(92vw, 430px);
+  }
+  #demo .row { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px; align-items:center; }
+  #demo button {
+    min-height:36px; padding:6px 10px; background:#000; color:#f7941d;
+    border:2px solid #f7941d; font:inherit; cursor:pointer;
+  }
+  #demo button.on { background:#f7941d; color:#000; }
+  #demo label { display:flex; align-items:center; gap:6px; min-height:36px; }
+  #demo input[type="range"] { width:130px; }
+</style>
+</head>
+<body>
+<div id="container">
+  <canvas id="canvas"></canvas>
+  <div id="errorText"></div>
+  <div id="successText"></div>
+  <div id="responseText"></div>
+</div>
+
+<div id="demo">
+  <div class="row" id="demoStates"></div>
+  <div class="row">
+    <label>Głos <input type="range" id="demoVoice" min="0" max="100" value="45"></label>
+    <label><input type="checkbox" id="demoSim" checked> symuluj mowę</label>
+  </div>
+</div>
+
+<script src="theme-runtime.js"></script>
+<script>
+'use strict';
+/* Motyw Undertale dla nakładki GLaSSIST.
+   Protokół identyczny z oryginalnym frontendem:
+   - WebSocket ws://localhost:<port>, port z hasha #animation_port, domyślnie 8765
+   - serwer -> klient: state_change / audio_data (fft, 32 biny) / response_text / pong
+   - klient -> serwer: ready, ping co 30 s, klik w stanie hidden = activate_voice_command
+   - stany: hidden, listening, processing, responding, connecting, success, error, update
+   Podgląd bez serwera: dopisz ?demo=1 do adresu. */
+
+const DEMO = new URLSearchParams(location.search).get('demo') === '1';
+
+let currentState = 'hidden';
+let audioData = [];
+let isAnimating = false;
+let animationFrameId = null;
+let errorMessage = '';
+let successMessage = '';
+let responseTextEnabled = true;
+let currentResponseText = '';
+let responseTextTimeout = null;
+let hiddenSince = null;
+let stateSince = performance.now();
+
+// Kolory stanów 1:1 z oryginału
+const stateColors = {
+  hidden:     '#000000',
+  listening:  '#4fc3f7',
+  processing: '#ff9800',
+  responding: '#9c27b0',
+  error:      '#f44336',
+  success:    '#4caf50',
+  connecting: '#ffeb3b',
+  update:     '#00e5ff'
+};
+
+/* ---------- normalizacja audio: identyczna logika jak w oryginale ---------- */
+let audioBuffer = [];
+const AUDIO_BUFFER_SIZE = 5;
+let audioBaseline = 0.15;
+let audioMax = 0.5;
+let audioHistory = [];
+const HISTORY_SIZE = 100;
+
+function normalizeAudioLevel(rawLevel) {
+  const cappedLevel = Math.min(rawLevel, audioMax);
+  const range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+  if (cappedLevel < audioBaseline) {
+    return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  }
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+
+function processAudioLevel(data) {
+  if (!data || data.length === 0) return 0;
+  let avgLevel = 0, count = 0;
+  const relevantRange = Math.min(data.length, 20);
+  for (let i = 0; i < relevantRange; i++) {
+    const weight = (relevantRange - i) / relevantRange;
+    avgLevel += data[i] * weight;
+    count += weight;
+  }
+  if (count <= 0) return 0;
+  const rawLevel = avgLevel / count;
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+  if (audioHistory.length > 10) {
+    const sortedHistory = [...audioHistory].sort((a, b) => a - b);
+    const baselineIndex = Math.floor(sortedHistory.length * 0.15);
+    const maxIndex = Math.floor(sortedHistory.length * 0.9);
+    audioBaseline = audioBaseline * 0.9 + sortedHistory[baselineIndex] * 0.1;
+    audioMax = audioMax * 0.9 + sortedHistory[maxIndex] * 0.1;
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+  const normalizedLevel = normalizeAudioLevel(rawLevel);
+  audioBuffer.push(normalizedLevel);
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+  let smoothedLevel = 0;
+  for (let i = 0; i < audioBuffer.length; i++) smoothedLevel += audioBuffer[i];
+  smoothedLevel /= audioBuffer.length;
+  return smoothedLevel;
+}
+
+/* ---------- konfiguracja motywu ---------- */
+const CFG = {
+  // logiczny kwadrat sceny; rysowany w niskiej rozdzielczości i skalowany pikselowo
+  scena: 240,
+  // prostokątna ramka walki jak w grze (pozycja i rozmiar w jednostkach sceny)
+  ramka: { x: 30, y: 28, w: 180, h: 132, grubosc: 5 },
+  // rozmiar piksela serca w spoczynku; serce rośnie krokami piksela z głosem
+  pikselSerca: 4,
+  // czas „rysowania się" ramki przy wejściu w stan (sekundy)
+  wejscie: 0.2,
+  // czas pełnego obrysowania ramki w stanie connecting (sekundy)
+  rysowanieRamki: 2.4,
+  // promień, w którym pociski przy processing omijają serce
+  omijanieSerca: 42,
+  // maksymalna liczba pocisków naraz
+  maxPociskow: 220
+};
+const W = CFG.scena, H = CFG.scena;
+const BOX = CFG.ramka;
+const CX = BOX.x + BOX.w / 2, CY = BOX.y + BOX.h / 2;
+
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const scene = document.createElement('canvas');
+scene.width = W; scene.height = H;
+const g = scene.getContext('2d');
+g.imageSmoothingEnabled = false;
+
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.round(window.innerWidth * dpr);
+  canvas.height = Math.round(window.innerHeight * dpr);
+}
+window.addEventListener('resize', resize);
+resize();
+
+// Dusza: bitmapa serca
+const HEART = [
+  '.XXXX...XXXX.',
+  'XXXXXX.XXXXXX',
+  'XXXXXXXXXXXXX',
+  'XXXXXXXXXXXXX',
+  '.XXXXXXXXXXX.',
+  '.XXXXXXXXXXX.',
+  '..XXXXXXXXX..',
+  '..XXXXXXXXX..',
+  '...XXXXXXX...',
+  '...XXXXXXX...',
+  '....XXXXX....',
+  '....XXXXX....',
+  '.....XXX.....',
+  '......X......'
+];
+const HEART_W = 13, HEART_H = HEART.length;
+
+function drawHeart(cx, cy, px, color, split) {
+  // split > 0: dusza pęka na dwie połowy (error)
+  const x0 = Math.round(cx - HEART_W * px / 2);
+  const y0 = Math.round(cy - HEART_H * px / 2);
+  g.fillStyle = color;
+  for (let r = 0; r < HEART_H; r++) {
+    for (let c = 0; c < HEART_W; c++) {
+      if (HEART[r][c] !== 'X') continue;
+      let dx = 0, dy = 0;
+      if (split > 0) {
+        const left = c < HEART_W / 2;
+        dx = (left ? -1 : 1) * split;
+        dy = split * (left ? 0.35 : 0.7);
+        // poszarpana linia pęknięcia
+        if (Math.abs(c - HEART_W / 2) < 1 && (r % 3 === 0)) continue;
+      }
+      g.fillRect(x0 + c * px + dx, y0 + r * px + dy, px, px);
+    }
+  }
+  // błysk na lewym płacie
+  if (split === 0) {
+    g.fillStyle = 'rgba(255,255,255,.85)';
+    g.fillRect(x0 + 2 * px, y0 + 1 * px, px, px);
+    g.fillRect(x0 + 1 * px, y0 + 2 * px, px, px);
+  }
+}
+
+function drawPellet(x, y, r, color) {
+  g.fillStyle = color || '#ffffff';
+  g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#000';
+  g.beginPath(); g.arc(x, y, Math.max(1, r * 0.35), 0, Math.PI * 2); g.fill();
+}
+
+function drawBone(x, y, len, angle) {
+  g.save();
+  g.translate(x, y); g.rotate(angle);
+  g.fillStyle = '#ffffff';
+  g.fillRect(-2, -len / 2, 4, len);
+  for (const s of [-1, 1]) {
+    g.beginPath(); g.arc(-3, s * len / 2, 4, 0, Math.PI * 2); g.fill();
+    g.beginPath(); g.arc(3, s * len / 2, 4, 0, Math.PI * 2); g.fill();
+  }
+  g.restore();
+}
+
+function drawSparkle(x, y, s, color) {
+  g.fillStyle = color;
+  g.fillRect(x - s, y - 1, s * 2, 2);
+  g.fillRect(x - 1, y - s, 2, s * 2);
+}
+
+/* Pociski bullet-hell */
+let bullets = [];
+let waves = [];          // fale rozchodzące się z ramki przy responding
+let waveTimer = 0;
+let spawnTimer = 0;
+let prevLevel = 0;
+let accent = 0;          // 0..1, gaśnie; rośnie na skoku poziomu głosu
+let spiralAngle = 0;
+let heartX = CX, heartY = CY;   // pozycja serca z poprzedniej klatki (omijanie pocisków)
+
+function spawnBullet(x, y, vx, vy, kind) {
+  if (bullets.length > CFG.maxPociskow) return;
+  bullets.push({ x, y, vx, vy, kind: kind || 'pellet', life: 0, rot: Math.random() * Math.PI });
+}
+
+function updateBullets(dt, t, level) {
+  spawnTimer -= dt;
+  const inBox = (x, y) => x > BOX.x - 14 && x < BOX.x + BOX.w + 14 && y > BOX.y - 14 && y < BOX.y + BOX.h + 14;
+
+  if (currentState === 'processing' && spawnTimer <= 0) {
+    // bullet hell: spirala kropek i kresek + co jakiś czas kość z góry/dołu;
+    // pociski skręcają, żeby ominąć serce (patrz niżej)
+    spawnTimer = 0.16;
+    spiralAngle += 0.55;
+    for (let k = 0; k < 2; k++) {
+      const a = spiralAngle + k * Math.PI;
+      spawnBullet(CX + Math.cos(a) * 80, CY + Math.sin(a) * 56,
+                  -Math.cos(a) * 30, -Math.sin(a) * 30, k === 0 ? 'pellet' : 'dash');
+    }
+    if (Math.random() < 0.22) {
+      const fromTop = Math.random() < 0.5;
+      spawnBullet(BOX.x + 18 + Math.random() * (BOX.w - 36),
+                  fromTop ? BOX.y + 4 : BOX.y + BOX.h - 4,
+                  (Math.random() - 0.5) * 14, (fromTop ? 1 : -1) * 34, 'bone');
+    }
+  } else if (currentState === 'listening' && spawnTimer <= 0) {
+    // spokojne pociski dryfują po obwodzie, szybciej gdy mówisz
+    spawnTimer = 0.5 - level * 0.32;
+    const a = Math.random() * Math.PI * 2;
+    spawnBullet(CX + Math.cos(a) * 70, CY + Math.sin(a) * 60,
+                -Math.cos(a) * (6 + level * 16), -Math.sin(a) * (6 + level * 16), 'pellet');
+  } else if (currentState === 'responding' && spawnTimer <= 0) {
+    // fale pocisków na zewnątrz, w rytm głosu asystenta
+    spawnTimer = 0.34 - level * 0.2;
+    const n = 6;
+    for (let k = 0; k < n; k++) {
+      const a = (k / n) * Math.PI * 2 + t * 0.7;
+      spawnBullet(CX + Math.cos(a) * 20, CY + Math.sin(a) * 20,
+                  Math.cos(a) * (16 + level * 30), Math.sin(a) * (16 + level * 30), 'pellet');
+    }
+  } else if ((currentState === 'success' || currentState === 'update') && spawnTimer <= 0) {
+    spawnTimer = 0.12;
+    spawnBullet(BOX.x + 10 + Math.random() * (BOX.w - 20), BOX.y + BOX.h - 6,
+                (Math.random() - 0.5) * 10, -(18 + Math.random() * 22), 'spark');
+  }
+
+  // akcent głosu: krótki pierścień pocisków
+  if (accent > 0.75 && (currentState === 'listening' || currentState === 'responding')) {
+    for (let k = 0; k < 10; k++) {
+      const a = (k / 10) * Math.PI * 2;
+      spawnBullet(CX + Math.cos(a) * 24, CY + Math.sin(a) * 24,
+                  Math.cos(a) * 42, Math.sin(a) * 42, 'pellet');
+    }
+    accent = 0.4;
+  }
+
+  bullets = bullets.filter(b => {
+    b.life += dt;
+    if (currentState === 'processing') {
+      // pocisk blisko serca skręca stycznie i je omija, jak w bullet hellu
+      const dx = b.x - heartX, dy = b.y - heartY;
+      const d = Math.hypot(dx, dy);
+      if (d > 0.01 && d < CFG.omijanieSerca) {
+        const push = (1 - d / CFG.omijanieSerca) * 150 * dt;
+        b.vx += (-dy / d) * push + (dx / d) * push * 0.35;
+        b.vy += (dx / d) * push + (dy / d) * push * 0.35;
+      }
+    }
+    b.x += b.vx * dt; b.y += b.vy * dt;
+    b.rot += dt * 2.2;
+    return b.life < 4 && inBox(b.x, b.y);
+  });
+
+  // responding: fale prostokątów rozchodzące się z ramki, gęściej przy głośnym głosie
+  waveTimer -= dt;
+  if (currentState === 'responding' && waveTimer <= 0) {
+    waveTimer = 0.55 - level * 0.3;
+    waves.push({ life: 0 });
+  }
+  waves = waves.filter(w => (w.life += dt) < 0.9);
+}
+
+/* Przyciski FIGHT / ACT / ITEM / MERCY jak w UI walki */
+const BUTTONS = ['FIGHT', 'ACT', 'ITEM', 'MERCY'];
+const ACTIVE_BTN = { responding: 0, listening: 1, processing: 2, update: 2, success: 3 };
+
+function drawButtons(t) {
+  const bw = 48, bh = 24, gap = 6;
+  const total = bw * 4 + gap * 3;
+  const x0 = (W - total) / 2, y = 198;
+  const active = ACTIVE_BTN[currentState];
+  g.font = 'bold 10px ui-monospace, Consolas, monospace';
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  BUTTONS.forEach((label, i) => {
+    const x = x0 + i * (bw + gap);
+    const on = i === active;
+    const flicker = currentState === 'error' && Math.sin(t * 24 + i * 2) > 0.4;
+    g.fillStyle = on ? '#f7941d' : '#000000';
+    g.fillRect(x, y, bw, bh);
+    g.strokeStyle = flicker ? '#f44336' : '#f7941d';
+    g.lineWidth = 3;
+    g.strokeRect(x + 1.5, y + 1.5, bw - 3, bh - 3);
+    g.fillStyle = on ? '#000000' : '#f7941d';
+    g.fillText(label, x + bw / 2 + (on ? 5 : 0), y + bh / 2 + 1);
+    if (on) drawHeart(x + 11, y + bh / 2, 1, '#000000', 0);
+  });
+}
+
+function drawScene(t, level, intensity) {
+  g.clearRect(0, 0, W, H);
+  if (currentState === 'hidden') return;
+  const color = stateColors[currentState] || '#ffffff';
+  const age = (performance.now() - stateSince) / 1000;
+
+  // wejście: ramka „rysuje się" od środka w ~200 ms
+  const enter = Math.min(1, age / CFG.wejscie);
+  const bw = BOX.w * enter, bh = BOX.h * enter;
+  const bx = CX - bw / 2, by = CY - bh / 2;
+
+  // wnętrze ramki
+  g.fillStyle = 'rgba(0,0,0,.92)';
+  g.fillRect(bx, by, bw, bh);
+
+  // pociski przycięte do ramki
+  g.save();
+  g.beginPath(); g.rect(bx + 3, by + 3, bw - 6, bh - 6); g.clip();
+  for (const b of bullets) {
+    const fade = Math.min(1, b.life * 5);
+    g.globalAlpha = fade;
+    if (b.kind === 'bone') drawBone(b.x, b.y, 30, b.rot);
+    else if (b.kind === 'spark') drawSparkle(b.x, b.y, 4, color);
+    else if (b.kind === 'dash') {
+      // biała kreska ustawiona wzdłuż toru lotu
+      const a = Math.atan2(b.vy, b.vx);
+      g.save(); g.translate(b.x, b.y); g.rotate(a);
+      g.fillStyle = '#ffffff'; g.fillRect(-6, -2, 12, 4);
+      g.restore();
+    }
+    else drawPellet(b.x, b.y, 4, currentState === 'processing' ? '#ffffff' : color);
+  }
+  g.globalAlpha = 1;
+  g.restore();
+
+  // fale z ramki przy responding: prostokąty rosną na zewnątrz i gasną
+  for (const w of waves) {
+    const p = w.life / 0.9;
+    g.globalAlpha = (1 - p) * (0.25 + level * 0.55);
+    g.strokeStyle = color; g.lineWidth = 3;
+    const grow = p * 26;
+    g.strokeRect(bx - grow, by - grow, bw + grow * 2, bh + grow * 2);
+  }
+  g.globalAlpha = 1;
+
+  // success/update: rozbłysk koloru stanu na wejściu, potem serce całe i jasne
+  if (currentState === 'success' || currentState === 'update') {
+    g.globalAlpha = Math.max(0, 0.55 - age * 0.8);
+    g.fillStyle = color;
+    g.fillRect(bx, by, bw, bh);
+    g.globalAlpha = 1;
+  }
+
+  // ramka; przy error glitchuje na boki, przy listening świeci z głosem
+  const glitch = currentState === 'error' ? Math.round(Math.sin(t * 40) * 2) : 0;
+  if (currentState === 'listening') {
+    g.globalAlpha = 0.15 + level * 0.5;
+    g.strokeStyle = color; g.lineWidth = 11;
+    g.strokeRect(bx + 2.5, by + 2.5, bw - 5, bh - 5);
+    g.globalAlpha = 1;
+  }
+  g.strokeStyle = currentState === 'error' ? '#f44336'
+                : currentState === 'connecting' ? 'rgba(255,255,255,.35)' : '#ffffff';
+  g.lineWidth = BOX.grubosc;
+  g.strokeRect(bx + 2.5 + glitch, by + 2.5, bw - 5, bh - 5);
+  if (currentState === 'connecting') {
+    // ramka rysuje się powoli: jasny obrys idzie po obwodzie
+    const per = 2 * (bw + bh);
+    const drawn = ((age % CFG.rysowanieRamki) / CFG.rysowanieRamki) * per;
+    g.strokeStyle = color; g.lineWidth = BOX.grubosc;
+    g.setLineDash([drawn, per]);
+    g.strokeRect(bx + 2.5, by + 2.5, bw - 5, bh - 5);
+    g.setLineDash([]);
+  }
+
+  /* dusza: lekko unosi się i pulsuje, kolor przechodzi w kolor stanu */
+  let hx = CX, hy = CY + Math.sin(t * 2.4) * 3, px = CFG.pikselSerca, split = 0;
+  if (currentState === 'listening') {
+    px = CFG.pikselSerca + Math.round(level * 1.6);   // pulsuje z głosem, krokami piksela
+    hx += Math.round((level - 0.35) * 30);            // przesuwa się za poziomem głosu
+  } else if (currentState === 'responding') {
+    px = CFG.pikselSerca + Math.round(level * 2.2);   // mocny puls z głosem asystenta
+    hy += Math.sin(t * 6) * level * 3;
+  } else if (currentState === 'processing') {
+    // dusza sama unika pocisków: ósemka
+    hx += Math.sin(t * 2.1) * 40;
+    hy = CY + Math.sin(t * 4.2) * 22;
+  } else if (currentState === 'connecting') {
+    px = 3 + (Math.sin(t * 2) > 0 ? 1 : 0);     // mała, przygaszona, spokojny puls
+  } else if (currentState === 'success') {
+    hy -= Math.abs(Math.sin(Math.min(age, 1.2) * Math.PI * 2.2)) * 16;  // podskoki
+    px = CFG.pikselSerca + 1;
+  } else if (currentState === 'error') {
+    hx += Math.round(Math.sin(t * 46) * 2);      // drżenie
+    split = Math.min(7, age * 14);               // serce pęka na dwie połowy
+  } else if (currentState === 'update') {
+    hy += Math.sin(t * 5) * 4;
+    px = CFG.pikselSerca + (Math.sin(t * 9) > 0.3 ? 1 : 0);
+  }
+  heartX = hx; heartY = hy;
+  // poświata w kolorze stanu
+  g.globalAlpha = 0.16 + intensity * 0.22;
+  g.fillStyle = color;
+  g.beginPath(); g.arc(hx, hy, 34 + level * 14, 0, Math.PI * 2); g.fill();
+  g.globalAlpha = currentState === 'connecting' ? 0.55 : 1;
+  drawHeart(hx, hy, px, color, split);
+  g.globalAlpha = 1;
+
+  // connecting: trzy kropki pod duszą
+  if (currentState === 'connecting') {
+    for (let i = 0; i < 3; i++) {
+      g.fillStyle = Math.floor(t * 2) % 3 === i ? color : 'rgba(255,255,255,.35)';
+      g.fillRect(CX - 14 + i * 12, CY + 34, 6, 6);
+    }
+  }
+
+  /* pasek HP = poziom głosu, diegetycznie */
+  const hpY = 182;
+  g.font = 'bold 10px ui-monospace, Consolas, monospace';
+  g.textAlign = 'left'; g.textBaseline = 'middle';
+  g.fillStyle = '#ffffff';
+  g.fillText('LV 1', 15, hpY + 4);
+  g.fillText('HP', 58, hpY + 4);
+  g.fillStyle = '#7a1f1f';
+  g.fillRect(78, hpY, 70, 9);
+  g.fillStyle = '#f7d117';
+  g.fillRect(78, hpY, Math.round(70 * Math.max(0.04, intensity)), 9);
+  g.fillStyle = '#ffffff';
+  g.fillText(currentState.toUpperCase(), 156, hpY + 4);
+
+  drawButtons(t);
+}
+
+function present() {
+  const cw = canvas.width, ch = canvas.height;
+  ctx.clearRect(0, 0, cw, ch);
+  const scale = Math.min(cw, ch) / W;
+  const size = W * scale;
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(scene, (cw - size) / 2, (ch - size) / 2, size, size);
+}
+
+/* ---------- pętla animacji (start/stop jak w oryginale) ---------- */
+let lastFrame = performance.now();
+
+function animate() {
+  if (!isAnimating) return;
+  if (hiddenSince !== null) {
+    if (currentState !== 'hidden') {
+      hiddenSince = null;
+    } else if (performance.now() - hiddenSince > 1500) {
+      hiddenSince = null;
+      isAnimating = false;
+      animationFrameId = null;
+      g.clearRect(0, 0, W, H);
+      present();
+      return;
+    }
+  }
+  animationFrameId = requestAnimationFrame(animate);
+  const now = performance.now();
+  const dt = Math.min(0.05, (now - lastFrame) / 1000);
+  lastFrame = now;
+  const t = now * 0.001;
+
+  const level = (GLaSSISTOverlay.level ?? processAudioLevel(audioData));
+  if (level - prevLevel > 0.22) accent = 1;
+  accent = Math.max(0, accent - dt * 2.4);
+  prevLevel = level;
+
+  // intensywność per stan, odpowiednik uniformów shadera pierścienia
+  let intensity;
+  switch (currentState) {
+    case 'listening':
+    case 'responding': intensity = 0.7 + level * 0.3; break;
+    case 'processing': intensity = 0.6 + 0.4 * Math.sin(t * 2.0); break;
+    case 'error':      intensity = 0.6 + 0.4 * Math.sin(t * 6.0); break;
+    case 'connecting': intensity = 0.6 + 0.4 * Math.sin(t * 1.0); break;
+    case 'success':    intensity = 0.7 + 0.8 * 0.3; break;
+    case 'update':     intensity = 0.6 + 0.4 * Math.sin(t * 4.5); break;
+    default:           intensity = 0;
+  }
+
+  updateBullets(dt, t, level);
+  drawScene(t, level, intensity);
+  present();
+}
+
+function startAnimation() {
+  if (isAnimating) return;
+  isAnimating = true;
+  lastFrame = performance.now();
+  if (currentState !== 'hidden') {
+    if (currentState === 'error') showErrorText(errorMessage);
+    else if (currentState === 'success') showSuccessText(successMessage, '#4caf50');
+    else if (currentState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+  }
+  animate();
+}
+
+function stopAnimation() {
+  if (!isAnimating) return;
+  hideErrorText();
+  hideSuccessText();
+  // Linux/WebKitGTK: trzymaj pętlę chwilę, żeby przezroczysta klatka się pokazała
+  if (navigator.userAgent.includes('Linux')) {
+    hiddenSince = performance.now();
+    return;
+  }
+  isAnimating = false;
+  if (animationFrameId) { cancelAnimationFrame(animationFrameId); animationFrameId = null; }
+  g.clearRect(0, 0, W, H);
+  present();
+}
+
+/* ---------- teksty ---------- */
+function showErrorText(message) {
+  const el = document.getElementById('errorText');
+  if (el && message) { el.textContent = message; el.style.display = 'block'; }
+}
+function hideErrorText() { document.getElementById('errorText').style.display = 'none'; }
+function showSuccessText(message, color) {
+  const el = document.getElementById('successText');
+  if (el && message) {
+    el.textContent = message;
+    el.style.color = color || '#4caf50';
+    el.style.textShadow = '0 0 10px ' + (color || '#4caf50') + '88';
+    el.style.display = 'block';
+  }
+}
+function hideSuccessText() { document.getElementById('successText').style.display = 'none'; }
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  const el = document.getElementById('responseText');
+  if (responseTextTimeout) clearTimeout(responseTextTimeout);
+  el.textContent = text;
+  el.style.display = 'block';
+  currentResponseText = text;
+}
+function hideResponseText() {
+  const el = document.getElementById('responseText');
+  el.style.display = 'none';
+  currentResponseText = '';
+  if (responseTextTimeout) { clearTimeout(responseTextTimeout); responseTextTimeout = null; }
+}
+
+/* ---------- zmiana stanu ---------- */
+function changeState(newState, data) {
+  data = data || {};
+  if (currentState === newState && !data.errorMessage && !data.successMessage) return;
+  hideErrorText();
+  hideSuccessText();
+  if (newState === 'hidden') hideResponseText();
+  audioBuffer = [];
+  bullets = [];
+  waves = [];
+  spawnTimer = 0;
+  waveTimer = 0;
+  currentState = newState;
+  stateSince = performance.now();
+  if (newState === 'error' && data.errorMessage) errorMessage = data.errorMessage;
+  if ((newState === 'success' || newState === 'connecting' || newState === 'update') && data.successMessage) {
+    successMessage = data.successMessage;
+  }
+  if (newState === 'hidden') { stopAnimation(); return; }
+  if (newState === 'error') showErrorText(errorMessage);
+  else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+  else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+  else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+  if (!isAnimating) startAnimation();
+  if (DEMO) markDemoButtons();
+}
+
+/* ---------- WebSocket: ten sam protokół co oryginał ---------- */
+function initWebSocket() {
+  GLaSSISTOverlay.fitArtwork(0.7);
+  GLaSSISTOverlay.connect(packet => {
+    if (packet.type === 'state_change' && packet.state !== 'responding') hideResponseText();
+    handleWebSocketMessage(packet);
+  }, () => currentState);
+}
+
+function handleWebSocketMessage(data) {
+  switch (data.type) {
+    case 'state_change': changeState(data.state, data); break;
+    case 'audio_data': audioData = data.fft || []; break;
+    case 'response_text': if (responseTextEnabled) showResponseText(data.text); break;
+    case 'pong': break;
+    default: console.log('Unknown message:', data);
+  }
+}
+
+
+
+/* ---------- demo (?demo=1): panel stanów i symulacja głosu ---------- */
+const DEMO_STATES = ['hidden', 'listening', 'processing', 'responding', 'connecting', 'success', 'error', 'update'];
+const DEMO_MSGS = {
+  connecting: { successMessage: 'Łączenie…' },
+  success: { successMessage: 'Połączenie udane' },
+  error: { errorMessage: 'Błąd połączenia z serwerem' },
+  update: { successMessage: 'Dostępna nowa wersja' }
+};
+function markDemoButtons() {
+  document.querySelectorAll('#demoStates button').forEach(function (b) {
+    b.classList.toggle('on', b.dataset.state === currentState);
+  });
+}
+function initDemo() {
+  document.body.classList.add('demo');
+  document.getElementById('demo').style.display = 'block';
+  const wrap = document.getElementById('demoStates');
+  DEMO_STATES.forEach(function (s) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.textContent = s; b.dataset.state = s;
+    b.addEventListener('click', function () {
+      changeState(s, DEMO_MSGS[s] || {});
+      if (s === 'responding') showResponseText('Jasne, już sprawdzam pogodę na jutro.');
+      markDemoButtons();
+    });
+    wrap.appendChild(b);
+  });
+  // symulacja FFT: 32 biny jak z animation_server.py
+  setInterval(function () {
+    const vol = Number(document.getElementById('demoVoice').value) / 100;
+    const sim = document.getElementById('demoSim').checked;
+    const t = performance.now() * 0.001;
+    const envelope = sim ? Math.max(0, Math.sin(t * 2.1) * 0.6 + Math.sin(t * 5.7) * 0.4) : 1;
+    audioData = Array.from({ length: 32 }, function (_, i) {
+      const fall = Math.exp(-i / 9);
+      return Math.min(1, vol * envelope * fall * (0.55 + Math.random() * 0.7));
+    });
+  }, 50);
+  changeState('listening', {});
+  markDemoButtons();
+}
+
+window.addEventListener('load', function () {
+  if (DEMO) { initDemo(); return; }
+  initWebSocket();
+});
+
+// uchwyt do testów w konsoli / audycie
+window.__undertale = { changeState: changeState, getState: function () { return currentState; } };
+</script>
+</body>
+</html>

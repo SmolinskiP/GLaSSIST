@@ -1,0 +1,833 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<link rel="icon" href="data:," />
+<title>Glyph Ring — GLaSSIST</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    background: transparent;
+    overflow: hidden;
+    height: 100%;
+    -webkit-app-region: drag;
+  }
+  #container { width: 100vw; height: 100vh; position: relative; background: transparent; }
+  #canvas { display: block; width: 100%; height: 100%; background: transparent; }
+
+  /* Teksty jak w oryginalnym frontendzie GLaSSIST */
+  #errorText, #successText {
+    position: absolute; top: 50%; left: 50%;
+    transform: translate(-50%, -50%);
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    font-size: 14px; font-weight: bold; text-align: center;
+    pointer-events: none; z-index: 1000; display: none;
+    max-width: 280px; line-height: 1.4;
+    background: rgba(0, 0, 0, 0.7);
+    padding: 10px 15px; border-radius: 8px;
+  }
+  #errorText {
+    color: #f44336; border: 1px solid #f44336;
+    text-shadow: 0 0 10px rgba(244, 67, 54, 0.8);
+    animation: pulse-error 0.7s infinite alternate ease-in-out;
+  }
+  #successText {
+    color: #4caf50; border: 1px solid #4caf50;
+    text-shadow: 0 0 10px rgba(76, 175, 80, 0.8);
+  }
+  #responseText {
+    position: absolute; bottom: 20%; left: 50%;
+    transform: translateX(-50%);
+    color: #2196f3;
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    font-size: 16px; font-weight: 500; text-align: center;
+    text-shadow: 0 0 10px rgba(33, 150, 243, 0.8);
+    pointer-events: none; z-index: 1000; display: none;
+    max-width: 80%; line-height: 1.5;
+    background: rgba(0, 0, 0, 0.8);
+    padding: 15px 20px; border-radius: 12px;
+    border: 1px solid #2196f3;
+    animation: typewriter 0.8s ease-out;
+  }
+  @keyframes pulse-error {
+    from { opacity: 0.8; text-shadow: 0 0 10px rgba(244, 67, 54, 0.8); }
+    to   { opacity: 1.0; text-shadow: 0 0 20px rgba(244, 67, 54, 1.0); }
+  }
+  @keyframes typewriter {
+    from { opacity: 0; transform: translateX(-50%) scale(0.9); }
+    to   { opacity: 1; transform: translateX(-50%) scale(1); }
+  }
+
+  /* Panel testowy tylko w trybie ?demo=1 */
+  #demoPanel {
+    position: absolute; left: 50%; bottom: max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px), 12px);
+    transform: translateX(-50%);
+    z-index: 2000; display: none;
+    flex-wrap: wrap; gap: 6px; justify-content: center; align-items: center;
+    max-width: min(96vw, 760px);
+    background: rgba(12, 10, 6, 0.88);
+    border: 1px solid rgba(212, 175, 55, 0.45);
+    border-radius: 12px; padding: 10px;
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    -webkit-app-region: no-drag;
+  }
+  #demoPanel button {
+    min-height: 36px; min-width: 36px; padding: 6px 12px;
+    background: #241c0d; color: #e8d9a8;
+    border: 1px solid rgba(212, 175, 55, 0.5); border-radius: 8px;
+    font-size: 13px; cursor: pointer;
+  }
+  #demoPanel button.active { background: #d4af37; color: #1a1405; font-weight: 700; }
+  #demoPanel label {
+    color: #e8d9a8; font-size: 13px;
+    display: flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 4px;
+  }
+  #demoPanel input[type="range"] { width: 110px; min-height: 36px; }
+  #demoPanel input[type="checkbox"] { width: 20px; height: 20px; }
+  body.demo { background: radial-gradient(ellipse at 50% 42%, #2a2113 0%, #14100a 55%, #070503 100%); }
+</style>
+</head>
+<body>
+<div id="container">
+  <canvas id="canvas"></canvas>
+  <div id="errorText"></div>
+  <div id="successText"></div>
+  <div id="responseText"></div>
+  <div id="demoPanel"></div>
+</div>
+
+<script src="theme-runtime.js"></script>
+<script>
+'use strict';
+
+/* ============================================================
+   Motyw „Władca Pierścieni" dla nakładki GLaSSIST.
+   Protokół identyczny z oryginalnym frontendem:
+   - WebSocket ws://localhost:<port>, port z hasha #animation_port, domyślnie 8765
+   - serwer -> klient: state_change / audio_data (FFT, 32 biny) / response_text / pong
+   - klient -> serwer: ready, ping co 30 s, klik przy hidden = activate_voice_command
+   - stany: hidden, listening, processing, responding, connecting, success, error, update
+   - kolory stanów i teksty jak w oryginale; pierścień jest złoty,
+     kolor stanu niesie poświata, a ognisty napis rozpala się przy responding.
+   Podgląd bez serwera: dopisz ?demo=1 do adresu.
+   ============================================================ */
+
+/* Konfiguracja motywu */
+var CFG = {
+  rozmiar: 0.335,          /* promień obręczy jako ułamek min(szerokość, wysokość) */
+  grubosc: 0.335,          /* grubość pasa względem promienia (wewnętrzny promień = 1 - grubosc) */
+  liczbaGlifow: 72,        /* glify ognistego napisu na obwodzie */
+  rotacjaListening: 0.16,  /* prędkość obrotu napisu przy listening [rad/s] */
+  rotacjaResponding: 0.05, /* prędkość obrotu napisu przy responding [rad/s] */
+  iskry: 26,               /* bazowa gęstość iskier przy pełnym rozpalaniu */
+  faleZaru: true           /* fale żaru przy responding */
+};
+
+var DEMO = new URLSearchParams(window.location.search).get('demo') === '1';
+var REDUCED = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+var canvas = document.getElementById('canvas');
+var ctx = canvas.getContext('2d');
+
+var currentState = 'hidden';
+var audioData = [];
+var errorMessage = '';
+var successMessage = '';
+var responseTextEnabled = true;
+var currentResponseText = '';
+var responseTextTimeout = null;
+
+/* Kolory stanów — dokładnie jak w oryginalnym frontendzie */
+var stateColors = {
+  hidden:     '#000000',
+  listening:  '#4fc3f7',
+  processing: '#ff9800',
+  responding: '#9c27b0',
+  error:      '#f44336',
+  success:    '#4caf50',
+  connecting: '#ffeb3b',
+  update:     '#00e5ff'
+};
+
+/* Jak mocno rozpala się ognisty napis w danym stanie (0..1+) */
+var inscriptionTarget = {
+  hidden: 0, listening: 0.14, processing: 0.55, responding: 1.0,
+  error: 1.25, success: 0.3, connecting: 0.38, update: 0.45
+};
+
+/* --- Normalizacja audio: ta sama logika co w oryginale --- */
+var audioBuffer = [];
+var AUDIO_BUFFER_SIZE = 5;
+var audioBaseline = 0.15;
+var audioMax = 0.5;
+var audioHistory = [];
+var HISTORY_SIZE = 100;
+
+function normalizeAudioLevel(rawLevel) {
+  var cappedLevel = Math.min(rawLevel, audioMax);
+  var range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+  if (cappedLevel < audioBaseline) {
+    return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  }
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+
+function processAudioLevel(data) {
+  if (!data || data.length === 0) return 0;
+  var avgLevel = 0, count = 0;
+  var relevantRange = Math.min(data.length, 20);
+  for (var i = 0; i < relevantRange; i++) {
+    var weight = (relevantRange - i) / relevantRange;
+    avgLevel += data[i] * weight;
+    count += weight;
+  }
+  if (count <= 0) return 0;
+  var rawLevel = avgLevel / count;
+
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+
+  if (audioHistory.length > 10) {
+    var sortedHistory = audioHistory.slice().sort(function (a, b) { return a - b; });
+    var baselineIndex = Math.floor(sortedHistory.length * 0.15);
+    var maxIndex = Math.floor(sortedHistory.length * 0.9);
+    audioBaseline = audioBaseline * 0.9 + sortedHistory[baselineIndex] * 0.1;
+    audioMax = audioMax * 0.9 + sortedHistory[maxIndex] * 0.1;
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+
+  var normalizedLevel = normalizeAudioLevel(rawLevel);
+  audioBuffer.push(normalizedLevel);
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+  var smoothedLevel = 0;
+  for (var j = 0; j < audioBuffer.length; j++) smoothedLevel += audioBuffer[j];
+  smoothedLevel /= audioBuffer.length;
+  return smoothedLevel;
+}
+
+/* --- Teksty (jak w oryginale) --- */
+function showErrorText(message) {
+  var el = document.getElementById('errorText');
+  if (el && message) { el.textContent = message; el.style.display = 'block'; }
+}
+function hideErrorText() { document.getElementById('errorText').style.display = 'none'; }
+function showSuccessText(message, color) {
+  var el = document.getElementById('successText');
+  if (el && message) {
+    el.textContent = message;
+    el.style.color = color || '#4caf50';
+    el.style.borderColor = color || '#4caf50';
+    el.style.textShadow = '0 0 10px ' + (color || '#4caf50') + '88';
+    el.style.display = 'block';
+  }
+}
+function hideSuccessText() { document.getElementById('successText').style.display = 'none'; }
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  var el = document.getElementById('responseText');
+  if (!el) return;
+  if (responseTextTimeout) clearTimeout(responseTextTimeout);
+  el.textContent = text;
+  el.style.display = 'block';
+  currentResponseText = text;
+}
+function hideResponseText() {
+  var el = document.getElementById('responseText');
+  if (el) el.style.display = 'none';
+  currentResponseText = '';
+  if (responseTextTimeout) { clearTimeout(responseTextTimeout); responseTextTimeout = null; }
+}
+
+/* --- Pomocnicze --- */
+function hexToRgb(hex) {
+  var n = parseInt(hex.slice(1), 16);
+  return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+}
+function rgba(hex, a) {
+  var c = hexToRgb(hex);
+  return 'rgba(' + c.r + ',' + c.g + ',' + c.b + ',' + a + ')';
+}
+function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+function lerp(a, b, t) { return a + (b - a) * t; }
+
+/* Deterministyczny generator do glifów napisu i tekstury metalu */
+function seeded(seed) {
+  var s = seed >>> 0;
+  return function () {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+/* Glify ognistego pisma: płynne pociągnięcia z łukami, ogonkami i kropkami.
+   Każdy glif to lista kresek w lokalnych współrzędnych (x: wzdłuż obręczy,
+   y: w poprzek, 0 = środek pasa), skalowanych przy rysowaniu. */
+var GLYPHS = [];
+(function buildGlyphs() {
+  var rnd = seeded(19540729);
+  var N = CFG.liczbaGlifow;
+  for (var i = 0; i < N; i++) {
+    var strokes = [];
+    var kind = Math.floor(rnd() * 4);
+    var lean = 0.25 + rnd() * 0.35;           /* pochylenie pisma */
+    var top = -0.34 - rnd() * 0.22;           /* wysokość łuku */
+    if (kind === 0) {
+      /* wysoki łuk z ogonkiem w dół */
+      strokes.push({ pts: [[-0.30, 0.30], [-0.05, top], [0.28, top + 0.18], [0.30, 0.28], [0.05, 0.42]] });
+      strokes.push({ pts: [[-0.30, 0.30], [0.05, 0.16], [0.34, 0.30]] });
+    } else if (kind === 1) {
+      /* podwójna fala */
+      strokes.push({ pts: [[-0.36, 0.26], [-0.12, top + 0.25], [0.10, 0.24], [0.34, top + 0.3]] });
+      strokes.push({ pts: [[-0.20, 0.38], [0.05, 0.30], [0.30, 0.38]] });
+    } else if (kind === 2) {
+      /* pętla z wyniesieniem */
+      strokes.push({ pts: [[-0.28, 0.32], [-0.30, -0.05], [0.02, -0.22], [0.26, -0.02], [0.10, 0.30], [0.36, 0.36]] });
+      strokes.push({ pts: [[0.02, -0.22], [0.16, top]] });
+    } else {
+      /* długi ogonek opadający pod linię */
+      strokes.push({ pts: [[-0.32, 0.10], [-0.02, top + 0.1], [0.30, 0.05], [0.22, 0.48], [-0.08, 0.55]] });
+    }
+    var dots = [];
+    if (rnd() < 0.55) dots.push([ (rnd() - 0.5) * 0.4, top - 0.16 ]);
+    if (rnd() < 0.3) dots.push([ (rnd() - 0.5) * 0.4, 0.52 ]);
+    GLYPHS.push({ strokes: strokes, dots: dots, lean: lean, phase: rnd() * Math.PI * 2 });
+  }
+})();
+
+/* Iskry / popiół */
+var embers = [];
+function spawnEmber(cx, cy, R, heat, stateHex) {
+  var a = Math.random() * Math.PI * 2;
+  var r = R * (0.72 + Math.random() * 0.3);
+  embers.push({
+    x: cx + Math.cos(a) * r,
+    y: cy + Math.sin(a) * r,
+    vx: (Math.random() - 0.5) * 14,
+    vy: -(18 + Math.random() * 42) * (0.5 + heat),
+    life: 0,
+    ttl: 0.9 + Math.random() * 1.6,
+    size: 0.8 + Math.random() * 2.2,
+    warm: Math.random()
+  });
+  if (embers.length > 260) embers.splice(0, embers.length - 260);
+}
+
+/* --- Stan animacji --- */
+var W = 0, H = 0, DPR = 1;
+var visibility = 0;          /* 0 = hidden, 1 = w pełni widoczny */
+var inscription = 0;         /* bieżące rozpalenie napisu */
+var glowLevel = 0;
+var sweepAngle = 0;          /* wędrujący błysk (processing / connecting / update) */
+var lastTime = performance.now();
+var rafId = null;
+var hiddenGraceUntil = 0;
+var rotAngle = 0;        /* obrót napisu na obręczy */
+var flashLevel = 0;      /* rozbłysk success/update */
+var heatWaves = [];      /* fale żaru przy responding */
+var waveTimer = 0;
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = Math.round(W * DPR);
+  canvas.height = Math.round(H * DPR);
+}
+window.addEventListener('resize', resize);
+resize();
+
+function mixWhite(hex, t) {
+  var c = hexToRgb(hex);
+  return 'rgb(' + Math.round(lerp(c.r, 255, t)) + ',' + Math.round(lerp(c.g, 255, t)) + ',' + Math.round(lerp(c.b, 255, t)) + ')';
+}
+function drawGlyph(g, scale, alpha, fire, flicker, stateHex) {
+  /* Rysuje jeden glif w bieżącym układzie (środek glifu w 0,0) */
+  var baseAlpha = ctx.globalAlpha;
+  ctx.save();
+  ctx.transform(1, 0, -g.lean, 1, 0, 0);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  var w = Math.max(1, scale * 0.075);
+  for (var pass = 0; pass < 2; pass++) {
+    ctx.beginPath();
+    for (var s = 0; s < g.strokes.length; s++) {
+      var pts = g.strokes[s].pts;
+      ctx.moveTo(pts[0][0] * scale, pts[0][1] * scale);
+      for (var p = 1; p < pts.length - 1; p++) {
+        var mx = (pts[p][0] + pts[p + 1][0]) / 2 * scale;
+        var my = (pts[p][1] + pts[p + 1][1]) / 2 * scale;
+        ctx.quadraticCurveTo(pts[p][0] * scale, pts[p][1] * scale, mx, my);
+      }
+      var last = pts[pts.length - 1];
+      ctx.lineTo(last[0] * scale, last[1] * scale);
+    }
+    if (pass === 0) {
+      /* zewnętrzna, czerwona poświata ognia */
+      ctx.strokeStyle = rgba(stateHex, alpha * 0.55 * flicker);
+      ctx.lineWidth = w * 3.2;
+      ctx.shadowColor = rgba(stateHex, 0.9);
+      ctx.shadowBlur = scale * 0.55 * fire;
+    } else {
+      /* jasny rdzeń kreski */
+      ctx.globalAlpha = baseAlpha * alpha * flicker;
+      ctx.strokeStyle = mixWhite(stateHex, fire > 0.75 ? 0.55 : 0.3);
+      ctx.lineWidth = w;
+      ctx.shadowColor = rgba(stateHex, 0.95);
+      ctx.shadowBlur = scale * 0.35 * fire;
+    }
+    ctx.stroke();
+  }
+  ctx.shadowBlur = 0;
+  ctx.globalAlpha = baseAlpha;
+  for (var d = 0; d < g.dots.length; d++) {
+    ctx.beginPath();
+    ctx.fillStyle = rgba(stateHex, alpha * flicker);
+    ctx.arc(g.dots[d][0] * scale, g.dots[d][1] * scale, Math.max(0.8, scale * 0.055), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawInscription(cx, cy, radius, glyphScale, time, level, reverse) {
+  var N = GLYPHS.length;
+  for (var i = 0; i < N; i++) {
+    var g = GLYPHS[i];
+    var ang = (i / N) * Math.PI * 2 + rotAngle + (reverse ? Math.PI / N : 0);
+    /* Fala rozpalenia obiegająca obręcz przy processing/update */
+    var wave = 1;
+    if (currentState === 'processing' || currentState === 'update' || currentState === 'connecting') {
+      var d = Math.atan2(Math.sin(ang - sweepAngle), Math.cos(ang - sweepAngle));
+      wave = 0.25 + 0.75 * Math.exp(-(d * d) / 0.55);
+    }
+    /* Akcent głosu: bin FFT przypisany do glifu */
+    var bin = audioData.length ? audioData[i % audioData.length] : 0;
+    var voice = (currentState === 'listening' || currentState === 'responding')
+      ? clamp(bin, 0, 1) * 0.85 : 0;
+    var flickSpeed = currentState === 'error' ? 2.6 : 1;
+    var flicker = REDUCED ? 1 : 0.82 + 0.18 * Math.sin(time * 11 * flickSpeed + g.phase * 3.1)
+                               + 0.10 * Math.sin(time * 23 * flickSpeed + g.phase * 7.7);
+    var alpha = clamp(inscription * wave + voice * inscription, 0, 1);
+    if (alpha < 0.015) continue;
+    var x = cx + Math.cos(ang) * radius;
+    var y = cy + Math.sin(ang) * radius;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(ang + Math.PI / 2 + (reverse ? Math.PI : 0));
+    drawGlyph(g, glyphScale, alpha, clamp(inscription, 0, 1), clamp(flicker, 0.55, 1.15), stateColors[currentState] || '#ff9800');
+    ctx.restore();
+  }
+}
+
+function drawRing(time, level) {
+  var cx = W / 2, cy = H / 2;
+  var baseR = Math.min(W, H) * CFG.rozmiar;
+  var breathe = REDUCED ? 0 : Math.sin(time * 1.6) * 0.004;
+  var voiceScale = (currentState === 'listening' || currentState === 'responding')
+    ? level * 0.018 : 0;
+  var enterScale = 0.86 + 0.14 * visibility;
+  var R = baseR * enterScale * (1 + breathe + voiceScale);
+  var innerR = R * (1 - CFG.grubosc);
+  var midR = (R + innerR) / 2;
+  var stateHex = stateColors[currentState] || '#000000';
+
+  var shakeX = 0, shakeY = 0;
+  if (currentState === 'error' && !REDUCED) {
+    shakeX = Math.sin(time * 64) * R * 0.006;
+    shakeY = Math.cos(time * 57) * R * 0.004;
+  }
+  cx += shakeX; cy += shakeY;
+
+  ctx.save();
+  ctx.globalAlpha = visibility;
+
+  /* Poświata w kolorze stanu */
+  var glowR = R * 1.75;
+  var glow = ctx.createRadialGradient(cx, cy, innerR * 0.4, cx, cy, glowR);
+  var glowA = clamp(glowLevel, 0, 1) * 0.34;
+  glow.addColorStop(0, rgba(stateHex, glowA));
+  glow.addColorStop(0.55, rgba(stateHex, glowA * 0.45));
+  glow.addColorStop(1, rgba(stateHex, 0));
+  ctx.fillStyle = glow;
+  ctx.beginPath(); ctx.arc(cx, cy, glowR, 0, Math.PI * 2); ctx.fill();
+
+  /* Żar ognia od napisu */
+  if (inscription > 0.03) {
+    var fire = ctx.createRadialGradient(cx, cy, innerR * 0.7, cx, cy, R * 1.45);
+    fire.addColorStop(0, rgba(stateHex, 0.20 * inscription));
+    fire.addColorStop(1, rgba(stateHex, 0));
+    ctx.fillStyle = fire;
+    ctx.beginPath(); ctx.arc(cx, cy, R * 1.45, 0, Math.PI * 2); ctx.fill();
+  }
+
+  /* Obręcz: złoto z gradientem światła z lewej-góry */
+  var metal = ctx.createRadialGradient(
+    cx - R * 0.55, cy - R * 0.6, R * 0.15,
+    cx, cy, R * 1.18
+  );
+  var dim = currentState === 'connecting' ? 0.72 : 1;
+  metal.addColorStop(0.00, dim < 1 ? '#8a6d2a' : '#f7e08a');
+  metal.addColorStop(0.38, dim < 1 ? '#6e5518' : '#d4af37');
+  metal.addColorStop(0.62, dim < 1 ? '#54400f' : '#a87f1f');
+  metal.addColorStop(0.82, dim < 1 ? '#7d6120' : '#c9a227');
+  metal.addColorStop(1.00, dim < 1 ? '#3d2d0a' : '#6e5518');
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, R, 0, Math.PI * 2);
+  ctx.arc(cx, cy, innerR, 0, Math.PI * 2, true);
+  ctx.fillStyle = metal;
+  ctx.fill('evenodd');
+
+  /* Zaokrąglenie pasa: jasny grzbiet i cienie przy krawędziach */
+  var ridge = ctx.createRadialGradient(cx, cy, innerR, cx, cy, R);
+  ridge.addColorStop(0.00, 'rgba(40,26,0,0.55)');
+  ridge.addColorStop(0.18, 'rgba(255,240,190,0.10)');
+  ridge.addColorStop(0.50, 'rgba(255,246,210,0.28)');
+  ridge.addColorStop(0.82, 'rgba(120,85,10,0.12)');
+  ridge.addColorStop(1.00, 'rgba(35,22,0,0.60)');
+  ctx.beginPath();
+  ctx.arc(cx, cy, R, 0, Math.PI * 2);
+  ctx.arc(cx, cy, innerR, 0, Math.PI * 2, true);
+  ctx.fillStyle = ridge;
+  ctx.fill('evenodd');
+
+  /* Szczotkowana faktura: cienkie łuki */
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, R, 0, Math.PI * 2);
+  ctx.arc(cx, cy, innerR, 0, Math.PI * 2, true);
+  ctx.clip('evenodd');
+  var rnd = seeded(4242);
+  for (var i = 0; i < 90; i++) {
+    var rr = innerR + rnd() * (R - innerR);
+    var a0 = rnd() * Math.PI * 2;
+    var len = 0.25 + rnd() * 1.1;
+    ctx.beginPath();
+    ctx.strokeStyle = rnd() < 0.5 ? 'rgba(255,238,180,0.05)' : 'rgba(60,40,0,0.06)';
+    ctx.lineWidth = 1;
+    ctx.arc(cx, cy, rr, a0, a0 + len);
+    ctx.stroke();
+  }
+  /* Błysk wędrujący po obręczy */
+  var shineAng = sweepAngle;
+  var shine = ctx.createRadialGradient(
+    cx + Math.cos(shineAng) * midR, cy + Math.sin(shineAng) * midR, 0,
+    cx + Math.cos(shineAng) * midR, cy + Math.sin(shineAng) * midR, R * 0.55
+  );
+  var shineA = currentState === 'processing' || currentState === 'update' ? 0.5
+             : currentState === 'connecting' ? 0.3 : 0.16 + level * 0.2;
+  shine.addColorStop(0, 'rgba(255,250,220,' + shineA + ')');
+  shine.addColorStop(1, 'rgba(255,250,220,0)');
+  ctx.fillStyle = shine;
+  ctx.fillRect(cx - R, cy - R, R * 2, R * 2);
+  ctx.restore();
+
+  /* Krawędzie */
+  ctx.beginPath();
+  ctx.strokeStyle = 'rgba(255,236,170,0.55)';
+  ctx.lineWidth = Math.max(1, R * 0.008);
+  ctx.arc(cx, cy, R - ctx.lineWidth / 2, Math.PI * 0.95, Math.PI * 1.75);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.strokeStyle = 'rgba(30,20,0,0.65)';
+  ctx.arc(cx, cy, R - ctx.lineWidth / 2, Math.PI * 0.05, Math.PI * 0.8);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.strokeStyle = 'rgba(255,230,160,0.35)';
+  ctx.arc(cx, cy, innerR + ctx.lineWidth / 2, Math.PI * 0.1, Math.PI * 0.85);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.strokeStyle = 'rgba(30,20,0,0.7)';
+  ctx.arc(cx, cy, innerR + ctx.lineWidth / 2, Math.PI * 1.05, Math.PI * 1.8);
+  ctx.stroke();
+
+  /* Ognisty napis: zewnętrzny pas i mniejszy, odwrócony wewnątrz */
+  var glyphScale = (R - innerR) * 0.92;
+  drawInscription(cx, cy, midR, glyphScale, time, level, false);
+  ctx.save();
+  ctx.globalAlpha = visibility * 0.55;
+  drawInscription(cx, cy, innerR + (R - innerR) * 0.16, glyphScale * 0.42, time, level, true);
+  ctx.restore();
+
+  /* Fale żaru przy responding */
+  for (var hw = 0; hw < heatWaves.length; hw++) {
+    var wave2 = heatWaves[hw];
+    ctx.beginPath();
+    ctx.strokeStyle = rgba(stateHex, (1 - wave2.t) * 0.35);
+    ctx.lineWidth = Math.max(1, R * 0.02 * (1 - wave2.t));
+    ctx.arc(cx, cy, R * (1.04 + wave2.t * 0.55), 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  /* Rozbłysk koloru stanu po obręczy (success / update) */
+  if (flashLevel > 0.01) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, R, 0, Math.PI * 2);
+    ctx.arc(cx, cy, innerR, 0, Math.PI * 2, true);
+    ctx.fillStyle = rgba(stateHex, flashLevel * 0.55);
+    ctx.fill('evenodd');
+    ctx.beginPath();
+    ctx.strokeStyle = rgba(stateHex, flashLevel * 0.8);
+    ctx.lineWidth = Math.max(1.5, R * 0.02);
+    ctx.shadowColor = rgba(stateHex, 0.9);
+    ctx.shadowBlur = R * 0.12 * flashLevel;
+    ctx.arc(cx, cy, midR, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+  }
+
+  /* Iskry */
+  for (var e = 0; e < embers.length; e++) {
+    var p = embers[e];
+    var t = p.life / p.ttl;
+    var a = (1 - t) * clamp(0.25 + inscription, 0, 1);
+    ctx.beginPath();
+    ctx.fillStyle = p.warm < 0.45
+      ? 'rgba(255,' + Math.round(150 + p.warm * 160) + ',60,' + a + ')'
+      : rgba(stateHex, a * 0.9);
+    ctx.shadowColor = rgba(stateHex, 0.9);
+    ctx.shadowBlur = 6;
+    ctx.arc(p.x, p.y, p.size * (1 - t * 0.5), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.shadowBlur = 0;
+
+  ctx.restore();
+}
+
+function animate(now) {
+  rafId = requestAnimationFrame(animate);
+  var dt = Math.min(0.05, (now - lastTime) / 1000);
+  lastTime = now;
+  var time = now * 0.001;
+
+  if (DEMO) demoTick(dt);
+
+  var level = (GLaSSISTOverlay.level ?? processAudioLevel(audioData));
+
+  /* Płynne przejścia */
+  var visTarget = currentState === 'hidden' ? 0 : 1;
+  visibility = clamp(visibility + (visTarget - visibility) * Math.min(1, dt * 9), 0, 1);
+  if (Math.abs(visTarget - visibility) < 0.002) visibility = visTarget;
+
+  var inscTarget = inscriptionTarget[currentState] || 0;
+  if (currentState === 'responding') inscTarget = 0.72 + level * 0.45;
+  if (currentState === 'listening') inscTarget = 0.10 + level * 0.35;
+  inscription = lerp(inscription, inscTarget, Math.min(1, dt * (currentState === 'connecting' ? 0.7 : 3.2)));
+
+  var glowTarget;
+  switch (currentState) {
+    case 'listening':  glowTarget = 0.35 + level * 0.65; break;
+    case 'responding': glowTarget = 0.45 + level * 0.55; break;
+    case 'processing': glowTarget = 0.55 + 0.30 * Math.sin(time * 2.0); break;
+    case 'error':      glowTarget = 0.65 + 0.35 * Math.sin(time * 6.0); break;
+    case 'connecting': glowTarget = 0.35 + 0.25 * Math.sin(time * 1.0); break;
+    case 'success':    glowTarget = 0.85; break;
+    case 'update':     glowTarget = 0.55 + 0.35 * Math.sin(time * 4.5); break;
+    default:           glowTarget = 0;
+  }
+  glowLevel = lerp(glowLevel, clamp(glowTarget, 0, 1), Math.min(1, dt * 6));
+
+  var sweepSpeed = currentState === 'processing' ? 1.9
+                 : currentState === 'update' ? 2.6
+                 : currentState === 'connecting' ? 0.8
+                 : 0.22;
+  if (!REDUCED) sweepAngle += dt * sweepSpeed;
+  if (!REDUCED && currentState === 'listening') rotAngle += dt * CFG.rotacjaListening;
+  if (!REDUCED && currentState === 'responding') rotAngle += dt * CFG.rotacjaResponding;
+  flashLevel = Math.max(0, flashLevel - dt * 1.4);
+  if (CFG.faleZaru && currentState === 'responding' && visibility > 0.5) {
+    waveTimer -= dt;
+    if (waveTimer <= 0) { heatWaves.push({ t: 0 }); waveTimer = 0.85 - level * 0.4; }
+  }
+  for (var wi = heatWaves.length - 1; wi >= 0; wi--) {
+    heatWaves[wi].t += dt * 0.75;
+    if (heatWaves[wi].t >= 1) heatWaves.splice(wi, 1);
+  }
+
+  /* Iskry: gęstość zależy od rozpalenia i głosu */
+  if (visibility > 0.05 && !REDUCED) {
+    var cx = W / 2, cy = H / 2, R = Math.min(W, H) * CFG.rozmiar;
+    var rate = inscription * CFG.iskry + ((currentState === 'listening' || currentState === 'responding') ? level * 34 : 0);
+    if (currentState === 'error') rate += 30;
+    var expected = rate * dt;
+    while (expected > 0) {
+      if (Math.random() < expected) spawnEmber(cx, cy, R, inscription, stateColors[currentState]);
+      expected -= 1;
+    }
+  }
+  for (var i = embers.length - 1; i >= 0; i--) {
+    var p = embers[i];
+    p.life += dt;
+    p.x += p.vx * dt + Math.sin(time * 3 + p.y * 0.02) * 9 * dt;
+    p.y += p.vy * dt;
+    p.vy -= 6 * dt;
+    if (p.life >= p.ttl) embers.splice(i, 1);
+  }
+
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  if (visibility > 0.003 || embers.length) drawRing(time, level);
+
+  /* Po wygaszeniu do hidden zatrzymaj pętlę (z zapasem na Linux/WebKitGTK,
+     jak w oryginale: przezroczyste klatki muszą zdążyć się zaprezentować) */
+  if (currentState === 'hidden' && visibility === 0 && !DEMO) {
+    if (hiddenGraceUntil === 0) hiddenGraceUntil = now + 1500;
+    if (now > hiddenGraceUntil) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+      ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+      ctx.clearRect(0, 0, W, H);
+    }
+  } else {
+    hiddenGraceUntil = 0;
+  }
+}
+
+function startLoop() {
+  if (rafId !== null) return;
+  lastTime = performance.now();
+  rafId = requestAnimationFrame(animate);
+}
+
+/* --- Zmiana stanu (logika jak w oryginale) --- */
+function changeState(newState, data) {
+  data = data || {};
+  if (currentState === newState && !data.errorMessage && !data.successMessage) return;
+  console.log('State change: ' + currentState + ' -> ' + newState);
+
+  hideErrorText();
+  hideSuccessText();
+  if (newState === 'hidden') hideResponseText();
+  audioBuffer = [];
+  currentState = newState;
+  if (newState === 'success' || newState === 'update') flashLevel = 1;
+
+  if (newState === 'error' && data.errorMessage) errorMessage = data.errorMessage;
+  if ((newState === 'success' || newState === 'connecting' || newState === 'update') && data.successMessage) {
+    successMessage = data.successMessage;
+  }
+
+  if (newState === 'error') showErrorText(errorMessage);
+  else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+  else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+  else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+
+  startLoop();
+  if (DEMO) demoSyncPanel();
+}
+
+/* --- WebSocket (jak w oryginale) --- */
+function initWebSocket() {
+  GLaSSISTOverlay.fitArtwork(0.7);
+  GLaSSISTOverlay.connect(packet => {
+    if (packet.type === 'state_change' && packet.state !== 'responding') hideResponseText();
+    handleWebSocketMessage(packet);
+  }, () => currentState);
+}
+
+function handleWebSocketMessage(data) {
+  switch (data.type) {
+    case 'state_change': changeState(data.state, data); break;
+    case 'audio_data': audioData = data.fft || []; break;
+    case 'response_text': if (responseTextEnabled) showResponseText(data.text); break;
+    case 'pong': break;
+    default: console.log('Unknown message:', data);
+  }
+}
+
+
+
+/* --- Tryb demo (?demo=1): panel stanów i symulacja głosu --- */
+var demoVoiceSim = true;
+var demoVoiceLevel = 0.65;
+var demoPhase = 0;
+var demoButtons = {};
+
+function demoTick(dt) {
+  demoPhase += dt;
+  var speaking = currentState === 'listening' || currentState === 'responding';
+  if (!speaking) { audioData = []; return; }
+  var env = demoVoiceSim
+    ? clamp(0.55 + 0.45 * Math.sin(demoPhase * 2.3) * Math.sin(demoPhase * 0.71 + 1.3)
+            + (Math.random() - 0.5) * 0.35, 0.04, 1)
+    : demoVoiceLevel;
+  var fft = [];
+  for (var i = 0; i < 32; i++) {
+    var shape = Math.exp(-i / 11) * (0.75 + 0.25 * Math.sin(demoPhase * 7 + i * 1.7));
+    fft.push(clamp(env * shape * (0.8 + Math.random() * 0.4), 0, 1));
+  }
+  audioData = fft;
+}
+
+function demoSyncPanel() {
+  for (var key in demoButtons) {
+    demoButtons[key].classList.toggle('active', key === currentState);
+  }
+}
+
+function initDemo() {
+  document.body.classList.add('demo');
+  var panel = document.getElementById('demoPanel');
+  panel.style.display = 'flex';
+  var states = [
+    ['hidden', 'hidden'], ['listening', 'listening'], ['processing', 'processing'],
+    ['responding', 'responding'], ['connecting', 'connecting'], ['success', 'success'],
+    ['error', 'error'], ['update', 'update']
+  ];
+  states.forEach(function (pair) {
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = pair[1];
+    btn.addEventListener('click', function () {
+      var data = {};
+      if (pair[0] === 'error') data.errorMessage = 'Nie udało się połączyć z serwerem';
+      if (pair[0] === 'success') data.successMessage = 'Połączenie udane';
+      if (pair[0] === 'connecting') data.successMessage = 'Łączenie…';
+      if (pair[0] === 'update') data.successMessage = 'Dostępna nowa wersja';
+      if (pair[0] === 'responding') {
+        changeState('responding', data);
+        showResponseText('Jeden Pierścień, by wszystkimi rządzić.');
+        return;
+      }
+      changeState(pair[0], data);
+    });
+    demoButtons[pair[0]] = btn;
+    panel.appendChild(btn);
+  });
+
+  var simLabel = document.createElement('label');
+  var sim = document.createElement('input');
+  sim.type = 'checkbox';
+  sim.checked = true;
+  sim.addEventListener('change', function () { demoVoiceSim = sim.checked; });
+  simLabel.appendChild(sim);
+  simLabel.appendChild(document.createTextNode('symulacja głosu'));
+  panel.appendChild(simLabel);
+
+  var lvlLabel = document.createElement('label');
+  lvlLabel.appendChild(document.createTextNode('poziom'));
+  var lvl = document.createElement('input');
+  lvl.type = 'range';
+  lvl.min = '0'; lvl.max = '100'; lvl.value = '65';
+  lvl.setAttribute('aria-label', 'Poziom głosu');
+  lvl.addEventListener('input', function () { demoVoiceLevel = Number(lvl.value) / 100; });
+  lvlLabel.appendChild(lvl);
+  panel.appendChild(lvlLabel);
+
+  changeState('responding', {});
+  showResponseText('Jeden Pierścień, by wszystkimi rządzić.');
+  startLoop();
+}
+
+window.addEventListener('load', function () {
+  if (DEMO) {
+    initDemo();
+  } else {
+    initWebSocket();
+  }
+});
+</script>
+</body>
+</html>

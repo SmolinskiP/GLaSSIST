@@ -1,0 +1,927 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>Tree — GLaSSIST</title>
+<link rel="stylesheet" href="theme-edge-fade.css" />
+<!--
+  Motyw „Drzewo" dla nakładki GLaSSIST — zamienny frontend (drop-in zamiast
+  frontend/index.html). Pień i fraktalne gałęzie, korzenie u dołu, w koronie
+  liście i świetliki świecące kolorem stanu. Listening: gałęzie rosną
+  i kołyszą się z głosem, świetliki zapalają się proporcjonalnie do poziomu.
+  Processing: światło płynie gałęziami od pnia do końcówek. Responding: korona
+  pulsuje jasnością z głosem. Connecting: drzewo rośnie powoli od ziarna.
+  Success/update: rozbłysk koloru stanu w koronie. Error: liście opadają
+  na czerwono, gałęzie drżą.
+
+  Protokół identyczny z oryginalnym frontendem:
+  - WebSocket ws://localhost:PORT (PORT z hasha #animation_port=NNNN, domyślnie 8765),
+    reconnect co 2 s, po otwarciu {"type":"ready"}, ping co 30 s.
+  - Serwer: state_change (8 stanów, errorMessage/successMessage), audio_data
+    (fft: 32 liczby 0..1), response_text. Klik przy hidden wysyła
+    {"type":"activate_voice_command"}.
+  - Teksty, kolory stanów i normalizacja poziomu audio jak w oryginale.
+  - Tło przezroczyste także podczas animacji. ?demo=1 włącza panel testowy
+    w przeglądarce (bez WS); bez parametru czysty frontend.
+-->
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { background: transparent; overflow: hidden; }
+  body { -webkit-app-region: drag; }
+  #container { width: 100vw; height: 100vh; position: relative; background: transparent; }
+  #canvas { display: block; width: 100%; height: 100%; background: transparent; }
+
+  /* Teksty — te same id i style co w oryginalnym frontendzie. */
+  #errorText {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    color: #f44336; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(244, 67, 54, 0.8);
+    pointer-events: none; z-index: 1000; display: none;
+    max-width: 280px; line-height: 1.4; background: rgba(0, 0, 0, 0.7);
+    padding: 10px 15px; border-radius: 8px; border: 1px solid #f44336;
+    animation: pulse-error 0.7s infinite alternate ease-in-out;
+  }
+  #successText {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    color: #4caf50; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(76, 175, 80, 0.8);
+    pointer-events: none; z-index: 1000; display: none;
+    max-width: 280px; line-height: 1.4; background: rgba(0, 0, 0, 0.7);
+    padding: 10px 15px; border-radius: 8px; border: 1px solid #4caf50;
+  }
+  #responseText {
+    position: absolute; bottom: 20%; left: 50%; transform: translateX(-50%);
+    color: #2196f3; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    font-size: 16px; font-weight: 500; text-align: center;
+    text-shadow: 0 0 10px rgba(33, 150, 243, 0.8);
+    pointer-events: none; z-index: 1000; display: none;
+    max-width: 80%; line-height: 1.5; background: rgba(0, 0, 0, 0.8);
+    padding: 15px 20px; border-radius: 12px; border: 1px solid #2196f3;
+    animation: typewriter 0.8s ease-out;
+  }
+  @keyframes pulse-error {
+    from { opacity: 0.8; text-shadow: 0 0 10px rgba(244, 67, 54, 0.8); }
+    to   { opacity: 1.0; text-shadow: 0 0 20px rgba(244, 67, 54, 1.0); }
+  }
+  @keyframes typewriter {
+    from { opacity: 0; transform: translateX(-50%) scale(0.9); }
+    to   { opacity: 1; transform: translateX(-50%) scale(1); }
+  }
+
+  /* --- Tylko ?demo=1: tło testowe + panel. Bez parametru nic z tego nie ma. --- */
+  body.demo { background: #0e130d; }
+  body.demo.light { background: #e4e8d8; }
+  body.demo.checker {
+    background-image: repeating-conic-gradient(#3a3a3a 0% 25%, #2a2a2a 0% 50%);
+    background-size: 28px 28px;
+  }
+  #demoPanel {
+    position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%);
+    z-index: 2000; max-width: calc(100vw - 16px);
+    background: rgba(18, 22, 16, 0.92); color: #dde5cf;
+    border: 1px solid #43503a; border-radius: 12px; padding: 10px 12px;
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; font-size: 13px;
+    -webkit-app-region: no-drag;
+  }
+  #demoPanel .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: center; }
+  #demoPanel .row + .row { margin-top: 8px; }
+  #demoPanel .label { font-weight: 600; letter-spacing: .04em; margin-right: 2px; }
+  #demoPanel button {
+    min-height: 36px; padding: 6px 12px; border-radius: 8px; cursor: pointer;
+    border: 1px solid #55644a; background: #232b1e; color: #dde5cf; font-size: 13px;
+  }
+  #demoPanel button:hover { background: #2e3827; }
+  #demoPanel button[aria-pressed="true"] { background: #dde5cf; color: #1a2015; border-color: #dde5cf; }
+  #demoPanel label.voice {
+    display: inline-flex; align-items: center; gap: 6px; min-height: 36px;
+    padding: 0 6px; cursor: pointer;
+  }
+  #demoPanel input[type="checkbox"] { width: 18px; height: 18px; accent-color: #dde5cf; }
+</style>
+</head>
+<body>
+<div id="container">
+  <canvas id="canvas"></canvas>
+  <div id="errorText"></div>
+  <div id="successText"></div>
+  <div id="responseText"></div>
+</div>
+
+<script src="theme-runtime.js"></script>
+<script>
+"use strict";
+/* ============================ CFG (strojenie) ============================ */
+const CFG = {
+  wysokosc: 0.86,           // wysokość drzewa względem min(szerokość, wysokość) okna
+  glebokosc: 8,             // poziomy rozgałęzienia fraktala (pień = 0)
+  pien: 0.25,               // długość pnia (ułamek wysokości drzewa)
+  skrocenie: 0.74,          // mnożnik długości gałęzi na poziom (z losowym rozrzutem)
+  rozwarcie: 0.34,          // typowy kąt rozwidlenia gałęzi [rad]
+  gruboscPnia: 0.034,       // grubość pnia u podstawy (ułamek rozmiaru sceny)
+  liscieNaKoniec: 2,        // liści przy każdej końcówce korony
+  swietliki: 72,            // liczba świetlików w koronie
+  wzrostStart: 0.58,        // listening: drzewo pojawia się częściowo wyrośnięte
+  predkoscRosniecia: 0.16,  // listening: przyrost wzrostu na sekundę przy pełnym głosie
+  kolysanie: 0.010,         // amplituda kołysania korony w ciszy (ułamek sceny)
+  kolysanieGlos: 0.024,     // dodatkowe kołysanie przy pełnym głosie
+  progAkcentu: 0.16,        // skok poziomu uznawany za akcent głosu
+  przeplyw: 0.55,           // processing: prędkość światła płynącego gałęziami [cykl/s]
+  rosniecieConnecting: 4.6, // connecting: czas wzrostu od ziarna [s]
+  opadanieError: 26,        // error: opadających liści na sekundę
+};
+
+/* Kolory stanów — dokładnie jak w oryginale. */
+const stateColors = {
+  hidden: "#000000", listening: "#4fc3f7", processing: "#ff9800",
+  responding: "#9c27b0", error: "#f44336", success: "#4caf50",
+  connecting: "#ffeb3b", update: "#00e5ff",
+};
+
+const params = new URLSearchParams(window.location.search);
+const DEMO = params.get("demo") === "1";
+
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+
+let currentState = "hidden";
+let audioData = [];
+let isAnimating = false;
+let animationFrameId = null;
+let errorMessage = "";
+let successMessage = "";
+let responseTextEnabled = true;
+let hiddenSince = null;
+let stateSince = performance.now() / 1000;
+let lastFrame = performance.now() / 1000;
+
+/* Stan drzewa. */
+let wzrost = CFG.wzrostStart; // 0 = ziarno, 1 = drzewo w pełni wyrośnięte
+let poziomPoprzedni = 0;      // do wykrywania akcentów
+let rozblysk = 0;             // rozbłysk przy success/update (0..1, gaśnie)
+let opadajace = [];           // opadające liście (error, akcenty)
+let opadanieAkum = 0;         // akumulator opadających liści przy error
+
+/* Deterministyczny generator — to samo drzewo przy każdym uruchomieniu. */
+function mulberry32(ziarno) {
+  let a = ziarno >>> 0;
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/* ================= Geometria drzewa (jednostki sceny) =================
+   Układ: początek u podstawy pnia, y rośnie w dół (jak na canvasie),
+   korona zajmuje y od 0 do ok. -0,92. Gałąź to łamana z 3 punktów
+   (lekki łuk), z progiem wzrostu od odległości od korzenia. */
+const galezie = [];  // {pkt:[{x,y}...], poziom, prog0, prog1, dystans}
+const korzenie = []; // jak gałęzie, tylko w dół i krótsze
+const liscie = [];   // {x, y, kat, rozmiar, prog, progSwiecenia, faza}
+let maxDystans = 0;
+
+function budujGalezie() {
+  const los = mulberry32(20261212);
+  function galaz(x, y, kat, dlugosc, poziom, dystans) {
+    // kat: 0 = pionowo w górę, dodatni w prawo.
+    const wygiecie = (los() - 0.5) * 0.35;
+    const pkt = [{ x, y }];
+    let cx = x, cy = y, a = kat;
+    const kroki = 2;
+    for (let i = 0; i < kroki; i++) {
+      a += wygiecie / kroki + (poziom === 0 ? (los() - 0.5) * 0.05 : 0);
+      cx += Math.sin(a) * (dlugosc / kroki);
+      cy -= Math.cos(a) * (dlugosc / kroki);
+      pkt.push({ x: cx, y: cy });
+    }
+    const g = {
+      pkt, poziom,
+      prog0: dystans, prog1: dystans + dlugosc,
+      dystans: dystans + dlugosc / 2,
+      faza: los() * Math.PI * 2,
+    };
+    galezie.push(g);
+    if (g.prog1 > maxDystans) maxDystans = g.prog1;
+
+    if (poziom >= CFG.glebokosc || dlugosc < 0.012) {
+      // Końcówka korony: kępka liści.
+      for (let i = 0; i < CFG.liscieNaKoniec; i++) {
+        liscie.push({
+          x: cx + (los() - 0.5) * 0.045,
+          y: cy + (los() - 0.5) * 0.045,
+          kat: los() * Math.PI,
+          rozmiar: 0.013 + los() * 0.015,
+          prog: g.prog1,
+          progSwiecenia: los(),
+          faza: los() * Math.PI * 2,
+        });
+      }
+      return;
+    }
+    // Liście także wzdłuż zewnętrznych gałęzi, nie tylko na końcach.
+    if (poziom >= CFG.glebokosc - 2 && los() < 0.6) {
+      liscie.push({
+        x: cx + (los() - 0.5) * 0.03,
+        y: cy + (los() - 0.5) * 0.03,
+        kat: los() * Math.PI,
+        rozmiar: 0.011 + los() * 0.013,
+        prog: g.prog1,
+        progSwiecenia: los(),
+        faza: los() * Math.PI * 2,
+      });
+    }
+    const dzieci = poziom > 0 && poziom < 3 && los() < 0.3 ? 3 : 2;
+    for (let i = 0; i < dzieci; i++) {
+      const strona = dzieci === 2 ? (i === 0 ? -1 : 1) : (i - 1);
+      const rozwarcie = CFG.rozwarcie * (0.65 + los() * 0.8) * (poziom === 0 ? 1.15 : 1);
+      // Gałęzie zewnętrzne skręcają z powrotem ku pionowi — korona się domyka.
+      const nowyKat = a + strona * rozwarcie - a * 0.30 + (los() - 0.5) * 0.14;
+      const nowaDlugosc = dlugosc * CFG.skrocenie * (0.88 + los() * 0.24);
+      galaz(cx, cy, nowyKat, nowaDlugosc, poziom + 1, dystans + dlugosc);
+    }
+  }
+  galaz(0, 0, 0.03, CFG.pien, 0, 0);
+
+  // Normalizacja progów wzrostu do 0..1.
+  for (const g of galezie) {
+    g.prog0 /= maxDystans; g.prog1 /= maxDystans; g.dystans /= maxDystans;
+  }
+  for (const l of liscie) l.prog /= maxDystans;
+
+  // Korzenie: kilka łuków rozchodzących się od podstawy pnia w dół.
+  const losK = mulberry32(777);
+  for (let i = 0; i < 7; i++) {
+    const strona = i === 3 ? 0 : (i < 3 ? -1 : 1);
+    const zasieg = 0.10 + losK() * 0.17;
+    const glebi = 0.035 + losK() * 0.045;
+    const pkt = [{ x: strona * 0.008, y: -0.004 }];
+    const kroki = 3;
+    for (let k = 1; k <= kroki; k++) {
+      const f = k / kroki;
+      pkt.push({
+        x: strona * zasieg * Math.pow(f, 0.8) + (losK() - 0.5) * 0.012,
+        y: glebi * Math.sin(f * Math.PI * 0.62) + f * 0.012,
+      });
+    }
+    korzenie.push({ pkt, grubosc: 0.010 - Math.abs(i - 3) * 0.0016 });
+  }
+}
+budujGalezie();
+
+/* Gałęzie pogrupowane poziomami — rysowanie jednym stroke na poziom. */
+const galeziePoziomami = [];
+for (let i = 0; i <= CFG.glebokosc; i++) galeziePoziomami.push([]);
+for (const g of galezie) {
+  galeziePoziomami[g.poziom].push(g);
+  for (const p of g.pkt) p.hf = Math.max(0, -p.y) / CFG.wysokosc;
+}
+for (const l of liscie) l.hf = Math.max(0, -l.y) / CFG.wysokosc;
+
+/* Świetliki krążą po koronie — orbity wokół środka korony. */
+const swietliki = [];
+{
+  const los = mulberry32(4242);
+  for (let i = 0; i < CFG.swietliki; i++) {
+    swietliki.push({
+      promien: 0.08 + Math.pow(los(), 0.7) * 0.28,
+      kat: los() * Math.PI * 2,
+      predkosc: (0.05 + los() * 0.16) * (los() < 0.5 ? -1 : 1),
+      wysokosc: -0.48 - los() * 0.26,   // środek orbity w koronie
+      spłaszczenie: 0.45 + los() * 0.4,  // orbita eliptyczna
+      faza: los() * Math.PI * 2,
+      progSwiecenia: los(),
+      rozmiar: 0.0035 + los() * 0.004,
+    });
+  }
+}
+
+/* ================= Poziom audio — logika oryginału ================= */
+let audioBuffer = [];
+const AUDIO_BUFFER_SIZE = 5;
+let audioBaseline = 0.15;
+let audioMax = 0.5;
+let audioHistory = [];
+const HISTORY_SIZE = 100;
+
+function normalizeAudioLevel(rawLevel) {
+  const cappedLevel = Math.min(rawLevel, audioMax);
+  const range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+  if (cappedLevel < audioBaseline) {
+    return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  }
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+
+function processAudioLevel(data) {
+  if (!data || data.length === 0) return 0;
+  let avgLevel = 0, count = 0;
+  const relevantRange = Math.min(data.length, 20);
+  for (let i = 0; i < relevantRange; i++) {
+    const weight = (relevantRange - i) / relevantRange;
+    avgLevel += data[i] * weight;
+    count += weight;
+  }
+  if (count <= 0) return 0;
+  const rawLevel = avgLevel / count;
+
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+
+  if (audioHistory.length > 10) {
+    const sortedHistory = [...audioHistory].sort((a, b) => a - b);
+    const baselineIndex = Math.floor(sortedHistory.length * 0.15);
+    const maxIndex = Math.floor(sortedHistory.length * 0.9);
+    audioBaseline = audioBaseline * 0.9 + sortedHistory[baselineIndex] * 0.1;
+    audioMax = audioMax * 0.9 + sortedHistory[maxIndex] * 0.1;
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+
+  const normalizedLevel = normalizeAudioLevel(rawLevel);
+  audioBuffer.push(normalizedLevel);
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+
+  let smoothedLevel = 0;
+  for (let i = 0; i < audioBuffer.length; i++) smoothedLevel += audioBuffer[i];
+  return smoothedLevel / audioBuffer.length;
+}
+
+/* ================= Teksty (jak w oryginale) ================= */
+function showErrorText(message) {
+  const el = document.getElementById("errorText");
+  if (el && message) { el.textContent = message; el.style.display = "block"; }
+}
+function hideErrorText() { document.getElementById("errorText").style.display = "none"; }
+function showSuccessText(message, color) {
+  const el = document.getElementById("successText");
+  if (el && message) {
+    el.textContent = message;
+    el.style.color = color || "#4caf50";
+    el.style.textShadow = "0 0 10px " + (color || "#4caf50") + "88";
+    el.style.borderColor = color || "#4caf50";
+    el.style.display = "block";
+  }
+}
+function hideSuccessText() { document.getElementById("successText").style.display = "none"; }
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  const el = document.getElementById("responseText");
+  el.textContent = text;
+  el.style.display = "block";
+}
+function hideResponseText() { document.getElementById("responseText").style.display = "none"; }
+
+/* ================= Kolory ================= */
+function hexRgb(hex) {
+  return [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
+}
+function rgba(rgb, a) { return "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + a + ")"; }
+function mieszaj(rgb, cel, f) {
+  return [0, 1, 2].map(i => Math.round(rgb[i] + (cel[i] - rgb[i]) * f));
+}
+const KORA = [43, 32, 22];        // ciemna kora pnia i gałęzi
+const KORA_JASNA = [84, 63, 42];  // kora od strony światła
+const LISC = [26, 66, 36];        // głęboka zieleń liści w spoczynku
+
+/* ================= Rysowanie drzewa =================
+   Punkt sceny -> piksele, z kołysaniem rosnącym z wysokością i opcjonalnym
+   drżeniem (error) oraz opadaniem korony (droop przy error). */
+let scena = null; // {cx, ziemiaY, S, t, kolysanieAmp, drzenie, opadniecie}
+function punkt(x, y, faza, hf) {
+  const s = scena;
+  const wysokoscF = hf !== undefined ? hf : Math.max(0, -y) / CFG.wysokosc;
+  const wiatr = Math.sin(s.t * 0.9 + y * 2.4) * 0.7
+              + Math.sin(s.t * 2.3 + y * 5.0 + (faza || 0)) * 0.3;
+  let px = x + wiatr * s.kolysanieAmp * wysokoscF * Math.sqrt(wysokoscF);
+  let py = y + s.opadniecie * Math.abs(x) * wysokoscF;
+  if (s.drzenie > 0) {
+    px += Math.sin(s.t * 47 + (faza || 0) * 9) * s.drzenie * wysokoscF;
+    py += Math.cos(s.t * 53 + (faza || 0) * 7) * s.drzenie * 0.6 * wysokoscF;
+  }
+  return [s.cx + px * s.S, s.ziemiaY + py * s.S];
+}
+
+function rysujGalezie(baza, alfa, jasnosc) {
+  const S = scena.S;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  // Rysowanie poziomami: jeden stroke na poziom (grubość i kolor kory).
+  for (let poziom = 0; poziom <= CFG.glebokosc; poziom++) {
+    const grubosc = Math.max(0.7, CFG.gruboscPnia * S * Math.pow(0.68, poziom));
+    const kora = mieszaj(KORA, KORA_JASNA, poziom / CFG.glebokosc * 0.55);
+    ctx.strokeStyle = rgba(kora, alfa);
+    ctx.lineWidth = grubosc;
+    ctx.beginPath();
+    for (const g of galeziePoziomami[poziom]) {
+      if (wzrost <= g.prog0) continue;
+      const f = Math.min(1, (wzrost - g.prog0) / Math.max(0.001, g.prog1 - g.prog0));
+      const p0 = punkt(g.pkt[0].x, g.pkt[0].y, g.faza, g.pkt[0].hf);
+      ctx.moveTo(p0[0], p0[1]);
+      // Łamana gałęzi, przycinana do bieżącego wzrostu.
+      const odcinki = g.pkt.length - 1;
+      for (let i = 1; i <= odcinki; i++) {
+        const fSeg = i / odcinki;
+        if (f >= fSeg) {
+          const p = punkt(g.pkt[i].x, g.pkt[i].y, g.faza, g.pkt[i].hf);
+          ctx.lineTo(p[0], p[1]);
+        } else {
+          const fW = (f - (i - 1) / odcinki) * odcinki;
+          const x = g.pkt[i - 1].x + (g.pkt[i].x - g.pkt[i - 1].x) * fW;
+          const y = g.pkt[i - 1].y + (g.pkt[i].y - g.pkt[i - 1].y) * fW;
+          const p = punkt(x, y, g.faza);
+          ctx.lineTo(p[0], p[1]);
+          break;
+        }
+      }
+    }
+    ctx.stroke();
+  }
+  // Delikatna poświata koloru stanu na zewnętrznych gałęziach.
+  ctx.strokeStyle = rgba(baza, alfa * (0.10 + 0.22 * Math.max(0, jasnosc) + rozblysk * 0.35));
+  ctx.lineWidth = Math.max(0.6, CFG.gruboscPnia * S * 0.16);
+  ctx.beginPath();
+  for (let poziom = 5; poziom <= CFG.glebokosc; poziom++) {
+    for (const g of galeziePoziomami[poziom]) {
+      if (wzrost <= g.prog0) continue;
+      const f = Math.min(1, (wzrost - g.prog0) / Math.max(0.001, g.prog1 - g.prog0));
+      if (f < 1) continue;
+      const p0 = punkt(g.pkt[0].x, g.pkt[0].y, g.faza, g.pkt[0].hf);
+      ctx.moveTo(p0[0], p0[1]);
+      for (let i = 1; i < g.pkt.length; i++) {
+        const p = punkt(g.pkt[i].x, g.pkt[i].y, g.faza, g.pkt[i].hf);
+        ctx.lineTo(p[0], p[1]);
+      }
+    }
+  }
+  ctx.stroke();
+}
+
+function rysujKorzenie(alfa) {
+  const S = scena.S;
+  ctx.lineCap = "round";
+  for (const k of korzenie) {
+    ctx.strokeStyle = rgba(mieszaj(KORA, [20, 15, 10], 0.4), alfa * 0.9);
+    ctx.lineWidth = Math.max(0.8, k.grubosc * S);
+    ctx.beginPath();
+    k.pkt.forEach((p, i) => {
+      const px = scena.cx + p.x * S, py = scena.ziemiaY + p.y * S;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    });
+    ctx.stroke();
+  }
+}
+
+/* Liście: w spoczynku ciemna zieleń; zapalone (progSwiecenia poniżej
+   bieżącego „poziomu zapalenia") świecą kolorem stanu. */
+function rysujLiscie(baza, alfa, zapalenie, pulsKorony, t) {
+  const S = scena.S;
+  for (const l of liscie) {
+    if (wzrost <= l.prog) continue;
+    const pojawienie = Math.min(1, (wzrost - l.prog) / 0.05);
+    const zapalone = zapalenie > 0
+      ? Math.max(0, Math.min(1, (zapalenie - l.progSwiecenia) * 4 + 0.5))
+      : 0;
+    const migotanie = 0.75 + 0.25 * Math.sin(t * 2.2 + l.faza);
+    const swiecenie = Math.min(1, zapalone * migotanie + rozblysk * 0.8);
+    const kolor = mieszaj(LISC, baza, 0.25 + swiecenie * 0.75);
+    const rozmiar = l.rozmiar * S * pojawienie * (1 + pulsKorony * 0.35 + swiecenie * 0.3);
+    const p = punkt(l.x, l.y, l.faza, l.hf);
+    ctx.fillStyle = rgba(kolor, alfa * (0.55 + swiecenie * 0.45));
+    ctx.beginPath();
+    ctx.ellipse(p[0], p[1], rozmiar, rozmiar * 0.55, l.kat, 0, Math.PI * 2);
+    ctx.fill();
+    if (swiecenie > 0.55) { // poświata najjaśniejszych liści
+      ctx.fillStyle = rgba(baza, alfa * (swiecenie - 0.55) * 0.35);
+      ctx.beginPath();
+      ctx.arc(p[0], p[1], rozmiar * 2.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+}
+
+function rysujSwietliki(baza, alfa, zapalenie, t) {
+  const S = scena.S;
+  const jasny = mieszaj(baza, [255, 255, 255], 0.45);
+  for (const s of swietliki) {
+    if (wzrost < 0.45) continue; // świetliki pojawiają się z koroną
+    const kat = s.kat + t * s.predkosc;
+    const x = Math.cos(kat) * s.promien;
+    const y = s.wysokosc + Math.sin(kat) * s.promien * s.spłaszczenie
+            + Math.sin(t * 1.7 + s.faza) * 0.012;
+    // Zapalanie proporcjonalne do poziomu głosu + własne mruganie.
+    const zapalone = Math.max(0, Math.min(1, (zapalenie - s.progSwiecenia) * 3 + 0.4));
+    const mruganie = Math.pow(0.5 + 0.5 * Math.sin(t * 2.6 + s.faza * 3), 2);
+    const swiecenie = Math.min(1, zapalone * (0.35 + 0.65 * mruganie) + rozblysk * 0.9);
+    if (swiecenie <= 0.03) continue;
+    const p = punkt(x, y, s.faza);
+    const r = s.rozmiar * S * (0.7 + swiecenie * 0.7);
+    ctx.fillStyle = rgba(baza, alfa * swiecenie * 0.22);
+    ctx.beginPath(); ctx.arc(p[0], p[1], r * 4.2, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = rgba(baza, alfa * swiecenie * 0.45);
+    ctx.beginPath(); ctx.arc(p[0], p[1], r * 2.0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = rgba(jasny, alfa * Math.min(1, swiecenie + 0.25));
+    ctx.beginPath(); ctx.arc(p[0], p[1], Math.max(0.7, r), 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+/* Processing: impulsy światła płyną gałęziami od pnia do końcówek. */
+function rysujPrzeplyw(baza, alfa, t) {
+  const S = scena.S;
+  const jasny = mieszaj(baza, [255, 255, 255], 0.35);
+  for (const g of galezie) {
+    if (g.poziom < 1 || wzrost <= g.prog1) continue;
+    const faza = (g.dystans * 1.6 - t * CFG.przeplyw) % 1;
+    const f = faza < 0 ? faza + 1 : faza;
+    if (f > 0.14) continue;
+    const wzdluz = f / 0.14; // pozycja impulsu wzdłuż gałęzi
+    const odcinki = g.pkt.length - 1;
+    const i = Math.min(odcinki - 1, Math.floor(wzdluz * odcinki));
+    const fW = wzdluz * odcinki - i;
+    const x = g.pkt[i].x + (g.pkt[i + 1].x - g.pkt[i].x) * fW;
+    const y = g.pkt[i].y + (g.pkt[i + 1].y - g.pkt[i].y) * fW;
+    const p = punkt(x, y, g.faza);
+    const sila = Math.sin(wzdluz * Math.PI);
+    const r = Math.max(0.8, (0.0075 - g.poziom * 0.00055) * S);
+    ctx.fillStyle = rgba(baza, alfa * sila * 0.35);
+    ctx.beginPath(); ctx.arc(p[0], p[1], r * 2.6, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = rgba(jasny, alfa * sila * 0.95);
+    ctx.beginPath(); ctx.arc(p[0], p[1], r, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+/* Opadające liście: kołyszą się w dół jak prawdziwe. */
+function zrzucLisc(kolor, sila) {
+  const l = liscie[Math.floor(Math.random() * liscie.length)];
+  if (!l || wzrost <= l.prog) return;
+  opadajace.push({
+    x: l.x, y: l.y,
+    vx: (Math.random() - 0.5) * 0.03 * sila,
+    vy: 0.02 + Math.random() * 0.03,
+    kat: Math.random() * Math.PI,
+    obrot: (Math.random() - 0.5) * 3,
+    rozmiar: l.rozmiar,
+    faza: Math.random() * Math.PI * 2,
+    zycie: 0, czas: 2.6 + Math.random() * 1.6,
+    kolor: kolor,
+  });
+}
+function rysujOpadajace(dt, alfa, t) {
+  const S = scena.S;
+  opadajace = opadajace.filter(o => (o.zycie += dt) < o.czas && o.y < 0.06);
+  for (const o of opadajace) {
+    o.vy = Math.min(0.16, o.vy + dt * 0.05); // powolny spadek z oporem powietrza
+    o.x += (o.vx + Math.sin(t * 3.1 + o.faza) * 0.035) * dt;
+    o.y += o.vy * dt;
+    o.kat += o.obrot * dt;
+    const f = 1 - o.zycie / o.czas;
+    const px = scena.cx + o.x * S, py = scena.ziemiaY + o.y * S;
+    const rozmiar = o.rozmiar * S;
+    ctx.fillStyle = rgba(o.kolor, alfa * Math.min(1, f * 2) * 0.9);
+    ctx.beginPath();
+    ctx.ellipse(px, py, rozmiar, rozmiar * 0.55, o.kat, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+/* ================= Klatka ================= */
+let demoPanelH = 0;
+function resize() {
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  canvas.width = Math.round(window.innerWidth * dpr);
+  canvas.height = Math.round(window.innerHeight * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+window.addEventListener("resize", resize);
+
+function rysuj(t, dt) {
+  const W = window.innerWidth, H = window.innerHeight;
+  ctx.clearRect(0, 0, W, H);
+  if (currentState === "hidden") return;
+
+  const dostepnaH = DEMO ? H - demoPanelH : H;
+  const S = Math.min(W, dostepnaH);
+  const cx = W / 2;
+  const ziemiaY = dostepnaH / 2 + S * 0.40;
+  const wiekStanu = t - stateSince;
+
+  const poziom = (GLaSSISTOverlay.level ?? processAudioLevel(audioData));
+  const baza = hexRgb(stateColors[currentState] || stateColors.hidden);
+
+  // Jasność/puls per stan — prędkości jak w oryginale.
+  let jasnosc = 0.85, alfa = 0.96;
+  let zapalenie = 0.25;       // ułamek liści/świetlików zapalonych kolorem stanu
+  let pulsKorony = 0;         // pulsowanie korony (responding)
+  let kolysanieAmp = CFG.kolysanie;
+  let drzenie = 0, opadniecie = 0;
+  let przeplyw = false;
+
+  switch (currentState) {
+    case "listening": {
+      jasnosc = 0.72 + poziom * 0.38;
+      // Gałęzie rosną, gdy mówisz; w ciszy wzrost stoi w miejscu.
+      if (poziom > 0.12) wzrost = Math.min(1, wzrost + (poziom - 0.08) * CFG.predkoscRosniecia * dt);
+      zapalenie = 0.12 + poziom * 0.88; // świetliki proporcjonalnie do poziomu
+      kolysanieAmp = CFG.kolysanie + poziom * CFG.kolysanieGlos;
+      if (poziom - poziomPoprzedni > CFG.progAkcentu) {
+        for (let i = 0; i < 5; i++) zrzucLisc(mieszaj(LISC, baza, 0.6), 1);
+      }
+      break;
+    }
+    case "responding": {
+      jasnosc = 0.74 + poziom * 0.4;
+      wzrost += (1 - wzrost) * Math.min(1, dt * 1.6);
+      zapalenie = 0.45 + poziom * 0.55;
+      pulsKorony = poziom; // korona pulsuje jasnością i rozmiarem liści z głosem
+      kolysanieAmp = CFG.kolysanie + poziom * CFG.kolysanieGlos * 0.7;
+      break;
+    }
+    case "processing": {
+      jasnosc = 0.6 + 0.4 * Math.sin(t * 2.0);
+      wzrost += (0.94 - wzrost) * Math.min(1, dt * 1.2);
+      zapalenie = 0.3 + 0.2 * Math.max(0, jasnosc);
+      przeplyw = true; // światło płynie od pnia do końcówek
+      break;
+    }
+    case "connecting": {
+      jasnosc = 0.6 + 0.4 * Math.sin(t * 1.0);
+      // Powolny wzrost od ziarna; po wyrośnięciu cykl zaczyna się od nowa.
+      const postep = (wiekStanu % CFG.rosniecieConnecting) / CFG.rosniecieConnecting;
+      wzrost = 0.03 + (1 - Math.pow(1 - postep, 2)) * 0.82;
+      zapalenie = 0.15 + postep * 0.3;
+      alfa = 0.75;
+      break;
+    }
+    case "success": {
+      jasnosc = 1.0;
+      wzrost += (1 - wzrost) * Math.min(1, dt * 3);
+      zapalenie = 1;
+      break;
+    }
+    case "update": {
+      jasnosc = 0.6 + 0.4 * Math.sin(t * 4.5);
+      wzrost += (1 - wzrost) * Math.min(1, dt * 3);
+      zapalenie = 0.7 + 0.3 * Math.max(0, jasnosc);
+      break;
+    }
+    case "error": {
+      jasnosc = 0.6 + 0.4 * Math.sin(t * 6.0); // szybkie migotanie
+      zapalenie = 0.85;
+      drzenie = 0.0045;      // gałęzie drżą
+      opadniecie = 0.10;     // korona opada
+      kolysanieAmp = CFG.kolysanie * 0.4;
+      opadanieAkum += dt * CFG.opadanieError;
+      while (opadanieAkum >= 1) { opadanieAkum -= 1; zrzucLisc(baza, 1.4); }
+      break;
+    }
+  }
+  poziomPoprzedni = poziom;
+  rozblysk = Math.max(0, rozblysk - dt * 1.4);
+
+  // Wejście: drzewo pojawia się szybko po wake wordzie (~200 ms).
+  const wejscie = Math.min(1, wiekStanu / 0.2);
+  alfa *= wejscie;
+
+  scena = { cx, ziemiaY, S, t, kolysanieAmp, drzenie, opadniecie };
+
+  // Poświata korony w kolorze stanu.
+  const koronaY = ziemiaY - S * 0.62;
+  const poswiata = ctx.createRadialGradient(cx, koronaY, S * 0.05, cx, koronaY, S * 0.52);
+  const silaPoswiaty = (0.05 + 0.10 * Math.max(0, jasnosc) + pulsKorony * 0.10 + rozblysk * 0.22) * wejscie;
+  poswiata.addColorStop(0, rgba(baza, silaPoswiaty));
+  poswiata.addColorStop(1, rgba(baza, 0));
+  ctx.fillStyle = poswiata;
+  ctx.beginPath();
+  ctx.arc(cx, koronaY, S * 0.52, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Miękki cień i kałuża światła u podstawy pnia.
+  ctx.fillStyle = "rgba(0,0,0," + (0.22 * wejscie) + ")";
+  ctx.beginPath();
+  ctx.ellipse(cx, ziemiaY + S * 0.012, S * 0.20, S * 0.026, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = rgba(baza, (0.05 + 0.07 * Math.max(0, jasnosc)) * wejscie);
+  ctx.beginPath();
+  ctx.ellipse(cx, ziemiaY + S * 0.008, S * 0.13, S * 0.018, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Ziarno: świecący punkt, z którego rośnie drzewo przy connecting.
+  if (wzrost < 0.12) {
+    const r = S * 0.012 * (1 + 0.3 * Math.sin(t * 3));
+    ctx.fillStyle = rgba(baza, alfa * 0.30);
+    ctx.beginPath(); ctx.arc(cx, ziemiaY - S * 0.006, r * 3, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = rgba(mieszaj(baza, [255, 255, 255], 0.5), alfa);
+    ctx.beginPath(); ctx.arc(cx, ziemiaY - S * 0.006, r, 0, Math.PI * 2); ctx.fill();
+  }
+
+  rysujKorzenie(alfa);
+  rysujGalezie(baza, alfa, jasnosc);
+  if (przeplyw) rysujPrzeplyw(baza, alfa, t);
+  rysujLiscie(baza, alfa, zapalenie, pulsKorony, t);
+  rysujSwietliki(baza, alfa, zapalenie, t);
+  rysujOpadajace(dt, alfa, t);
+}
+
+function animate() {
+  if (!isAnimating) return;
+  const t = performance.now() / 1000;
+  // Linux/WebKitGTK: po hidden jeszcze ~1,5 s przezroczystych klatek,
+  // żeby wyczyszczona klatka na pewno się zaprezentowała.
+  if (hiddenSince !== null) {
+    if (currentState !== "hidden") {
+      hiddenSince = null;
+    } else if (performance.now() - hiddenSince > 1500) {
+      hiddenSince = null;
+      isAnimating = false;
+      animationFrameId = null;
+      ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+      return;
+    }
+  }
+  animationFrameId = requestAnimationFrame(animate);
+  const dt = Math.min(0.05, Math.max(0.001, t - lastFrame));
+  lastFrame = t;
+  if (DEMO) demoTick(t);
+  rysuj(t, dt);
+}
+function startAnimation() {
+  if (isAnimating) return;
+  isAnimating = true;
+  lastFrame = performance.now() / 1000;
+  animate();
+}
+function stopAnimation() {
+  hideErrorText();
+  hideSuccessText();
+  if (!isAnimating) { ctx.clearRect(0, 0, window.innerWidth, window.innerHeight); return; }
+  if (navigator.userAgent.includes("Linux")) {
+    hiddenSince = performance.now();
+    return;
+  }
+  isAnimating = false;
+  if (animationFrameId) { cancelAnimationFrame(animationFrameId); animationFrameId = null; }
+  ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+}
+
+/* ================= Zmiana stanu (jak w oryginale) ================= */
+function changeState(newState, data) {
+  data = data || {};
+  if (currentState === newState && !data?.errorMessage && !data?.successMessage) return;
+  hideErrorText();
+  hideSuccessText();
+  if (newState === "hidden") hideResponseText();
+  audioBuffer = []; // reset bufora przy zmianie stanu
+  currentState = newState;
+  stateSince = performance.now() / 1000;
+  poziomPoprzedni = 0;
+
+  if (newState === "error" && data.errorMessage) errorMessage = data.errorMessage;
+  if ((newState === "success" || newState === "connecting" || newState === "update") && data.successMessage) {
+    successMessage = data.successMessage;
+  }
+
+  if (newState === "hidden") { stopAnimation(); if (DEMO) demoOdswiez(); return; }
+
+  // Efekty wejścia per stan.
+  if (newState === "listening") wzrost = CFG.wzrostStart;
+  if (newState === "connecting") wzrost = 0.03;
+  if (newState === "success" || newState === "update") {
+    rozblysk = 1; // rozbłysk koloru stanu w koronie
+  }
+  if (newState === "error") {
+    // Pierwsza fala liści opada od razu po wejściu w error.
+    for (let i = 0; i < 26; i++) zrzucLisc(hexRgb(stateColors.error), 1.5);
+  }
+
+  if (newState === "error") showErrorText(errorMessage);
+  else if (newState === "success") showSuccessText(successMessage, "#4caf50");
+  else if (newState === "connecting") showSuccessText(successMessage, "#ffeb3b");
+  else if (newState === "update") showSuccessText(successMessage, "#00e5ff");
+
+  startAnimation();
+  if (DEMO) demoOdswiez();
+}
+
+/* ================= WebSocket (protokół oryginału) ================= */
+function initWebSocket() {
+  GLaSSISTOverlay.fitArtwork(0.7);
+  GLaSSISTOverlay.connect(packet => {
+    if (packet.type === 'state_change' && packet.state !== 'responding') hideResponseText();
+    handleWebSocketMessage(packet);
+  }, () => currentState);
+}
+function handleWebSocketMessage(data) {
+  switch (data.type) {
+    case "state_change": changeState(data.state, data); break;
+    case "audio_data": audioData = data.fft || []; break;
+    case "response_text": if (responseTextEnabled) showResponseText(data.text); break;
+    case "pong": break;
+    default: break;
+  }
+}
+
+/* ================= Demo (?demo=1): panel + symulacja głosu ================= */
+let demoPrzyciski = {};
+let demoGlos = true;
+let demoObwiednia = 0, demoCel = 0, demoNastepnaSylaba = 0;
+
+function demoTick(t) {
+  if (!demoGlos) { audioData = new Array(32).fill(0.02); return; }
+  if (t > demoNastepnaSylaba) {
+    demoNastepnaSylaba = t + 0.09 + Math.random() * 0.16;
+    demoCel = Math.random() < 0.22 ? 0.04 : 0.35 + Math.random() * 0.65;
+  }
+  demoObwiednia += (demoCel - demoObwiednia) * 0.45;
+  const fft = [];
+  let max = 0;
+  for (let i = 0; i < 32; i++) {
+    const v = demoObwiednia * Math.exp(-i / 9) * (0.55 + Math.random() * 0.7);
+    fft.push(v);
+    if (v > max) max = v;
+  }
+  audioData = max > 0 ? fft.map(v => v / max * demoObwiednia) : fft;
+}
+function demoOdswiez() {
+  for (const name in demoPrzyciski) {
+    demoPrzyciski[name].setAttribute("aria-pressed", name === currentState ? "true" : "false");
+  }
+}
+function demoInit() {
+  document.body.classList.add("demo");
+  const panel = document.createElement("div");
+  panel.id = "demoPanel";
+
+  const rzad1 = document.createElement("div");
+  rzad1.className = "row";
+  const etykieta = document.createElement("span");
+  etykieta.className = "label";
+  etykieta.textContent = "Drzewo — demo";
+  rzad1.appendChild(etykieta);
+
+  const komunikaty = {
+    error: { errorMessage: "Błąd połączenia z asystentem" },
+    success: { successMessage: "Połączenie udane" },
+    connecting: { successMessage: "Łączenie…" },
+    update: { successMessage: "Dostępna nowa wersja" },
+  };
+  ["hidden", "listening", "processing", "responding", "connecting", "success", "error", "update"]
+    .forEach(name => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = name;
+      b.setAttribute("aria-pressed", "false");
+      b.addEventListener("click", () => {
+        changeState(name, komunikaty[name] || {});
+        if (name === "responding") showResponseText("Przykładowy tekst odpowiedzi asystenta.");
+      });
+      demoPrzyciski[name] = b;
+      rzad1.appendChild(b);
+    });
+
+  const rzad2 = document.createElement("div");
+  rzad2.className = "row";
+  const glosLabel = document.createElement("label");
+  glosLabel.className = "voice";
+  const glosBox = document.createElement("input");
+  glosBox.type = "checkbox";
+  glosBox.checked = true;
+  glosBox.addEventListener("change", () => { demoGlos = glosBox.checked; });
+  glosLabel.appendChild(glosBox);
+  glosLabel.appendChild(document.createTextNode("symulacja głosu"));
+  rzad2.appendChild(glosLabel);
+
+  ["ciemne", "jasne", "szachownica"].forEach((nazwa, idx) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = "tło: " + nazwa;
+    b.addEventListener("click", () => {
+      document.body.classList.toggle("light", idx === 1);
+      document.body.classList.toggle("checker", idx === 2);
+    });
+    rzad2.appendChild(b);
+  });
+
+  panel.appendChild(rzad1);
+  panel.appendChild(rzad2);
+  document.body.appendChild(panel);
+  demoPanelH = panel.offsetHeight + 28;
+  window.addEventListener("resize", () => { demoPanelH = panel.offsetHeight + 28; });
+  demoOdswiez();
+}
+
+/* ================= Start ================= */
+resize();
+if (DEMO) {
+  demoInit();
+  changeState("listening", {});
+} else {
+  initWebSocket();
+}
+</script>
+</body>
+</html>

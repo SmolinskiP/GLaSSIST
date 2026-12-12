@@ -1,0 +1,621 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>Clockwork — GLaSSIST</title>
+<link rel="stylesheet" href="theme-edge-fade.css" />
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { background:transparent; overflow:hidden; height:100%; }
+  body { -webkit-app-region: drag; font-family:'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+  #container { width:100vw; height:100vh; position:relative; background:transparent; }
+  #canvas { display:block; width:100%; height:100%; background:transparent; }
+
+  #errorText, #successText {
+    position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+    font-size:14px; font-weight:bold; text-align:center; pointer-events:none;
+    z-index:1000; display:none; max-width:280px; line-height:1.4;
+    background:rgba(0,0,0,.7); padding:10px 15px; border-radius:8px;
+  }
+  #errorText { color:#f44336; border:1px solid #f44336;
+    text-shadow:0 0 10px rgba(244,67,54,.8); animation:pulse-error .7s infinite alternate ease-in-out; }
+  #successText { color:#4caf50; border:1px solid #4caf50; text-shadow:0 0 10px rgba(76,175,80,.8); }
+  #responseText {
+    position:absolute; bottom:20%; left:50%; transform:translateX(-50%);
+    color:#2196f3; font-size:16px; font-weight:500; text-align:center;
+    text-shadow:0 0 10px rgba(33,150,243,.8); pointer-events:none; z-index:1000;
+    display:none; max-width:80%; line-height:1.5; background:rgba(0,0,0,.8);
+    padding:15px 20px; border-radius:12px; border:1px solid #2196f3;
+    animation:typewriter .8s ease-out;
+  }
+  @keyframes pulse-error { from{opacity:.8} to{opacity:1} }
+  @keyframes typewriter { from{opacity:0; transform:translateX(-50%) scale(.9)}
+                          to{opacity:1; transform:translateX(-50%) scale(1)} }
+
+  #demo { position:fixed; left:10px; bottom:10px; z-index:2000; display:none;
+    gap:6px; flex-wrap:wrap; max-width:92vw; -webkit-app-region:no-drag; }
+  #demo button { min-height:36px; padding:6px 12px; border-radius:8px; cursor:pointer;
+    border:1px solid rgba(255,255,255,.35); background:rgba(10,10,14,.85); color:#eee; font-size:13px; }
+  #demo button.on { border-color:#fff; background:rgba(60,60,80,.9); }
+</style>
+</head>
+<body>
+<div id="container">
+  <canvas id="canvas"></canvas>
+  <div id="errorText"></div>
+  <div id="successText"></div>
+  <div id="responseText"></div>
+</div>
+<div id="demo"></div>
+
+<script src="theme-runtime.js"></script>
+<script>
+'use strict';
+/* Motyw Mechanizm zegara dla GLaSSIST — zamienny frontend na protokół
+   animation_server.py. WebSocket ws://localhost:8765 (port z hasha
+   #animation_port), komunikaty state_change / audio_data (FFT, 32 biny) /
+   response_text; klient wysyła ready, ping co 30 s, klik przy hidden =
+   activate_voice_command. Kolory stanów, teksty i normalizacja poziomu
+   identyczne jak w oryginale. Podgląd bez serwera: dopisz ?demo=1. */
+
+const CFG = {
+  module: 0.0105,     // moduł kół zębatych jako ułamek min(szer., wys.)
+  scale: 0.96,        // dopasowanie kompozycji do okna
+  speed: {            // prędkość koła głównego [rad/s] per stan
+    listening: 0.35, responding: 0.35, processing: 1.25, // processing: równy, stały obrót
+    connecting: 0.12, success: 0.55, error: 0.0, update: 0.95
+  },
+  voiceGain: 1.0,     // o ile głos przyspiesza koła przy listening/responding
+  balanceR: 0.105,    // promień koła balansowego (jednostki kompozycji)
+  tickRing: 0.235,    // promień pierścienia minutowego (jednostki kompozycji)
+};
+
+const stateColors = {
+  hidden:'#000000', listening:'#4fc3f7', processing:'#ff9800',
+  responding:'#9c27b0', error:'#f44336', success:'#4caf50',
+  connecting:'#ffeb3b', update:'#00e5ff'
+};
+
+let currentState = 'hidden', audioData = [];
+let errorMessage = '', successMessage = '', responseTextEnabled = true;
+let isAnimating = false, animationFrameId = null, hiddenSince = null;
+
+/* --- normalizacja poziomu: identyczna jak w oryginalnym frontendzie --- */
+let audioBuffer = [], audioHistory = [];
+const AUDIO_BUFFER_SIZE = 5, HISTORY_SIZE = 100;
+let audioBaseline = 0.15, audioMax = 0.5;
+
+function normalizeAudioLevel(rawLevel) {
+  const cappedLevel = Math.min(rawLevel, audioMax);
+  const range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+  if (cappedLevel < audioBaseline) return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+function processAudioLevel(data) {
+  if (!data || data.length === 0) return 0;
+  let avgLevel = 0, count = 0;
+  const relevantRange = Math.min(data.length, 20);
+  for (let i = 0; i < relevantRange; i++) {
+    const weight = (relevantRange - i) / relevantRange;
+    avgLevel += data[i] * weight; count += weight;
+  }
+  if (count <= 0) return 0;
+  const rawLevel = avgLevel / count;
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+  if (audioHistory.length > 10) {
+    const sorted = [...audioHistory].sort((a, b) => a - b);
+    audioBaseline = audioBaseline * 0.9 + sorted[Math.floor(sorted.length * 0.15)] * 0.1;
+    audioMax = audioMax * 0.9 + sorted[Math.floor(sorted.length * 0.9)] * 0.1;
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+  audioBuffer.push(normalizeAudioLevel(rawLevel));
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+  return audioBuffer.reduce((a, b) => a + b, 0) / audioBuffer.length;
+}
+
+/* --- przekładnia: koła zazębione, fazy policzone tak, by ząb trafiał we wręb --- */
+const METALS = {
+  brass:  ['#f0d47c', '#c39a35', '#77591a'],
+  copper: ['#e2a06a', '#b06a35', '#6b3a18'],
+  steel:  ['#b9c1ca', '#6d757f', '#383e46'],
+  blued:  ['#7d9fd4', '#3d5c96', '#1d2c4d'],
+};
+/* parent: koło napędzające, dir: kierunek środka względem rodzica [rad] */
+const GEARS = [
+  { n:36, metal:'brass',  spokes:5 },                                  // 0 główne
+  { n:24, metal:'copper', spokes:4, parent:0, dir:-0.91 },             // 1 prawy górny
+  { n:20, metal:'steel',  spokes:4, parent:0, dir: 2.58 },             // 2 lewy dolny
+  { n:18, metal:'blued',  spokes:4, parent:0, dir: 1.01, escape:true },// 3 koło wychwytowe
+  { n:14, metal:'brass',  spokes:0, parent:1, dir:-0.35 },             // 4 trybik
+];
+(function layoutGears() {
+  GEARS.forEach((g, i) => {
+    g.r = CFG.module * g.n / 2;                    // promień podziałowy
+    if (i === 0) { g.x = 0; g.y = 0; g.ratio = 1; g.phase = 0; return; }
+    const p = GEARS[g.parent], d = p.r + g.r;
+    g.x = p.x + Math.cos(g.dir) * d;
+    g.y = p.y + Math.sin(g.dir) * d;
+    g.ratio = -p.ratio * p.n / g.n;
+    /* warunek zazębienia: ząb rodzica na linii środków = wręb koła */
+    g.phase = g.dir + Math.PI
+      - (2 * Math.PI / g.n) * ((g.dir - p.phase) * p.n / (2 * Math.PI) + 0.5);
+  });
+})();
+
+/* --- rysowanie --- */
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, DPR = 1;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = W * DPR; canvas.height = H * DPR;
+}
+window.addEventListener('resize', resize); resize();
+
+function hexRGB(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [n >> 16 & 255, n >> 8 & 255, n & 255];
+}
+const rgba = (hex, a) => { const c = hexRGB(hex); return `rgba(${c[0]},${c[1]},${c[2]},${a})`; };
+
+let base = 0, vel = 0, prevLevel = 0, lastT = 0, stateSince = 0;
+let handX = 0, handV = 0;                 // sprężyna wskazówki sekundowej
+let balPhase = 0, balAmp = 0.9;           // balans: faza i amplituda wahań
+let jamBase = 0;                          // pozycja zacięcia przy error
+let smoothBins = new Array(32).fill(0);
+
+function gearPath(g, S) {
+  const r = g.r * S, m = CFG.module * S;
+  const tip = r + (g.escape ? m * 1.5 : m * 0.85);
+  const root = r - m * 0.95;
+  const p = 2 * Math.PI / g.n;
+  ctx.beginPath();
+  for (let k = 0; k < g.n; k++) {
+    const a = k * p;
+    const pts = g.escape
+      ? [[-0.50, root], [0.30, tip], [0.44, root]]            // zęby wychwytowe, pochylone
+      : [[-0.50, root], [-0.30, root], [-0.15, tip], [0.15, tip], [0.30, root]];
+    pts.forEach(([f, rad], j) => {
+      const x = Math.cos(a + f * p) * rad, y = Math.sin(a + f * p) * rad;
+      if (k === 0 && j === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+  }
+  ctx.closePath();
+  if (g.spokes) {                                     // okna między ramionami
+    for (let i = 0; i < g.spokes; i++) {
+      const a = i / g.spokes * 2 * Math.PI + 0.3;
+      ctx.moveTo(Math.cos(a) * r * 0.56 + r * 0.21, Math.sin(a) * r * 0.56);
+      ctx.arc(Math.cos(a) * r * 0.56, Math.sin(a) * r * 0.56, r * 0.21, 0, Math.PI * 2);
+    }
+  }
+  ctx.moveTo(r * 0.16, 0);
+  ctx.arc(0, 0, r * 0.16, 0, Math.PI * 2);            // otwór osi
+}
+
+function drawGear(g, S, color, pulse) {
+  const r = g.r * S;
+  ctx.save();
+  ctx.translate(g.x * S, g.y * S);
+  ctx.rotate(g.phase + g.ratio * base);
+  const grad = ctx.createLinearGradient(-r, -r, r, r);
+  const [hi, mid, lo] = METALS[g.metal];
+  grad.addColorStop(0, hi); grad.addColorStop(0.5, mid); grad.addColorStop(1, lo);
+  gearPath(g, S);
+  ctx.fillStyle = grad;
+  ctx.fill('evenodd');
+  ctx.strokeStyle = 'rgba(20,14,4,.55)';
+  ctx.lineWidth = Math.max(0.8, S * 0.0016);
+  ctx.stroke();
+  /* pierścień wieńca i piasta */
+  ctx.strokeStyle = 'rgba(255,240,200,.28)';
+  ctx.beginPath(); ctx.arc(0, 0, r * 0.84, 0, Math.PI * 2); ctx.stroke();
+  ctx.fillStyle = lo;
+  ctx.beginPath(); ctx.arc(0, 0, r * 0.17, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+  /* kamień łożyskowy: rubin świecący kolorem stanu */
+  const jx = g.x * S, jy = g.y * S, jr = Math.max(2.2, r * 0.075);
+  ctx.save();
+  ctx.shadowColor = rgba(color, 0.9); ctx.shadowBlur = jr * 3.2 * pulse;
+  const ruby = ctx.createRadialGradient(jx - jr * 0.3, jy - jr * 0.3, 0, jx, jy, jr);
+  ruby.addColorStop(0, '#ff8a7a'); ruby.addColorStop(0.55, '#c81e2e'); ruby.addColorStop(1, '#5e0a14');
+  ctx.fillStyle = ruby;
+  ctx.beginPath(); ctx.arc(jx, jy, jr, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+  ctx.strokeStyle = 'rgba(240,212,124,.8)'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.arc(jx, jy, jr + 1.2, 0, Math.PI * 2); ctx.stroke();
+}
+
+function drawAnchor(S, color, pulse) {
+  const esc = GEARS[3];
+  const ex = esc.x * S, ey = esc.y * S, er = esc.r * S;
+  const px = ex + Math.cos(esc.dir) * er * 1.62;      // oś kotwicy poza kołem
+  const py = ey + Math.sin(esc.dir) * er * 1.62;
+  const rotD = esc.phase + esc.ratio * base;
+  const rock = currentState === 'error'
+    ? 0.13                                            // kotwica zablokowana
+    : Math.sin(rotD * esc.n / 2) * 0.085;             // tik-tak w rytm zębów
+  ctx.save();
+  ctx.translate(px, py); ctx.rotate(rock);
+  ctx.strokeStyle = '#2c3e63'; ctx.lineCap = 'round';
+  ctx.lineWidth = Math.max(3, S * 0.008);
+  for (const s of [-1, 1]) {                          // ramiona z paletami
+    const a = esc.dir + Math.PI + s * 0.96;
+    const tx = ex + Math.cos(a) * er * 1.10 - px;
+    const ty = ey + Math.sin(a) * er * 1.10 - py;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.quadraticCurveTo(tx * 0.55, ty * 0.30, tx, ty);
+    ctx.stroke();
+    ctx.fillStyle = rgba(color, 0.35 + 0.55 * pulse); // paleta błyska przy tyknięciu
+    ctx.beginPath(); ctx.arc(tx, ty, Math.max(2, S * 0.006), 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.beginPath();                                    // trzon kotwicy
+  ctx.moveTo(0, 0);
+  ctx.lineTo(Math.cos(esc.dir) * er * 0.55, Math.sin(esc.dir) * er * 0.55);
+  ctx.stroke();
+  ctx.fillStyle = '#8fa8cc';
+  ctx.beginPath(); ctx.arc(0, 0, Math.max(2.5, S * 0.008), 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+
+function drawBalance(S, color, pulse) {
+  const bx = -0.295 * S, by = -0.255 * S, R = CFG.balanceR * S;
+  const ang = Math.sin(balPhase) * balAmp;            // kąt wychylenia balansu
+  ctx.save();
+  ctx.translate(bx, by);
+  /* wieniec balansu ze śrubami regulacyjnymi */
+  ctx.save(); ctx.rotate(ang);
+  const rim = ctx.createLinearGradient(-R, -R, R, R);
+  rim.addColorStop(0, '#f0d47c'); rim.addColorStop(0.5, '#c39a35'); rim.addColorStop(1, '#77591a');
+  ctx.strokeStyle = rim; ctx.lineWidth = S * 0.017;
+  ctx.beginPath(); ctx.arc(0, 0, R, 0, Math.PI * 2); ctx.stroke();
+  ctx.strokeStyle = 'rgba(20,14,4,.5)'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.arc(0, 0, R + S * 0.0085, 0, Math.PI * 2); ctx.stroke();
+  ctx.beginPath(); ctx.arc(0, 0, R - S * 0.0085, 0, Math.PI * 2); ctx.stroke();
+  ctx.fillStyle = '#565d66';
+  for (let i = 0; i < 8; i++) {
+    const a = i / 8 * Math.PI * 2;
+    ctx.beginPath();
+    ctx.arc(Math.cos(a) * R, Math.sin(a) * R, S * 0.0075, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.strokeStyle = '#8a6a24'; ctx.lineWidth = S * 0.011; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(-R, 0); ctx.lineTo(R, 0); ctx.stroke();   // ramię balansu
+  ctx.restore();
+  /* sprężyna włosowa: spirala oddycha w rytm wahań */
+  const breathe = 1 + Math.sin(balPhase) * 0.10;
+  ctx.strokeStyle = 'rgba(125,159,212,.92)';
+  ctx.lineWidth = Math.max(1.1, S * 0.0026);
+  ctx.beginPath();
+  const turns = 5.5, steps = 220;
+  for (let i = 0; i <= steps; i++) {
+    const f = i / steps;
+    const a = f * turns * Math.PI * 2 + ang * 0.35;
+    const r = R * (0.10 + f * 0.55) * breathe;
+    const x = Math.cos(a) * r, y = Math.sin(a) * r;
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+  /* mostek balansu z kamieniem świecącym kolorem stanu */
+  ctx.strokeStyle = '#3a3f47'; ctx.lineWidth = S * 0.020; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(-R * 1.25, -R * 0.95); ctx.lineTo(0, 0); ctx.stroke();
+  ctx.fillStyle = '#565d66';
+  ctx.beginPath(); ctx.arc(-R * 1.25, -R * 0.95, S * 0.010, 0, Math.PI * 2); ctx.fill();
+  const jr = Math.max(2.4, S * 0.009);
+  ctx.save();
+  ctx.shadowColor = rgba(color, 0.95); ctx.shadowBlur = jr * 3.4 * pulse;
+  const ruby = ctx.createRadialGradient(-jr * 0.3, -jr * 0.3, 0, 0, 0, jr);
+  ruby.addColorStop(0, '#ff8a7a'); ruby.addColorStop(0.55, '#c81e2e'); ruby.addColorStop(1, '#5e0a14');
+  ctx.fillStyle = ruby;
+  ctx.beginPath(); ctx.arc(0, 0, jr, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+  ctx.strokeStyle = 'rgba(240,212,124,.85)'; ctx.lineWidth = 1.1;
+  ctx.beginPath(); ctx.arc(0, 0, jr + 1.6, 0, Math.PI * 2); ctx.stroke();
+  ctx.restore();
+}
+
+function drawHand(angle, len, width, fill, tail) {
+  ctx.save(); ctx.rotate(angle);
+  ctx.fillStyle = fill;
+  ctx.beginPath();                                    // wskazówka w kształcie miecza
+  ctx.moveTo(-tail, 0);
+  ctx.lineTo(len * 0.72, -width);
+  ctx.lineTo(len, 0);
+  ctx.lineTo(len * 0.72, width);
+  ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+
+function draw(t, dt) {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  if (currentState === 'hidden') return;
+
+  const color = stateColors[currentState] || '#4fc3f7';
+  const audioMode = currentState === 'listening' || currentState === 'responding';
+  const level = audioMode ? (GLaSSISTOverlay.level ?? processAudioLevel(audioData))
+              : currentState === 'success' ? 0.8 : 0.35;
+  let pulse = currentState === 'processing' ? 0.6 + 0.4 * Math.sin(t * 2)
+              : currentState === 'error' ? 0.6 + 0.4 * Math.sin(t * 6)
+              : currentState === 'connecting' ? 0.6 + 0.4 * Math.sin(t * 1)
+              : currentState === 'update' ? 0.6 + 0.4 * Math.sin(t * 4.5)
+              : 0.7 + level * 0.3;
+
+  /* rozbłysk na kamieniach przy success/update */
+  if (currentState === 'success' || currentState === 'update')
+    pulse += Math.exp(-(t - stateSince) * 2.2) * 1.3;
+
+  /* napęd: listening/responding koła przyspieszają z głosem, processing
+     równy stały obrót, connecting mechanizm nakręca się powoli,
+     error zacięcie: koła cofają się sprężyście do pozycji zacięcia */
+  let target = CFG.speed[currentState] ?? 0.35;
+  if (currentState === 'listening') target = 0.16 + level * CFG.voiceGain;
+  else if (currentState === 'responding') target = 0.22 + level * CFG.voiceGain * 0.85;
+  else if (currentState === 'connecting')
+    target = 0.05 + Math.min(0.42, (t - stateSince) * 0.07);
+  if (currentState === 'error') {
+    vel += (-(base - jamBase) * 34 - vel * 6.5) * dt;
+  } else {
+    const rate = audioMode ? 3.2 : 1.4;
+    vel += (target - vel) * Math.min(1, dt * rate);
+  }
+  base += vel * dt;
+  const recoil = currentState === 'error'
+    ? Math.sin(t * 38) * 0.0035 * pulse               // mechanizm szarpie się w zacięciu
+    : Math.sin(base * 18) * 0.0032 * Math.min(1, Math.abs(vel) * 3); // cofanie wychwytu
+  const baseReal = base; base += recoil;
+
+  /* akcent głosu kopie sprężynę wskazówki sekundowej i balans tyka */
+  const spike = Math.max(0, level - prevLevel); prevLevel = level;
+  handV += spike * 2.6 + (Math.random() - 0.5) * level * dt * 22;
+  handV += (-90 * handX - 7 * handV) * dt;
+  handX += handV * dt;
+
+  /* balans: wahania, amplituda rośnie z głosem, akcent = tyknięcie */
+  const balFreq = currentState === 'processing' ? 2.6
+    : currentState === 'connecting' ? 0.7 + Math.min(1.1, (t - stateSince) * 0.25)
+    : currentState === 'error' ? 0.9 : 1.9;
+  const balTarget = currentState === 'error' ? 0.14
+    : audioMode ? 0.75 + level * 0.75 : 1.0;
+  balAmp += (balTarget - balAmp) * Math.min(1, dt * 2.2);
+  balAmp = Math.min(1.7, balAmp + spike * 0.9);
+  balPhase += dt * balFreq * Math.PI * 2 + spike * 0.55;
+
+  const S = Math.min(W, H) * CFG.scale;
+  ctx.save();
+  ctx.translate(W / 2, H / 2);
+
+  /* miękka poświata i ciemna tarcza pod mechanizmem */
+  const glow = ctx.createRadialGradient(0, 0, S * 0.1, 0, 0, S * 0.52);
+  glow.addColorStop(0, rgba(color, 0.16 * pulse));
+  glow.addColorStop(0.65, 'rgba(14,12,8,.42)');
+  glow.addColorStop(1, 'rgba(14,12,8,0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath(); ctx.arc(0, 0, S * 0.52, 0, Math.PI * 2); ctx.fill();
+
+  /* koła boczne, potem pierścień minutowy, na wierzchu koło główne */
+  for (let i = GEARS.length - 1; i >= 1; i--) drawGear(GEARS[i], S, color, pulse);
+  drawAnchor(S, color, pulse);
+
+  const ringR = CFG.tickRing * S;
+  ctx.fillStyle = 'rgba(12,11,14,.58)';
+  ctx.beginPath();
+  ctx.arc(0, 0, ringR + S * 0.020, 0, Math.PI * 2);
+  ctx.arc(0, 0, ringR - S * 0.020, 0, Math.PI * 2, true);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(195,154,53,.75)'; ctx.lineWidth = Math.max(1, S * 0.0022);
+  for (const rr of [ringR + S * 0.020, ringR - S * 0.020]) {
+    ctx.beginPath(); ctx.arc(0, 0, rr, 0, Math.PI * 2); ctx.stroke();
+  }
+  for (let i = 0; i < 32; i++) {
+    const bin = audioData.length ? (audioData[i] || 0) : 0;
+    smoothBins[i] += (bin - smoothBins[i]) * Math.min(1, dt * 14);
+  }
+  for (let i = 0; i < 60; i++) {                      // kreski minutowe = widmo głosu
+    const a = i / 60 * Math.PI * 2 - Math.PI / 2;
+    const hour = i % 5 === 0;
+    let v;
+    if (audioMode) {
+      const bin = i < 30 ? Math.floor(i / 30 * 32) : Math.floor((59 - i) / 30 * 32);
+      v = Math.min(1, smoothBins[Math.min(31, bin)] * 1.7);
+    } else if (currentState === 'processing' || currentState === 'update') {
+      const f = ((i / 60 - t * 0.45) % 1 + 1) % 1;
+      v = Math.max(0, 1 - f * 3.2);
+    } else if (currentState === 'connecting') {
+      v = i / 60 < Math.min(1, (t - stateSince) / 2.4) ? 0.85 : 0.08;
+    } else if (currentState === 'success') {
+      v = 0.55 + 0.45 * Math.sin(t * 3 - i * 0.35);
+    } else v = pulse * 0.7;
+    const len = S * (hour ? 0.030 : 0.017) * (0.75 + v * 0.55);
+    ctx.strokeStyle = v > 0.06 ? rgba(color, 0.25 + v * 0.75) : 'rgba(220,210,190,.35)';
+    ctx.lineWidth = Math.max(1.2, S * (hour ? 0.0045 : 0.0024));
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * (ringR - len / 2), Math.sin(a) * (ringR - len / 2));
+    ctx.lineTo(Math.cos(a) * (ringR + len / 2), Math.sin(a) * (ringR + len / 2));
+    ctx.stroke();
+  }
+  for (let i = 0; i < 4; i++) {                       // śruby pierścienia
+    const a = i * Math.PI / 2 + Math.PI / 4;
+    const sx = Math.cos(a) * ringR, sy = Math.sin(a) * ringR;
+    ctx.fillStyle = '#565d66';
+    ctx.beginPath(); ctx.arc(sx, sy, S * 0.0075, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(10,10,12,.8)'; ctx.lineWidth = Math.max(1, S * 0.002);
+    ctx.beginPath();
+    ctx.moveTo(sx - Math.cos(a + 0.7) * S * 0.006, sy - Math.sin(a + 0.7) * S * 0.006);
+    ctx.lineTo(sx + Math.cos(a + 0.7) * S * 0.006, sy + Math.sin(a + 0.7) * S * 0.006);
+    ctx.stroke();
+  }
+
+  drawGear(GEARS[0], S, color, pulse);
+  drawBalance(S, color, pulse);
+
+  /* success: fala światła rozchodząca się po mechanizmie */
+  if (currentState === 'success' || currentState === 'update') {
+    const f = ((t - stateSince) % 1.6) / 1.6;
+    ctx.strokeStyle = rgba(color, (1 - f) * 0.75);
+    ctx.lineWidth = Math.max(2, S * 0.012 * (1 - f) + 1);
+    ctx.beginPath(); ctx.arc(0, 0, S * (0.05 + f * 0.42), 0, Math.PI * 2); ctx.stroke();
+  }
+  /* error: iskry na zazębieniu koła głównego z miedzianym */
+  if (currentState === 'error') {
+    const g = GEARS[1];
+    const mx = Math.cos(g.dir) * GEARS[0].r * S, my = Math.sin(g.dir) * GEARS[0].r * S;
+    ctx.strokeStyle = `rgba(255,${140 + Math.random() * 80 | 0},40,${0.5 + Math.random() * 0.5})`;
+    ctx.lineWidth = 1.4;
+    for (let i = 0; i < 7; i++) {
+      const a = Math.random() * Math.PI * 2, l = S * (0.012 + Math.random() * 0.03) * pulse;
+      ctx.beginPath(); ctx.moveTo(mx, my);
+      ctx.lineTo(mx + Math.cos(a) * l, my + Math.sin(a) * l); ctx.stroke();
+    }
+  }
+
+  /* wskazówki: start 10:10, idą z mechanizmem; sekundowa drży od głosu */
+  const shake = currentState === 'error' ? Math.sin(t * 31) * 0.012 * pulse : 0;
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,.55)'; ctx.shadowBlur = S * 0.008; ctx.shadowOffsetY = S * 0.004;
+  drawHand(-Math.PI / 2 - 0.92 + base * 0.029 + shake, S * 0.135, S * 0.016, '#24365c', S * 0.030);
+  drawHand(-Math.PI / 2 + 0.92 + base * 0.35 + shake,  S * 0.205, S * 0.011, '#2c4470', S * 0.034);
+  ctx.restore();
+  ctx.save();
+  ctx.rotate(-Math.PI / 2 + base * 2.2 + handX + shake * 2);
+  ctx.strokeStyle = rgba(color, 0.55 + 0.45 * pulse);
+  ctx.lineWidth = Math.max(1.4, S * 0.0032); ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(-S * 0.055, 0); ctx.lineTo(ringR + S * 0.012, 0); ctx.stroke();
+  ctx.fillStyle = rgba(color, 0.9);                   // przeciwwaga sekundnika
+  ctx.beginPath(); ctx.arc(-S * 0.062, 0, S * 0.011, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+  /* oś wskazówek */
+  const cap = ctx.createRadialGradient(-S * 0.004, -S * 0.004, 0, 0, 0, S * 0.018);
+  cap.addColorStop(0, '#f0d47c'); cap.addColorStop(1, '#77591a');
+  ctx.fillStyle = cap;
+  ctx.beginPath(); ctx.arc(0, 0, S * 0.018, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = rgba(color, 0.35 + 0.6 * pulse);
+  ctx.beginPath(); ctx.arc(0, 0, S * 0.006, 0, Math.PI * 2); ctx.fill();
+
+  ctx.restore();
+  base = baseReal;
+}
+
+function animate(now) {
+  if (!isAnimating) return;
+  if (hiddenSince !== null) {
+    if (currentState !== 'hidden') hiddenSince = null;
+    else if (performance.now() - hiddenSince > 1500) {
+      hiddenSince = null; isAnimating = false; animationFrameId = null;
+      draw(0, 0); return;
+    }
+  }
+  animationFrameId = requestAnimationFrame(animate);
+  const t = now * 0.001, dt = Math.min(0.05, lastT ? t - lastT : 0.016);
+  lastT = t;
+  draw(t, dt);
+}
+function startAnimation() {
+  if (isAnimating) return;
+  isAnimating = true; lastT = 0;
+  animationFrameId = requestAnimationFrame(animate);
+}
+function stopAnimation() {
+  hideErrorText(); hideSuccessText();
+  if (!isAnimating) { draw(0, 0); return; }
+  if (navigator.userAgent.includes('Linux')) { hiddenSince = performance.now(); return; }
+  isAnimating = false;
+  if (animationFrameId) cancelAnimationFrame(animationFrameId);
+  animationFrameId = null;
+  draw(0, 0);
+}
+
+/* --- teksty: jak w oryginale --- */
+const $ = id => document.getElementById(id);
+function showErrorText(m) { if (m) { $('errorText').textContent = m; $('errorText').style.display = 'block'; } }
+function hideErrorText() { $('errorText').style.display = 'none'; }
+function showSuccessText(m, color = '#4caf50') {
+  if (!m) return;
+  const el = $('successText');
+  el.textContent = m; el.style.color = color;
+  el.style.borderColor = color; el.style.textShadow = `0 0 10px ${color}88`;
+  el.style.display = 'block';
+}
+function hideSuccessText() { $('successText').style.display = 'none'; }
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  $('responseText').textContent = text;
+  $('responseText').style.display = 'block';
+}
+function hideResponseText() { $('responseText').style.display = 'none'; }
+
+function changeState(newState, data = {}) {
+  if (currentState === newState && !data?.errorMessage && !data?.successMessage) return;
+  hideErrorText(); hideSuccessText();
+  if (newState === 'hidden') hideResponseText();
+  audioBuffer = [];
+  if (newState === 'error') { jamBase = base; vel = -1.5; } // zacięcie: koła cofają się
+  currentState = newState;
+  stateSince = performance.now() * 0.001;
+  if (newState === 'error' && data.errorMessage) errorMessage = data.errorMessage;
+  if (['success', 'connecting', 'update'].includes(newState) && data.successMessage)
+    successMessage = data.successMessage;
+  if (newState === 'hidden') { stopAnimation(); return; }
+  if (newState === 'error') showErrorText(errorMessage);
+  else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+  else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+  else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+  startAnimation();
+}
+
+/* --- WebSocket: protokół animation_server.py --- */
+const DEMO = new URLSearchParams(location.search).has('demo');
+function initWebSocket() {
+  GLaSSISTOverlay.fitArtwork(0.7);
+  GLaSSISTOverlay.connect(packet => {
+    if (packet.type === 'state_change' && packet.state !== 'responding') hideResponseText();
+    handleWebSocketMessage(packet);
+  }, () => currentState);
+}
+function handleWebSocketMessage(data) {
+  switch (data.type) {
+    case 'state_change': changeState(data.state, data); break;
+    case 'audio_data': audioData = data.fft || []; break;
+    case 'response_text': showResponseText(data.text); break;
+    case 'pong': break;
+  }
+}
+
+/* --- demo (?demo=1): panel stanów + symulowany głos --- */
+if (DEMO) {
+  document.body.style.background = '#101014';
+  const bar = $('demo'); bar.style.display = 'flex';
+  const msgs = { error: { errorMessage: 'Brak połączenia z serwerem' },
+                 success: { successMessage: 'Połączenie udane' },
+                 connecting: { successMessage: 'Łączenie…' },
+                 update: { successMessage: 'Dostępna nowa wersja' } };
+  ['hidden','listening','processing','responding','connecting','success','error','update']
+    .forEach(s => {
+      const b = document.createElement('button');
+      b.textContent = s;
+      b.onclick = () => {
+        bar.querySelectorAll('button').forEach(x => x.classList.remove('on'));
+        b.classList.add('on');
+        changeState(s, msgs[s] || {});
+        if (s === 'responding') showResponseText('Jasne, już sprawdzam.');
+      };
+      bar.appendChild(b);
+    });
+  setInterval(() => { // symulacja widma głosu: sylaby + pauzy
+    const t = performance.now() * 0.001;
+    const env = Math.max(0, Math.sin(t * 1.7)) * (0.55 + 0.45 * Math.sin(t * 7.3));
+    audioData = Array.from({ length: 32 }, (_, i) =>
+      Math.max(0, env * Math.exp(-i / 11) * (0.7 + 0.5 * Math.random())));
+  }, 50);
+  changeState('listening');
+}
+
+initWebSocket();
+</script>
+</body>
+</html>

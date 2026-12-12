@@ -1,0 +1,5 @@
+/* Keep the outside 3% clear even at the largest overlay size. */
+#canvas, #comet {
+    mask-image: radial-gradient(closest-side, black 78%, #000000bf 82%,
+        #00000040 90%, transparent 94%);
+}

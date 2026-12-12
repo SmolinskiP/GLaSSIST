@@ -1,0 +1,908 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+
+<link rel="icon" href="data:," />
+<title>Thunderstorm — GLaSSIST</title>
+<link rel="stylesheet" href="theme-edge-fade.css" />
+<style>
+  /* Motyw „Burza" — zamienny frontend nakładki GLaSSIST.
+     Ciemna chmura burzowa, deszcz i błyskawice trzaskające na akcentach głosu.
+     Ten sam protokół co oryginalny frontend/index.html (pierścień Three.js):
+     WebSocket ws://localhost:8765 (port z #animation_port=NNNN),
+     komunikaty state_change / audio_data / response_text.
+     Bez parametrów: czysta nakładka, tło przezroczyste.
+     Z ?demo=1: panel testowy w przeglądarce, bez WebSocket. */
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { background: transparent; overflow: hidden; }
+  body { -webkit-app-region: drag; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+
+  #container { width: 100vw; height: 100vh; position: relative; background: transparent; }
+  #canvas { display: block; width: 100%; height: 100%; background: transparent; }
+
+  /* --- Teksty: te same id i style co w oryginale --- */
+  #errorText {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    color: #f44336; font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(244, 67, 54, 0.8); pointer-events: none; z-index: 1000;
+    display: none; max-width: 280px; line-height: 1.4;
+    background: rgba(0, 0, 0, 0.7); padding: 10px 15px; border-radius: 8px;
+    border: 1px solid #f44336; animation: pulse-error 0.7s infinite alternate ease-in-out;
+  }
+  #successText {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    color: #4caf50; font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(76, 175, 80, 0.8); pointer-events: none; z-index: 1000;
+    display: none; max-width: 280px; line-height: 1.4;
+    background: rgba(0, 0, 0, 0.7); padding: 10px 15px; border-radius: 8px;
+    border: 1px solid #4caf50;
+  }
+  #responseText {
+    position: absolute; bottom: 20%; left: 50%; transform: translateX(-50%);
+    color: #2196f3; font-size: 16px; font-weight: 500; text-align: center;
+    text-shadow: 0 0 10px rgba(33, 150, 243, 0.8); pointer-events: none; z-index: 1000;
+    display: none; max-width: 80%; line-height: 1.5;
+    background: rgba(0, 0, 0, 0.8); padding: 15px 20px; border-radius: 12px;
+    border: 1px solid #2196f3; animation: typewriter 0.8s ease-out;
+  }
+  @keyframes pulse-error {
+    from { opacity: 0.8; text-shadow: 0 0 10px rgba(244, 67, 54, 0.8); }
+    to   { opacity: 1.0; text-shadow: 0 0 20px rgba(244, 67, 54, 1.0); }
+  }
+  @keyframes typewriter {
+    from { opacity: 0; transform: translateX(-50%) scale(0.9); }
+    to   { opacity: 1; transform: translateX(-50%) scale(1); }
+  }
+
+  /* --- Tryb demo (?demo=1): tło testowe + panel. Bez parametru nic z tego nie ma. --- */
+  body.demo { background: #0b0e14; -webkit-app-region: no-drag; }
+  body.demo.checker {
+    background-color: #2a2a2a;
+    background-image:
+      linear-gradient(45deg, #3a3a3a 25%, transparent 25%, transparent 75%, #3a3a3a 75%),
+      linear-gradient(45deg, #3a3a3a 25%, transparent 25%, transparent 75%, #3a3a3a 75%);
+    background-size: 24px 24px;
+    background-position: 0 0, 12px 12px;
+  }
+  body.demo.light { background: #dfe5ec; }
+  #demoPanel {
+    position: fixed; left: 50%; bottom: max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px));
+    transform: translateX(-50%);
+    display: none; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: center;
+    max-width: min(96vw, 860px); padding: 10px 12px; z-index: 2000;
+    background: rgba(13, 17, 26, 0.92); border: 1px solid rgba(129, 166, 214, 0.35);
+    border-radius: 12px 12px 0 0; color: #d7e3f2; font-size: 13px;
+  }
+  body.demo #demoPanel { display: flex; }
+  #demoPanel .title { font-weight: 600; letter-spacing: .04em; margin-right: 2px; color: #a9c8ee; }
+  #demoPanel button {
+    min-height: 36px; padding: 6px 12px; border-radius: 8px; cursor: pointer;
+    background: rgba(255,255,255,0.05); color: #d7e3f2;
+    border: 1px solid rgba(129, 166, 214, 0.35); font: inherit;
+  }
+  #demoPanel button:hover { background: rgba(255,255,255,0.12); }
+  #demoPanel button[aria-pressed="true"] { background: rgba(79,195,247,0.18); border-color: #4fc3f7; color: #fff; }
+  #demoPanel button .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
+  #demoPanel label { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; cursor: pointer; }
+  #demoPanel input[type="range"] { width: 110px; accent-color: #4fc3f7; min-height: 36px; }
+  #demoPanel input[type="checkbox"] { width: 18px; height: 18px; accent-color: #4fc3f7; }
+  #demoPanel .hint { width: 100%; text-align: center; color: rgba(215,227,242,0.55); font-size: 12px; }
+  @media (max-width: 560px) {
+    #demoPanel { font-size: 12px; padding: 8px; }
+    #demoPanel button { padding: 6px 9px; font-size: 12px; }
+    #demoPanel .hint { display: none; }
+    body.demo #responseText { bottom: 308px; }
+  }
+</style>
+</head>
+<body>
+<div id="container">
+  <canvas id="canvas"></canvas>
+  <div id="errorText"></div>
+  <div id="successText"></div>
+  <div id="responseText"></div>
+</div>
+
+<div id="demoPanel" aria-label="Panel testowy motywu Burza"></div>
+
+<script src="theme-runtime.js"></script>
+<script>
+'use strict';
+/* =====================================================================
+   CFG — strojenie motywu. Logika/protokół bez zmian względem oryginału.
+   ===================================================================== */
+const CFG = {
+  skalaSceny: 0.94,        // rozmiar sceny = min(szerokość, wysokość) * skala
+  gestoscDeszczu: 1.0,     // mnożnik liczby kropli
+  maksKropli: 420,         // limit kropli deszczu
+  czestoscBlyskawic: 1.0,  // mnożnik częstości wyładowań
+  progAkcentu: 0.17,       // skok poziomu głosu = błyskawica
+  poswiata: 1.0            // siła poświaty koloru stanu za chmurą
+};
+
+const params = new URLSearchParams(window.location.search);
+const DEMO = params.get('demo') === '1';
+
+/* Kolory stanów — jak w oryginale */
+const stateColors = {
+  hidden:     '#000000',
+  listening:  '#4fc3f7',
+  processing: '#ff9800',
+  responding: '#9c27b0',
+  error:      '#f44336',
+  success:    '#4caf50',
+  connecting: '#ffeb3b',
+  update:     '#00e5ff'
+};
+
+/* ---------- pomocnicze: kolory ---------- */
+function hexRgb(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+function mix(a, b, t) {
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+}
+function rgba(c, a) {
+  return 'rgba(' + (c[0] | 0) + ',' + (c[1] | 0) + ',' + (c[2] | 0) + ',' + a + ')';
+}
+const WHITE = [255, 255, 255], BLACK = [0, 0, 0];
+function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+function lerp(a, b, t) { return a + (b - a) * t; }
+let seed = 135792468;
+function rnd() { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; }
+function hash1(n) { const x = Math.sin(n * 127.1) * 43758.5453; return x - Math.floor(x); }
+
+/* =====================================================================
+   Stan aplikacji — jak w oryginale
+   ===================================================================== */
+let currentState = 'hidden';
+let audioData = [];
+let isAnimating = false;
+let errorMessage = '';
+let successMessage = '';
+let responseTextEnabled = true;
+let currentResponseText = '';
+let responseTextTimeout = null;
+
+let audioBuffer = [];
+const AUDIO_BUFFER_SIZE = 5;
+let audioBaseline = 0.15;
+let audioMax = 0.5;
+let audioHistory = [];
+const HISTORY_SIZE = 100;
+
+/* =====================================================================
+   Canvas
+   ===================================================================== */
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, DPR = 1;
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = Math.round(W * DPR);
+  canvas.height = Math.round(H * DPR);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  if (!isAnimating) renderFrame();
+}
+window.addEventListener('resize', resize);
+
+/* =====================================================================
+   Teksty — jak w oryginale
+   ===================================================================== */
+function showErrorText(message) {
+  const el = document.getElementById('errorText');
+  if (el && message) { el.textContent = message; el.style.display = 'block'; }
+}
+function hideErrorText() {
+  const el = document.getElementById('errorText');
+  if (el) el.style.display = 'none';
+}
+function showSuccessText(message, color) {
+  const el = document.getElementById('successText');
+  if (el && message) {
+    el.textContent = message;
+    el.style.color = color || '#4caf50';
+    el.style.borderColor = color || '#4caf50';
+    el.style.textShadow = '0 0 10px ' + (color || '#4caf50') + '88';
+    el.style.display = 'block';
+  }
+}
+function hideSuccessText() {
+  const el = document.getElementById('successText');
+  if (el) el.style.display = 'none';
+}
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  const el = document.getElementById('responseText');
+  if (el) {
+    if (responseTextTimeout) clearTimeout(responseTextTimeout);
+    el.textContent = text;
+    el.style.display = 'block';
+    currentResponseText = text;
+  }
+}
+function hideResponseText() {
+  const el = document.getElementById('responseText');
+  if (el) { el.style.display = 'none'; currentResponseText = ''; }
+  if (responseTextTimeout) { clearTimeout(responseTextTimeout); responseTextTimeout = null; }
+}
+
+/* =====================================================================
+   Poziom audio — logika oryginału (processAudioLevel) bez zmian
+   ===================================================================== */
+function normalizeAudioLevel(rawLevel) {
+  const cappedLevel = Math.min(rawLevel, audioMax);
+  const range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+  if (cappedLevel < audioBaseline) {
+    return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  }
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+
+function processAudioLevel(data) {
+  if (!data || data.length === 0) return 0;
+  let avgLevel = 0, count = 0;
+  const relevantRange = Math.min(data.length, 20);
+  for (let i = 0; i < relevantRange; i++) {
+    const weight = (relevantRange - i) / relevantRange;
+    avgLevel += data[i] * weight;
+    count += weight;
+  }
+  if (count <= 0) return 0;
+  const rawLevel = avgLevel / count;
+
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+
+  if (audioHistory.length > 10) {
+    const sorted = [...audioHistory].sort((a, b) => a - b);
+    const baselineIndex = Math.floor(sorted.length * 0.15);
+    const maxIndex = Math.floor(sorted.length * 0.9);
+    audioBaseline = audioBaseline * 0.9 + sorted[baselineIndex] * 0.1;
+    audioMax = audioMax * 0.9 + sorted[maxIndex] * 0.1;
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+
+  const normalizedLevel = normalizeAudioLevel(rawLevel);
+  audioBuffer.push(normalizedLevel);
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+  let smoothed = 0;
+  for (let i = 0; i < audioBuffer.length; i++) smoothed += audioBuffer[i];
+  return smoothed / audioBuffer.length;
+}
+
+/* =====================================================================
+   Burza — parametry wizualne per stan.
+   listening/responding reagują na audio; processing wolny puls (2.0),
+   error szybki (6.0), connecting bardzo wolny (1.0), success stała
+   jasność, update szybki puls (4.5) — jak w oryginale.
+   ===================================================================== */
+const vis = {
+  color: hexRgb(stateColors.listening),
+  brightness: 0.8,   // jasność poświaty i krawędzi chmury
+  rain: 0.6,         // natężenie deszczu 0..1.3
+  rainSpeed: 1,      // mnożnik prędkości kropli
+  wind: 0.22,        // nachylenie deszczu (ułamek prędkości pionowej)
+  boltRate: 0.3,     // losowe wyładowania na sekundę
+  churn: 1,          // tempo kotłowania się chmury
+  cloudDark: 1       // ciemność chmury (success jaśnieje)
+};
+let levelSmooth = 0;
+let prevLevel = 0;
+let flash = 0;          // błysk całego nieba po wyładowaniu
+let sheetGlow = 0;      // rozświetlenie wnętrza chmury (sheet lightning)
+let sheetX = 0;         // gdzie w chmurze błyska (ułamek szerokości)
+let boltCooldown = 0;
+
+/* Kłęby chmury: stały układ (x, y, r, warstwa) we współrzędnych sceny.
+   Warstwa 0 = tylna (jaśniejsza), 1 = przednia (ciemniejsza). */
+const puffs = [];
+(function buildCloud() {
+  /* kopuła główna */
+  const dome = [
+    [-0.30, 0.02, 0.135], [-0.20, -0.06, 0.165], [-0.07, -0.11, 0.19],
+    [0.07, -0.115, 0.185], [0.20, -0.07, 0.16], [0.305, 0.0, 0.13],
+    [-0.36, 0.07, 0.10], [0.37, 0.06, 0.095], [0.0, -0.16, 0.15],
+    [-0.14, -0.14, 0.14], [0.15, -0.145, 0.135]
+  ];
+  for (const d of dome) puffs.push({ x: d[0], y: d[1], r: d[2], layer: 0, ph: rnd() * 6.28 });
+  /* ciemny spód — spłaszczone kłęby wzdłuż podstawy */
+  for (let i = 0; i < 13; i++) {
+    const x = -0.36 + i * 0.06 + (rnd() - 0.5) * 0.02;
+    puffs.push({ x: x, y: 0.075 + Math.sin(i * 1.7) * 0.012, r: 0.075 + rnd() * 0.03, layer: 1, ph: rnd() * 6.28 });
+  }
+  /* kilka kłębów środkowych dla objętości */
+  for (let i = 0; i < 9; i++) {
+    puffs.push({ x: -0.3 + rnd() * 0.6, y: -0.05 + rnd() * 0.09, r: 0.08 + rnd() * 0.05, layer: 1, ph: rnd() * 6.28 });
+  }
+})();
+
+/* Krople deszczu */
+const drops = [];
+function spawnDrop(sc, anywhere) {
+  const depth = 0.35 + Math.random() * 0.65; // 0.35 daleko, 1 blisko
+  return {
+    x: sc.cx + (Math.random() - 0.5) * sc.S * 0.95,
+    y: anywhere ? sc.cloudY + Math.random() * (sc.groundY - sc.cloudY)
+                : sc.cloudY + Math.random() * sc.S * 0.03,
+    depth: depth,
+    len: sc.S * (0.018 + depth * 0.03)
+  };
+}
+
+/* Błyskawice: łamana z rozgałęzieniami, krótkie życie, migotanie */
+const bolts = [];
+function makeBoltPath(x0, y0, x1, y1, rough) {
+  let pts = [[x0, y0], [x1, y1]];
+  let offset = rough;
+  for (let iter = 0; iter < 6; iter++) {
+    const next = [pts[0]];
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1], b = pts[i];
+      const mx = (a[0] + b[0]) / 2 + (Math.random() - 0.5) * offset;
+      const my = (a[1] + b[1]) / 2 + (Math.random() - 0.5) * offset * 0.25;
+      next.push([mx, my], b);
+    }
+    pts = next;
+    offset *= 0.55;
+  }
+  return pts;
+}
+function strike(sc, strength) {
+  const x0 = sc.cx + (Math.random() - 0.5) * sc.S * 0.55;
+  const y0 = sc.cloudY + sc.S * 0.02;
+  const x1 = x0 + (Math.random() - 0.5) * sc.S * 0.22 + vis.wind * sc.S * 0.08;
+  const y1 = sc.groundY - Math.random() * sc.S * 0.05;
+  const main = makeBoltPath(x0, y0, x1, y1, sc.S * 0.16);
+  const branches = [];
+  const nBr = 2 + (Math.random() * 3 | 0);
+  for (let i = 0; i < nBr; i++) {
+    const idx = 4 + (Math.random() * (main.length - 10) | 0);
+    const p = main[idx];
+    const dir = Math.random() < 0.5 ? -1 : 1;
+    const bx = p[0] + dir * sc.S * (0.06 + Math.random() * 0.13);
+    const by = p[1] + sc.S * (0.10 + Math.random() * 0.18);
+    branches.push(makeBoltPath(p[0], p[1], bx, Math.min(by, y1), sc.S * 0.07));
+  }
+  bolts.push({ main: main, branches: branches, life: 0, ttl: 0.16 + Math.random() * 0.14, strength: strength, x: x0 });
+  if (bolts.length > 4) bolts.shift();
+  flash = Math.max(flash, 0.55 + strength * 0.45);
+  sheetGlow = Math.max(sheetGlow, 0.8);
+  sheetX = (x0 - sc.cx) / sc.S;
+}
+
+function stateTargets(state, time, audioLevel) {
+  switch (state) {
+    case 'listening':
+      return { brightness: 0.68 + audioLevel * 0.42, rain: 0.45 + audioLevel * 0.55,
+               rainSpeed: 0.9 + audioLevel * 0.5, wind: 0.18 + audioLevel * 0.14,
+               boltRate: 0.12 + audioLevel * 0.5, churn: 1 + audioLevel * 0.8, cloudDark: 1 };
+    case 'responding':
+      return { brightness: 0.74 + audioLevel * 0.46, rain: 0.6 + audioLevel * 0.65,
+               rainSpeed: 1.05 + audioLevel * 0.6, wind: 0.24 + audioLevel * 0.16,
+               boltRate: 0.35 + audioLevel * 0.9, churn: 1.3 + audioLevel, cloudDark: 1 };
+    case 'processing': {
+      const pulse = 0.6 + 0.4 * Math.sin(time * 2.0);
+      return { brightness: 0.70 + pulse * 0.34, rain: 0.55 + pulse * 0.2,
+               rainSpeed: 1.0, wind: 0.22, boltRate: 0.55, churn: 2.0, cloudDark: 1.05 };
+    }
+    case 'error': {
+      const pulse = 0.6 + 0.4 * Math.sin(time * 6.0);
+      return { brightness: 0.72 + pulse * 0.45, rain: 1.15,
+               rainSpeed: 1.5, wind: 0.42, boltRate: 2.4, churn: 2.6, cloudDark: 1.12 };
+    }
+    case 'connecting': {
+      const pulse = 0.6 + 0.4 * Math.sin(time * 1.0);
+      return { brightness: 0.42 + pulse * 0.22, rain: 0.16,
+               rainSpeed: 0.65, wind: 0.1, boltRate: 0, churn: 0.5, cloudDark: 0.9 };
+    }
+    case 'success':
+      /* deszcz ustaje, chmura jaśnieje */
+      return { brightness: 1.08, rain: 0.04, rainSpeed: 0.7, wind: 0.08,
+               boltRate: 0, churn: 0.6, cloudDark: 0.55 };
+    case 'update': {
+      const pulse = 0.6 + 0.4 * Math.sin(time * 4.5);
+      return { brightness: 0.76 + pulse * 0.42, rain: 0.7,
+               rainSpeed: 1.25, wind: 0.3, boltRate: 1.4, churn: 1.8, cloudDark: 0.95 };
+    }
+    default:
+      return { brightness: 0, rain: 0, rainSpeed: 1, wind: 0.2, boltRate: 0, churn: 1, cloudDark: 1 };
+  }
+}
+
+function sceneGeom() {
+  const S = Math.min(W, H) * CFG.skalaSceny;
+  const demoShift = DEMO ? Math.min(70, H * 0.09) : 0;
+  const cx = W / 2;
+  const cy = H / 2 - demoShift;
+  return {
+    S: S, cx: cx, cy: cy,
+    cloudY: cy - S * 0.16,          // środek chmury
+    groundY: cy + S * 0.46          // dokąd sięgają błyskawice i deszcz
+  };
+}
+
+/* =====================================================================
+   Rysowanie
+   ===================================================================== */
+let lastTime = 0;
+let animId = null;
+let hiddenSince = null;
+
+function drawBoltPath(pts, width, style) {
+  ctx.beginPath();
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+  ctx.lineWidth = width;
+  ctx.strokeStyle = style;
+  ctx.stroke();
+}
+
+function renderFrame(now) {
+  const time = (now || performance.now()) / 1000;
+  const dt = lastTime ? clamp(time - lastTime, 0, 0.05) : 0.016;
+  lastTime = time;
+
+  ctx.clearRect(0, 0, W, H);
+  if (currentState === 'hidden') return;
+
+  if (DEMO) demoTick(time);
+  const audioLevel = (GLaSSISTOverlay.level ?? processAudioLevel(audioData));
+  levelSmooth += (audioLevel - levelSmooth) * Math.min(1, dt * 14);
+
+  const target = stateTargets(currentState, time, levelSmooth);
+  const k = Math.min(1, dt * 5);
+  vis.brightness += (target.brightness - vis.brightness) * k;
+  vis.rain += (target.rain - vis.rain) * Math.min(1, dt * 2.2);
+  vis.rainSpeed += (target.rainSpeed - vis.rainSpeed) * k;
+  vis.wind += (target.wind - vis.wind) * k;
+  vis.boltRate += (target.boltRate - vis.boltRate) * k;
+  vis.churn += (target.churn - vis.churn) * k;
+  vis.cloudDark += (target.cloudDark - vis.cloudDark) * Math.min(1, dt * 2);
+  const stateCol = hexRgb(stateColors[currentState]);
+  vis.color = mix(vis.color, stateCol, Math.min(1, dt * 6));
+  const col = vis.color;
+
+  const sc = sceneGeom();
+  const S = sc.S;
+
+  /* akcent głosu = błyskawica */
+  boltCooldown -= dt;
+  const jump = levelSmooth - prevLevel;
+  prevLevel = levelSmooth;
+  if ((currentState === 'listening' || currentState === 'responding') &&
+      jump > CFG.progAkcentu && boltCooldown <= 0) {
+    strike(sc, clamp(0.5 + jump * 1.6, 0.5, 1));
+    boltCooldown = 0.45;
+  }
+  /* losowe wyładowania wg stanu */
+  if (Math.random() < vis.boltRate * CFG.czestoscBlyskawic * dt && boltCooldown <= 0) {
+    strike(sc, 0.55 + Math.random() * 0.45);
+    boltCooldown = 0.3;
+  }
+  /* sheet lightning wewnątrz chmury przy processing (i czasem indziej) */
+  if (currentState === 'processing' && Math.random() < dt * 1.6) {
+    sheetGlow = Math.max(sheetGlow, 0.55 + Math.random() * 0.4);
+    sheetX = (Math.random() - 0.5) * 0.55;
+    flash = Math.max(flash, 0.18);
+  }
+  flash = Math.max(0, flash - dt * 4.2);
+  sheetGlow = Math.max(0, sheetGlow - dt * 3.0);
+
+  const bob = Math.sin(time * 0.55) * S * 0.008;
+  const shake = currentState === 'error' ? (hash1(Math.floor(time * 24)) - 0.5) * S * 0.006 : 0;
+  const cloudCx = sc.cx + Math.sin(time * 0.21) * S * 0.012 + shake;
+  const cloudCy = sc.cloudY + bob;
+
+  /* --- poświata koloru stanu za chmurą --- */
+  const glowA = (0.16 * vis.brightness + flash * 0.35) * CFG.poswiata;
+  let g = ctx.createRadialGradient(cloudCx, cloudCy, S * 0.05, cloudCx, cloudCy, S * 0.62);
+  g.addColorStop(0, rgba(mix(col, WHITE, flash * 0.5), glowA));
+  g.addColorStop(0.55, rgba(col, glowA * 0.4));
+  g.addColorStop(1, rgba(col, 0));
+  ctx.fillStyle = g;
+  ctx.fillRect(cloudCx - S * 0.62, cloudCy - S * 0.62, S * 1.24, S * 1.24);
+
+  /* --- deszcz (za błyskawicami, przed mgłą) --- */
+  const wantDrops = Math.round(CFG.maksKropli * CFG.gestoscDeszczu * clamp(vis.rain, 0, 1.25));
+  while (drops.length < wantDrops) drops.push(spawnDrop(sc, true));
+  if (drops.length > wantDrops) drops.length = Math.max(wantDrops, drops.length - Math.ceil(dt * 240));
+  const fallBase = S * 1.15 * vis.rainSpeed;
+  ctx.lineCap = 'round';
+  for (const d of drops) {
+    const vy = fallBase * (0.55 + d.depth * 0.75);
+    d.y += vy * dt;
+    d.x += vy * vis.wind * dt;
+    if (d.y > sc.groundY) {
+      const nd = spawnDrop(sc, false);
+      d.x = nd.x; d.y = nd.y; d.depth = nd.depth; d.len = nd.len;
+      continue;
+    }
+    const a = (0.10 + d.depth * 0.30) * clamp(vis.rain + 0.25, 0, 1.2) + flash * 0.25 * d.depth;
+    ctx.strokeStyle = rgba(mix([170, 195, 225], col, 0.25), clamp(a, 0, 0.75));
+    ctx.lineWidth = 0.7 + d.depth * 1.1;
+    ctx.beginPath();
+    ctx.moveTo(d.x, d.y);
+    ctx.lineTo(d.x - d.len * vis.wind, d.y - d.len);
+    ctx.stroke();
+  }
+
+  /* --- błyskawice --- */
+  ctx.lineJoin = 'round';
+  for (let i = bolts.length - 1; i >= 0; i--) {
+    const b = bolts[i];
+    b.life += dt;
+    if (b.life >= b.ttl) { bolts.splice(i, 1); continue; }
+    const fade = 1 - b.life / b.ttl;
+    /* migotanie: jasność skacze jak przy prawdziwym wyładowaniu */
+    const flick = 0.45 + 0.55 * hash1(Math.floor(time * 60) + i * 17);
+    const a = fade * flick * b.strength;
+    const boltCol = mix(col, WHITE, 0.72);
+    drawBoltPath(b.main, S * 0.030, rgba(col, a * 0.20));
+    drawBoltPath(b.main, S * 0.013, rgba(boltCol, a * 0.55));
+    drawBoltPath(b.main, S * 0.0045, rgba(WHITE, a));
+    for (const br of b.branches) {
+      drawBoltPath(br, S * 0.009, rgba(col, a * 0.16));
+      drawBoltPath(br, S * 0.0028, rgba(boltCol, a * 0.7));
+    }
+    /* poświata u podstawy chmury i na ziemi */
+    const bg = ctx.createRadialGradient(b.x, sc.cloudY + S * 0.04, 0, b.x, sc.cloudY + S * 0.04, S * 0.2);
+    bg.addColorStop(0, rgba(boltCol, a * 0.5));
+    bg.addColorStop(1, rgba(boltCol, 0));
+    ctx.fillStyle = bg;
+    ctx.fillRect(b.x - S * 0.2, sc.cloudY - S * 0.16, S * 0.4, S * 0.4);
+    const end = b.main[b.main.length - 1];
+    const eg = ctx.createRadialGradient(end[0], end[1], 0, end[0], end[1], S * 0.13);
+    eg.addColorStop(0, rgba(boltCol, a * 0.4));
+    eg.addColorStop(1, rgba(boltCol, 0));
+    ctx.fillStyle = eg;
+    ctx.fillRect(end[0] - S * 0.13, end[1] - S * 0.13, S * 0.26, S * 0.26);
+  }
+
+  /* --- chmura --- */
+  const dark = vis.cloudDark;
+  /* kolory warstw: góra łapie kolor stanu, spód prawie czarny */
+  const topCol = mix(mix([74, 86, 108], col, 0.30), WHITE, flash * 0.45 + (1 - dark) * 0.35);
+  const midCol = mix(mix([44, 52, 70], col, 0.20), WHITE, flash * 0.38 + (1 - dark) * 0.3);
+  const botCol = mix(mix([22, 27, 40], col, 0.14), WHITE, flash * 0.3 + (1 - dark) * 0.25);
+
+  function puffXY(p) {
+    const wob = Math.sin(time * 0.7 * vis.churn + p.ph) * S * 0.006;
+    const wobY = Math.cos(time * 0.55 * vis.churn + p.ph * 1.3) * S * 0.005;
+    return [cloudCx + p.x * S + wob, cloudCy + p.y * S + wobY, p.r * S * (1 + Math.sin(time * 0.6 * vis.churn + p.ph) * 0.02)];
+  }
+
+  /* warstwa tylna (kopuła) */
+  for (const p of puffs) {
+    if (p.layer !== 0) continue;
+    const q = puffXY(p);
+    const pg = ctx.createRadialGradient(q[0] - q[2] * 0.25, q[1] - q[2] * 0.45, q[2] * 0.1, q[0], q[1], q[2]);
+    pg.addColorStop(0, rgba(topCol, 0.98));
+    pg.addColorStop(0.7, rgba(midCol, 0.98));
+    pg.addColorStop(1, rgba(botCol, 0.98));
+    ctx.fillStyle = pg;
+    ctx.beginPath();
+    ctx.arc(q[0], q[1], q[2], 0, Math.PI * 2);
+    ctx.fill();
+  }
+  /* warstwa przednia (spód) */
+  for (const p of puffs) {
+    if (p.layer !== 1) continue;
+    const q = puffXY(p);
+    const pg = ctx.createRadialGradient(q[0] - q[2] * 0.2, q[1] - q[2] * 0.5, q[2] * 0.1, q[0], q[1], q[2]);
+    pg.addColorStop(0, rgba(midCol, 0.98));
+    pg.addColorStop(1, rgba(botCol, 0.98));
+    ctx.fillStyle = pg;
+    ctx.beginPath();
+    ctx.arc(q[0], q[1], q[2], 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  /* sheet lightning: rozświetlony płat wewnątrz chmury */
+  if (sheetGlow > 0.01) {
+    const sx = cloudCx + sheetX * S;
+    const sy = cloudCy + S * 0.01;
+    const sg = ctx.createRadialGradient(sx, sy, 0, sx, sy, S * 0.30);
+    sg.addColorStop(0, rgba(mix(col, WHITE, 0.65), sheetGlow * 0.55));
+    sg.addColorStop(0.6, rgba(col, sheetGlow * 0.22));
+    sg.addColorStop(1, rgba(col, 0));
+    ctx.save();
+    ctx.beginPath();
+    ctx.ellipse(cloudCx, cloudCy + S * 0.01, S * 0.44, S * 0.20, 0, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.fillStyle = sg;
+    ctx.fillRect(cloudCx - S * 0.5, cloudCy - S * 0.25, S, S * 0.5);
+    ctx.restore();
+  }
+
+  /* krawędź światła na kopule (rim) w kolorze stanu */
+  ctx.lineCap = 'round';
+  for (const p of puffs) {
+    if (p.layer !== 0 || p.y > -0.03) continue;
+    const q = puffXY(p);
+    ctx.beginPath();
+    ctx.arc(q[0], q[1], q[2] * 0.985, Math.PI * 1.08, Math.PI * 1.92);
+    ctx.strokeStyle = rgba(mix(col, WHITE, 0.35), 0.10 + vis.brightness * 0.16 + flash * 0.4);
+    ctx.lineWidth = S * 0.004;
+    ctx.stroke();
+  }
+  /* podświetlenie spodu chmury od błysków i poświaty */
+  const ug = ctx.createLinearGradient(0, cloudCy + S * 0.05, 0, cloudCy + S * 0.22);
+  ug.addColorStop(0, rgba(col, 0.05 + vis.brightness * 0.05 + flash * 0.30));
+  ug.addColorStop(1, rgba(col, 0));
+  ctx.fillStyle = ug;
+  ctx.beginPath();
+  ctx.ellipse(cloudCx, cloudCy + S * 0.13, S * 0.42, S * 0.09, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  /* --- mgła przy ziemi --- */
+  for (let i = 0; i < 3; i++) {
+    const fy = sc.groundY - S * (0.01 + i * 0.035);
+    const fx = sc.cx + Math.sin(time * (0.16 + i * 0.07) + i * 2.1) * S * 0.05;
+    const fg = ctx.createRadialGradient(fx, fy, 0, fx, fy, S * 0.42);
+    fg.addColorStop(0, rgba(mix([150, 170, 200], col, 0.3), 0.05 + flash * 0.10));
+    fg.addColorStop(1, rgba(col, 0));
+    ctx.save();
+    ctx.translate(fx, fy);
+    ctx.scale(1, 0.16);
+    ctx.translate(-fx, -fy);
+    ctx.fillStyle = fg;
+    ctx.beginPath();
+    ctx.arc(fx, fy, S * 0.42, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  /* błysk na całym kadrze — delikatny, tylko poświata, nie biały ekran */
+  if (flash > 0.02) {
+    ctx.fillStyle = rgba(mix(col, WHITE, 0.6), flash * 0.07);
+    ctx.fillRect(0, 0, W, H);
+  }
+}
+
+function animate(now) {
+  if (!isAnimating) return;
+  if (hiddenSince !== null) {
+    if (currentState !== 'hidden') hiddenSince = null;
+    else if (performance.now() - hiddenSince > 1500) {
+      hiddenSince = null; isAnimating = false; animId = null;
+      ctx.clearRect(0, 0, W, H); return;
+    }
+  }
+  renderFrame(now);
+  animId = requestAnimationFrame(animate);
+}
+function startAnimation() {
+  if (isAnimating) return;
+  isAnimating = true;
+  lastTime = 0;
+  animId = requestAnimationFrame(animate);
+}
+function stopAnimation() {
+  bolts.length = 0;
+  drops.length = 0;
+  flash = 0; sheetGlow = 0;
+  // WebKitGTK never presents a frame drawn right after cancelAnimationFrame.
+  if (isAnimating && navigator.userAgent.includes('Linux')) { hiddenSince = performance.now(); return; }
+  isAnimating = false;
+  if (animId) cancelAnimationFrame(animId);
+  animId = null;
+  ctx.clearRect(0, 0, W, H);
+}
+
+/* =====================================================================
+   Zmiana stanu
+   ===================================================================== */
+function changeState(newState, data) {
+  data = data || {};
+  if (!stateColors.hasOwnProperty(newState)) return;
+
+  if (currentState === newState) {
+    if (newState === 'error' && data.errorMessage) { errorMessage = data.errorMessage; showErrorText(errorMessage); }
+    if ((newState === 'success' || newState === 'connecting' || newState === 'update') && data.successMessage) {
+      successMessage = data.successMessage;
+      showSuccessText(successMessage, stateColors[newState]);
+    }
+    return;
+  }
+
+  hideErrorText();
+  hideSuccessText();
+  if (newState === 'hidden') hideResponseText();
+  audioBuffer = [];
+  prevLevel = 0;
+  currentState = newState;
+
+  if (newState === 'error' && data.errorMessage) errorMessage = data.errorMessage;
+  if ((newState === 'success' || newState === 'connecting' || newState === 'update') && data.successMessage) {
+    successMessage = data.successMessage;
+  }
+
+  if (DEMO) demoMarkActive();
+
+  if (newState === 'hidden') { stopAnimation(); return; }
+
+  /* wejście w stan: wyładowanie powitalne tam, gdzie pasuje */
+  const sc = sceneGeom();
+  if (newState === 'error' || newState === 'update') { strike(sc, 1); boltCooldown = 0.5; }
+  else if (newState === 'listening' || newState === 'responding') { strike(sc, 0.7); boltCooldown = 0.6; }
+  else if (newState === 'success') { sheetGlow = 0.7; sheetX = 0; flash = Math.max(flash, 0.25); }
+  else if (newState === 'processing') { sheetGlow = 0.8; sheetX = -0.15; }
+
+  if (newState === 'error') showErrorText(errorMessage);
+  else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+  else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+  else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+
+  if (!isAnimating) startAnimation();
+}
+
+/* =====================================================================
+   WebSocket — protokół oryginału bez zmian
+   ===================================================================== */
+function initWebSocket() {
+  GLaSSISTOverlay.fitArtwork(0.7);
+  GLaSSISTOverlay.connect(packet => {
+    if (packet.type === 'state_change' && packet.state !== 'responding') hideResponseText();
+    handleWebSocketMessage(packet);
+  }, () => currentState);
+}
+
+function handleWebSocketMessage(data) {
+  switch (data.type) {
+    case 'state_change':
+      changeState(data.state, data);
+      break;
+    case 'audio_data':
+      audioData = data.fft || [];
+      break;
+    case 'response_text':
+      if (responseTextEnabled) showResponseText(data.text);
+      break;
+    case 'pong':
+      break;
+    default:
+      console.log('Unknown message:', data);
+  }
+}
+
+/* kliknięcie przy hidden = aktywacja komendy głosowej (jak w oryginale) */
+
+
+/* =====================================================================
+   Demo (?demo=1): panel stanów + symulacja głosu. Bez WebSocket.
+   Symulacja karmi tę samą ścieżkę co serwer: audioData = fft[32].
+   ===================================================================== */
+let demoAutoVoice = true;
+let demoManualLevel = 0.55;
+const demoButtons = {};
+
+const DEMO_MESSAGES = {
+  connecting: { successMessage: 'Łączenie…' },
+  success:    { successMessage: 'Połączenie udane' },
+  update:     { successMessage: 'Dostępna nowa wersja' },
+  error:      { errorMessage: 'Nie udało się połączyć z asystentem.' }
+};
+
+function demoTick(time) {
+  let env;
+  if (demoAutoVoice) {
+    const gate = 0.5 + 0.5 * Math.sin(time * 0.9 + Math.sin(time * 0.37) * 2.2);
+    const syllable = 0.55 + 0.45 * Math.sin(time * 7.3 + Math.sin(time * 2.9) * 3.0);
+    env = clamp(gate * gate * syllable * 1.5, 0.02, 1);
+    if (currentState !== 'listening' && currentState !== 'responding') env *= 0.25;
+  } else {
+    env = demoManualLevel;
+  }
+  const fft = new Array(32);
+  for (let i = 0; i < 32; i++) {
+    const falloff = Math.exp(-i / (3.5 + env * 15));
+    const jitter = 0.75 + 0.25 * Math.sin(time * 23 + i * 2.7);
+    const noiseFloor = (1 - env) * 0.16 * (0.5 + 0.5 * Math.sin(time * 31 + i * 5.1));
+    fft[i] = clamp(falloff * jitter + noiseFloor + 0.01, 0, 1);
+  }
+  const mx = Math.max.apply(null, fft) || 1;
+  for (let i = 0; i < 32; i++) fft[i] /= mx;
+  audioData = fft;
+}
+
+function demoMarkActive() {
+  for (const name in demoButtons) {
+    demoButtons[name].setAttribute('aria-pressed', name === currentState ? 'true' : 'false');
+  }
+}
+
+function initDemo() {
+  document.body.classList.add('demo');
+  const panel = document.getElementById('demoPanel');
+
+  const title = document.createElement('span');
+  title.className = 'title';
+  title.textContent = 'Burza';
+  panel.appendChild(title);
+
+  const labels = {
+    hidden: 'hidden', listening: 'listening', processing: 'processing',
+    responding: 'responding', connecting: 'connecting', success: 'success',
+    error: 'error', update: 'update'
+  };
+  for (const name of Object.keys(labels)) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    const dot = document.createElement('span');
+    dot.className = 'dot';
+    dot.style.background = name === 'hidden' ? '#555' : stateColors[name];
+    b.appendChild(dot);
+    b.appendChild(document.createTextNode(labels[name]));
+    b.setAttribute('aria-pressed', 'false');
+    b.addEventListener('click', function () {
+      changeState(name, DEMO_MESSAGES[name] || {});
+      if (name === 'responding') showResponseText('Jasne, już sprawdzam.');
+    });
+    demoButtons[name] = b;
+    panel.appendChild(b);
+  }
+
+  const autoLabel = document.createElement('label');
+  const auto = document.createElement('input');
+  auto.type = 'checkbox';
+  auto.checked = true;
+  auto.addEventListener('change', function () { demoAutoVoice = auto.checked; });
+  autoLabel.appendChild(auto);
+  autoLabel.appendChild(document.createTextNode('symulacja głosu'));
+  panel.appendChild(autoLabel);
+
+  const sliderLabel = document.createElement('label');
+  sliderLabel.appendChild(document.createTextNode('głos'));
+  const slider = document.createElement('input');
+  slider.type = 'range'; slider.min = '0'; slider.max = '100'; slider.value = '55';
+  slider.setAttribute('aria-label', 'Poziom głosu (ręcznie)');
+  slider.addEventListener('input', function () {
+    demoManualLevel = slider.value / 100;
+    demoAutoVoice = false;
+    auto.checked = false;
+  });
+  sliderLabel.appendChild(slider);
+  panel.appendChild(sliderLabel);
+
+  const bgBtn = document.createElement('button');
+  bgBtn.type = 'button';
+  bgBtn.textContent = 'tło: ciemne';
+  const bgs = [['ciemne', ''], ['jasne', 'light'], ['szachownica', 'checker']];
+  let bgIdx = 0;
+  bgBtn.addEventListener('click', function () {
+    document.body.classList.remove('light', 'checker');
+    bgIdx = (bgIdx + 1) % bgs.length;
+    if (bgs[bgIdx][1]) document.body.classList.add(bgs[bgIdx][1]);
+    bgBtn.textContent = 'tło: ' + bgs[bgIdx][0];
+  });
+  panel.appendChild(bgBtn);
+
+  const hint = document.createElement('div');
+  hint.className = 'hint';
+  hint.textContent = 'Podgląd testowy (?demo=1), bez WebSocket. Bez parametru: czysty frontend GLaSSIST, ws://localhost:8765, tło przezroczyste.';
+  panel.appendChild(hint);
+
+  changeState('listening', {});
+}
+
+/* ---------- start ---------- */
+window.addEventListener('load', function () {
+  resize();
+  if (DEMO) {
+    initDemo();
+  } else {
+    initWebSocket();
+  }
+});
+resize();
+</script>
+</body>
+</html>

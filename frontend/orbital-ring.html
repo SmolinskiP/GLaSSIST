@@ -1,0 +1,506 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>Orbital Ring — GLaSSIST</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { background:transparent; overflow:hidden; height:100%; }
+  body { -webkit-app-region: drag; font-family:'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+  #container { width:100vw; height:100vh; position:relative; background:transparent; }
+  #canvas { display:block; width:100%; height:100%; background:transparent; }
+
+  #errorText, #successText {
+    position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+    font-size:14px; font-weight:bold; text-align:center; pointer-events:none;
+    z-index:1000; display:none; max-width:280px; line-height:1.4;
+    background:rgba(0,0,0,.7); padding:10px 15px; border-radius:8px;
+  }
+  #errorText { color:#f44336; border:1px solid #f44336;
+    text-shadow:0 0 10px rgba(244,67,54,.8); animation:pulse-error .7s infinite alternate ease-in-out; }
+  #successText { color:#4caf50; border:1px solid #4caf50; text-shadow:0 0 10px rgba(76,175,80,.8); }
+  #responseText {
+    position:absolute; bottom:20%; left:50%; transform:translateX(-50%);
+    color:#2196f3; font-size:16px; font-weight:500; text-align:center;
+    text-shadow:0 0 10px rgba(33,150,243,.8); pointer-events:none; z-index:1000;
+    display:none; max-width:80%; line-height:1.5; background:rgba(0,0,0,.8);
+    padding:15px 20px; border-radius:12px; border:1px solid #2196f3;
+    animation:typewriter .8s ease-out;
+  }
+  @keyframes pulse-error { from{opacity:.8} to{opacity:1} }
+  @keyframes typewriter { from{opacity:0; transform:translateX(-50%) scale(.9)}
+                          to{opacity:1; transform:translateX(-50%) scale(1)} }
+
+  #demo { position:fixed; left:10px; bottom:10px; z-index:2000; display:none;
+    gap:6px; flex-wrap:wrap; max-width:92vw; -webkit-app-region:no-drag; }
+  #demo button { min-height:36px; padding:6px 12px; border-radius:8px; cursor:pointer;
+    border:1px solid rgba(255,255,255,.35); background:rgba(10,10,14,.85); color:#eee; font-size:13px; }
+  #demo button.on { border-color:#fff; background:rgba(60,60,80,.9); }
+</style>
+</head>
+<body>
+<div id="container">
+  <canvas id="canvas"></canvas>
+  <div id="errorText"></div>
+  <div id="successText"></div>
+  <div id="responseText"></div>
+</div>
+<div id="demo"></div>
+
+<script src="theme-runtime.js"></script>
+<script>
+'use strict';
+/* Motyw Halo dla GLaSSIST — zamienny frontend na protokół animation_server.py.
+   WebSocket ws://localhost:8765 (port z hasha #animation_port), komunikaty
+   state_change / audio_data (FFT, 32 biny) / response_text; klient wysyła
+   ready, ping co 30 s, klik przy hidden = activate_voice_command.
+   Kolory stanów, teksty i normalizacja poziomu identyczne jak w oryginale.
+   Podgląd bez serwera: dopisz ?demo=1 do adresu. */
+
+const CFG = {
+  ringR: 0.37,        // promień pierścienia jako ułamek min(szerokość, wysokość)
+  orbit: {            // prędkość obiegu danych po obwodzie [rad/s] per stan
+    listening: 0.55, responding: 0.8, processing: 2.4,
+    connecting: 0.25, success: 0.9, error: 0.0, update: 1.5
+  },
+  packets: 26,        // pakiety danych krążące po obwodzie
+};
+
+const stateColors = {
+  hidden:'#000000', listening:'#4fc3f7', processing:'#ff9800',
+  responding:'#9c27b0', error:'#f44336', success:'#4caf50',
+  connecting:'#ffeb3b', update:'#00e5ff'
+};
+
+let currentState = 'hidden', audioData = [];
+let errorMessage = '', successMessage = '', responseTextEnabled = true;
+let isAnimating = false, animationFrameId = null, hiddenSince = null;
+
+/* --- normalizacja poziomu: identyczna jak w oryginalnym frontendzie --- */
+let audioBuffer = [], audioHistory = [];
+const AUDIO_BUFFER_SIZE = 5, HISTORY_SIZE = 100;
+let audioBaseline = 0.15, audioMax = 0.5;
+
+function normalizeAudioLevel(rawLevel) {
+  const cappedLevel = Math.min(rawLevel, audioMax);
+  const range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+  if (cappedLevel < audioBaseline) return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+function processAudioLevel(data) {
+  if (!data || data.length === 0) return 0;
+  let avgLevel = 0, count = 0;
+  const relevantRange = Math.min(data.length, 20);
+  for (let i = 0; i < relevantRange; i++) {
+    const weight = (relevantRange - i) / relevantRange;
+    avgLevel += data[i] * weight; count += weight;
+  }
+  if (count <= 0) return 0;
+  const rawLevel = avgLevel / count;
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+  if (audioHistory.length > 10) {
+    const sorted = [...audioHistory].sort((a, b) => a - b);
+    audioBaseline = audioBaseline * 0.9 + sorted[Math.floor(sorted.length * 0.15)] * 0.1;
+    audioMax = audioMax * 0.9 + sorted[Math.floor(sorted.length * 0.9)] * 0.1;
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+  audioBuffer.push(normalizeAudioLevel(rawLevel));
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+  return audioBuffer.reduce((a, b) => a + b, 0) / audioBuffer.length;
+}
+
+/* --- rysowanie --- */
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, DPR = 1;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = W * DPR; canvas.height = H * DPR;
+}
+window.addEventListener('resize', resize); resize();
+
+function hexRGB(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [n >> 16 & 255, n >> 8 & 255, n & 255];
+}
+const rgba = (hex, a) => { const c = hexRGB(hex); return `rgba(${c[0]},${c[1]},${c[2]},${a})`; };
+// hologram: kolor stanu rozjaśniony ku bieli (rdzeń linii)
+function pale(hex, f) {
+  const c = hexRGB(hex);
+  return `rgb(${c.map(v => Math.round(v + (255 - v) * f)).join(',')})`;
+}
+
+let angle = 0, orbitVel = 0, prevLevel = 0, flare = 0, lastT = 0;
+let stateSince = 0, lastWave = 0;
+const waves = []; // fale hologramu wychodzące ze środka przy responding
+let smoothBins = new Array(32).fill(0);
+// pakiety danych: stałe przesunięcia kątowe, promień i rozmiar
+const packets = Array.from({ length: CFG.packets }, (_, i) => ({
+  off: (i / CFG.packets) * Math.PI * 2 + (Math.sin(i * 37.7) * 0.5 + 0.5) * 0.16,
+  lane: [0.86, 1.0, 1.13][i % 3],          // trzy tory obiegu
+  size: 0.006 + ((i * 53) % 7) / 7 * 0.010,
+  dir: i % 5 === 4 ? -0.45 : 1,            // co piąty płynie pod prąd
+}));
+
+function draw(t, dt) {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  if (currentState === 'hidden') return;
+
+  const color = stateColors[currentState] || '#4fc3f7';
+  const audioMode = currentState === 'listening' || currentState === 'responding';
+  const level = audioMode ? (GLaSSISTOverlay.level ?? processAudioLevel(audioData))
+              : currentState === 'success' ? 0.8 : 0.35;
+  let pulse = currentState === 'processing' ? 0.6 + 0.4 * Math.sin(t * 2)
+              : currentState === 'error' ? 0.6 + 0.4 * Math.sin(t * 6)
+              : currentState === 'connecting' ? 0.6 + 0.4 * Math.sin(t * 1)
+              : currentState === 'update' ? 0.6 + 0.4 * Math.sin(t * 4.5)
+              : 0.7 + level * 0.3;
+
+  // akcent głosu -> rozbłysk hologramu
+  const spike = Math.max(0, level - prevLevel);
+  prevLevel = level;
+  flare = Math.max(flare * Math.exp(-dt * 6), spike * 1.6);
+
+  // obieg danych: prędkość stanu, przy głosie segmenty przyspieszają
+  const targetOrbit = (CFG.orbit[currentState] ?? 0.55)
+    + (audioMode ? level * 1.3 : 0);
+  orbitVel += (targetOrbit - orbitVel) * Math.min(1, dt * 1.8);
+  angle += orbitVel * dt;
+
+  // responding: fale hologramu wychodzą ze środka z głosem asystenta
+  if (currentState === 'responding'
+      && (spike > 0.07 || (level > 0.32 && t - lastWave > 0.55))) {
+    waves.push({ born: t, amp: 0.35 + level * 0.65 });
+    lastWave = t;
+  }
+  for (let i = waves.length - 1; i >= 0; i--)
+    if (t - waves[i].born > 1.5) waves.splice(i, 1);
+
+  // migotanie hologramu; glitch na akcentach głosu, przy error mocny
+  const flicker = 0.92 + 0.08 * Math.sin(t * 47) * Math.sin(t * 13.7);
+  const glitch = currentState === 'error'
+    ? (Math.random() < 0.45 ? (Math.random() - 0.5) * 0.09 : 0)
+    : (flare > 0.35 && Math.random() < 0.5 ? (Math.random() - 0.5) * 0.03 * flare : 0);
+  const dim = currentState === 'connecting' ? 0.55 : 1; // connecting przygaszony
+  pulse *= dim;
+
+  // connecting: pierścień składa się z łuków przez ~1,4 s
+  const assemble = currentState === 'connecting'
+    ? Math.min(1, (t - stateSince) / 1.4) : 1;
+
+  const cx = W / 2, cy = H / 2, R = Math.min(W, H) * CFG.ringR;
+  const breathe = 1 + (audioMode ? level * 0.035 : 0.012 * Math.sin(t * 1.4));
+
+  ctx.save();
+  ctx.translate(cx + glitch * R, cy);
+
+  // poświata hologramu
+  const glow = ctx.createRadialGradient(0, 0, R * 0.2, 0, 0, R * 1.5);
+  glow.addColorStop(0, rgba(color, (0.16 + flare * 0.10) * pulse * flicker));
+  glow.addColorStop(1, rgba(color, 0));
+  ctx.fillStyle = glow;
+  ctx.beginPath(); ctx.arc(0, 0, R * 1.5, 0, Math.PI * 2); ctx.fill();
+
+  ctx.scale(breathe, breathe);
+  ctx.lineCap = 'round';
+
+  /* zewnętrzny pierścień: segmenty łuków obracające się powoli */
+  const segRot = angle * 0.22;
+  const segs = [[0, 1.9], [2.25, 3.4], [3.75, 5.1], [5.45, 6.05]];
+  ctx.shadowColor = rgba(color, 0.9);
+  for (const [a0, a1] of segs) {
+    const sweep = (a1 - a0) * assemble;
+    ctx.strokeStyle = rgba(color, 0.28 * pulse * flicker);
+    ctx.lineWidth = Math.max(3, R * 0.030);
+    ctx.shadowBlur = R * 0.05 * pulse;
+    ctx.beginPath(); ctx.arc(0, 0, R * 1.13, segRot + a0, segRot + a0 + sweep); ctx.stroke();
+    ctx.strokeStyle = pale(color, 0.55);
+    ctx.globalAlpha = 0.75 * pulse * flicker;
+    ctx.lineWidth = Math.max(1.2, R * 0.008);
+    ctx.shadowBlur = 0;
+    ctx.beginPath(); ctx.arc(0, 0, R * 1.13, segRot + a0, segRot + a0 + sweep); ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+
+  /* główny pierścień hologramu */
+  ctx.strokeStyle = rgba(color, 0.35 * pulse * flicker);
+  ctx.lineWidth = Math.max(4, R * 0.045);
+  ctx.shadowBlur = R * 0.07 * pulse;
+  ctx.beginPath(); ctx.arc(0, 0, R, 0, Math.PI * 2 * assemble); ctx.stroke();
+  ctx.strokeStyle = pale(color, 0.65);
+  ctx.globalAlpha = (0.65 + flare * 0.35) * flicker;
+  ctx.lineWidth = Math.max(1.4, R * 0.010);
+  ctx.shadowBlur = 0;
+  ctx.beginPath(); ctx.arc(0, 0, R, 0, Math.PI * 2 * assemble); ctx.stroke();
+  ctx.globalAlpha = 1;
+
+  /* podziałka: drobne kreski na wewnętrznej krawędzi, obrót wsteczny */
+  ctx.strokeStyle = rgba(color, 0.5 * pulse * flicker);
+  ctx.lineWidth = Math.max(1, R * 0.006);
+  const tickRot = -angle * 0.35;
+  for (let i = 0; i < 72; i++) {
+    const a = tickRot + i / 72 * Math.PI * 2;
+    const long = i % 6 === 0;
+    const r0 = R * 0.93, r1 = R * (long ? 0.875 : 0.905);
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * r0, Math.sin(a) * r0);
+    ctx.lineTo(Math.cos(a) * r1, Math.sin(a) * r1);
+    ctx.stroke();
+  }
+
+  /* widmo: 32 biny FFT jako radialne kreski wewnątrz pierścienia */
+  for (let i = 0; i < 32; i++) {
+    const bin = audioData.length ? (audioData[i] || 0) : 0;
+    smoothBins[i] += (bin - smoothBins[i]) * Math.min(1, dt * 14);
+    const v = audioMode ? Math.min(1, smoothBins[i] * 1.7) : pulse * 0.22;
+    const a = -Math.PI / 2 + i / 32 * Math.PI * 2;
+    const r0 = R * 0.80, r1 = r0 - R * (0.03 + v * 0.30);
+    ctx.strokeStyle = rgba(color, (0.18 + v * 0.75) * flicker);
+    ctx.lineWidth = Math.max(2, R * 0.016);
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * r0, Math.sin(a) * r0);
+    ctx.lineTo(Math.cos(a) * r1, Math.sin(a) * r1);
+    ctx.stroke();
+    if (v > 0.55) { // jasny czubek kreski na głośnych binach
+      ctx.fillStyle = pale(color, 0.8);
+      ctx.beginPath();
+      ctx.arc(Math.cos(a) * r1, Math.sin(a) * r1, Math.max(1.6, R * 0.011), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  /* pakiety danych krążące po trzech torach: prostokąty i kreski z ogonami;
+     przy processing wszystkie płyną w jedną stronę */
+  packets.forEach((p, i) => {
+    const dir = currentState === 'processing' ? 1 : p.dir;
+    const a = p.off + angle * dir;
+    const r = R * p.lane;
+    const tail = 0.10 + Math.abs(orbitVel) * 0.09;
+    ctx.strokeStyle = rgba(color, 0.35 * pulse * flicker);
+    ctx.lineWidth = Math.max(1.4, R * p.size * 0.9);
+    ctx.beginPath();
+    ctx.arc(0, 0, r, a - tail * Math.sign(dir), a);
+    ctx.stroke();
+    ctx.fillStyle = pale(color, 0.45);
+    ctx.globalAlpha = (0.55 + flare * 0.45) * flicker * dim;
+    ctx.shadowBlur = R * 0.035 * pulse;
+    const px = Math.cos(a) * r, py = Math.sin(a) * r;
+    if (i % 2 === 0) { // drobny prostokąt ustawiony stycznie do obwodu
+      ctx.save();
+      ctx.translate(px, py); ctx.rotate(a + Math.PI / 2);
+      const w = Math.max(4, R * p.size * 3.2), h = Math.max(2, R * p.size * 1.3);
+      ctx.fillRect(-w / 2, -h / 2, w, h);
+      ctx.restore();
+    } else {
+      ctx.beginPath();
+      ctx.arc(px, py, Math.max(1.8, R * p.size), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1; ctx.shadowBlur = 0;
+  });
+
+  /* processing: segment postępu rośnie po obwodzie i obiega pierścień */
+  if (currentState === 'processing') {
+    const a = angle * 1.6;
+    const f = (t * 0.30) % 1;
+    const sweep = 0.25 + f * 2.6;
+    ctx.strokeStyle = pale(color, 0.7);
+    ctx.globalAlpha = 0.9 * pulse * (f > 0.85 ? (1 - f) / 0.15 : 1);
+    ctx.lineWidth = Math.max(3, R * 0.028);
+    ctx.shadowBlur = R * 0.06;
+    ctx.beginPath(); ctx.arc(0, 0, R, a, a + sweep); ctx.stroke();
+    ctx.globalAlpha = 1; ctx.shadowBlur = 0;
+  }
+
+  /* responding: fale hologramu rozchodzące się ze środka */
+  for (const w of waves) {
+    const f = (t - w.born) / 1.5;
+    ctx.strokeStyle = rgba(color, (1 - f) * 0.55 * w.amp * flicker);
+    ctx.lineWidth = Math.max(1.5, R * 0.016 * (1 - f) + 0.8);
+    ctx.beginPath(); ctx.arc(0, 0, R * (0.18 + f * 0.95), 0, Math.PI * 2); ctx.stroke();
+  }
+
+  /* error: linie hologramu rozjeżdżają się na boki */
+  if (currentState === 'error') {
+    ctx.strokeStyle = rgba(color, 0.45 * pulse);
+    ctx.lineWidth = Math.max(1.2, R * 0.008);
+    for (const s of [-1, 1]) {
+      ctx.beginPath();
+      ctx.arc(s * R * 0.035 * (0.5 + Math.random() * 0.5), 0, R, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+
+  /* success/update: fala hologramu rozchodzi się od środka */
+  if (currentState === 'success' || currentState === 'update') {
+    const f = ((t - stateSince) % 1.6) / 1.6;
+    ctx.strokeStyle = rgba(color, (1 - f) * 0.8);
+    ctx.lineWidth = Math.max(2, R * 0.02 * (1 - f) + 1);
+    ctx.beginPath(); ctx.arc(0, 0, R * (0.25 + f * 0.95), 0, Math.PI * 2); ctx.stroke();
+    // rozbłysk koloru stanu biegnący po pierścieniu
+    ctx.strokeStyle = pale(color, 0.75);
+    ctx.globalAlpha = (1 - f) * 0.95;
+    ctx.lineWidth = Math.max(3, R * 0.034);
+    ctx.shadowBlur = R * 0.07;
+    ctx.beginPath(); ctx.arc(0, 0, R, f * Math.PI * 2, f * Math.PI * 2 + 1.1); ctx.stroke();
+    ctx.globalAlpha = 1; ctx.shadowBlur = 0;
+  }
+
+  /* rdzeń: koncentryczne pierścienie i świetlisty środek jak u Cortany */
+  const coreR = R * (0.30 + (audioMode ? level * 0.05 : 0.015 * Math.sin(t * 1.8)));
+  ctx.strokeStyle = rgba(color, 0.55 * pulse * flicker);
+  ctx.lineWidth = Math.max(1.2, R * 0.008);
+  ctx.beginPath(); ctx.arc(0, 0, coreR, 0, Math.PI * 2); ctx.stroke();
+  ctx.strokeStyle = rgba(color, 0.30 * pulse * flicker);
+  ctx.beginPath(); ctx.arc(0, 0, coreR * 1.35, angle * 0.5, angle * 0.5 + Math.PI * 1.5); ctx.stroke();
+  ctx.beginPath(); ctx.arc(0, 0, coreR * 1.35, angle * 0.5 + Math.PI, angle * 0.5 + Math.PI * 1.5); ctx.stroke();
+
+  const core = ctx.createRadialGradient(0, 0, 0, 0, 0, coreR);
+  core.addColorStop(0, pale(color, 0.85));
+  core.addColorStop(0.35, rgba(color, (0.55 + flare * 0.3) * pulse * flicker));
+  core.addColorStop(1, rgba(color, 0));
+  ctx.fillStyle = core;
+  ctx.beginPath(); ctx.arc(0, 0, coreR, 0, Math.PI * 2); ctx.fill();
+
+  /* linie skanowania hologramu wewnątrz pierścienia */
+  ctx.save();
+  ctx.beginPath(); ctx.arc(0, 0, R * 0.99, 0, Math.PI * 2); ctx.clip();
+  ctx.fillStyle = rgba(color, 0.05 * flicker);
+  const scanGap = Math.max(5, R * 0.045);
+  const scanOff = (t * R * 0.06) % scanGap;
+  for (let y = -R + scanOff; y < R; y += scanGap)
+    ctx.fillRect(-R, y, R * 2, Math.max(1, R * 0.008));
+  ctx.restore();
+
+  ctx.restore();
+}
+
+function animate(now) {
+  if (!isAnimating) return;
+  if (hiddenSince !== null) {
+    if (currentState !== 'hidden') hiddenSince = null;
+    else if (performance.now() - hiddenSince > 1500) {
+      hiddenSince = null; isAnimating = false; animationFrameId = null;
+      draw(0, 0); return;
+    }
+  }
+  animationFrameId = requestAnimationFrame(animate);
+  const t = now * 0.001, dt = Math.min(0.05, lastT ? t - lastT : 0.016);
+  lastT = t;
+  draw(t, dt);
+}
+function startAnimation() {
+  if (isAnimating) return;
+  isAnimating = true; lastT = 0;
+  animationFrameId = requestAnimationFrame(animate);
+}
+function stopAnimation() {
+  hideErrorText(); hideSuccessText();
+  if (!isAnimating) { draw(0, 0); return; }
+  if (navigator.userAgent.includes('Linux')) { hiddenSince = performance.now(); return; }
+  isAnimating = false;
+  if (animationFrameId) cancelAnimationFrame(animationFrameId);
+  animationFrameId = null;
+  draw(0, 0);
+}
+
+/* --- teksty: jak w oryginale --- */
+const $ = id => document.getElementById(id);
+function showErrorText(m) { if (m) { $('errorText').textContent = m; $('errorText').style.display = 'block'; } }
+function hideErrorText() { $('errorText').style.display = 'none'; }
+function showSuccessText(m, color = '#4caf50') {
+  if (!m) return;
+  const el = $('successText');
+  el.textContent = m; el.style.color = color;
+  el.style.borderColor = color; el.style.textShadow = `0 0 10px ${color}88`;
+  el.style.display = 'block';
+}
+function hideSuccessText() { $('successText').style.display = 'none'; }
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  $('responseText').textContent = text;
+  $('responseText').style.display = 'block';
+}
+function hideResponseText() { $('responseText').style.display = 'none'; }
+
+function changeState(newState, data = {}) {
+  if (currentState === newState && !data?.errorMessage && !data?.successMessage) return;
+  hideErrorText(); hideSuccessText();
+  if (newState === 'hidden') hideResponseText();
+  audioBuffer = [];
+  currentState = newState;
+  stateSince = performance.now() * 0.001;
+  if (newState === 'error' && data.errorMessage) errorMessage = data.errorMessage;
+  if (['success', 'connecting', 'update'].includes(newState) && data.successMessage)
+    successMessage = data.successMessage;
+  if (newState === 'hidden') { stopAnimation(); return; }
+  if (newState === 'error') showErrorText(errorMessage);
+  else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+  else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+  else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+  startAnimation();
+}
+
+/* --- WebSocket: protokół animation_server.py --- */
+const DEMO = new URLSearchParams(location.search).has('demo');
+function initWebSocket() {
+  GLaSSISTOverlay.fitArtwork(0.7);
+  GLaSSISTOverlay.connect(packet => {
+    if (packet.type === 'state_change' && packet.state !== 'responding') hideResponseText();
+    if (packet.type === 'state_change') changeState(packet.state, packet);
+    if (packet.type === 'audio_data') audioData = packet.fft;
+    if (packet.type === 'response_text' &&
+        (typeof responseTextEnabled === 'undefined' || responseTextEnabled)) {
+      showResponseText(packet.text);
+    }
+  }, () => currentState);
+}
+function handleMessage(data) {
+  switch (data.type) {
+    case 'state_change': changeState(data.state, data); break;
+    case 'audio_data': audioData = data.fft || []; break;
+    case 'response_text': showResponseText(data.text); break;
+    case 'pong': break;
+  }
+}
+
+/* --- demo (?demo=1): panel stanów + symulowany głos --- */
+if (DEMO) {
+  document.body.style.background = '#0a0e14';
+  const bar = $('demo'); bar.style.display = 'flex';
+  const msgs = { error: { errorMessage: 'Brak połączenia z serwerem' },
+                 success: { successMessage: 'Połączenie udane' },
+                 connecting: { successMessage: 'Łączenie…' },
+                 update: { successMessage: 'Dostępna nowa wersja' } };
+  ['hidden','listening','processing','responding','connecting','success','error','update']
+    .forEach(s => {
+      const b = document.createElement('button');
+      b.textContent = s;
+      b.onclick = () => {
+        bar.querySelectorAll('button').forEach(x => x.classList.remove('on'));
+        b.classList.add('on');
+        changeState(s, msgs[s] || {});
+        if (s === 'responding') showResponseText('Jasne, już sprawdzam.');
+      };
+      bar.appendChild(b);
+    });
+  setInterval(() => { // symulacja widma głosu: sylaby + pauzy
+    const t = performance.now() * 0.001;
+    const env = Math.max(0, Math.sin(t * 1.7)) * (0.55 + 0.45 * Math.sin(t * 7.3));
+    audioData = Array.from({ length: 32 }, (_, i) =>
+      Math.max(0, env * Math.exp(-i / 11) * (0.7 + 0.5 * Math.random())));
+  }, 50);
+  changeState('listening');
+}
+
+initWebSocket();
+</script>
+</body>
+</html>

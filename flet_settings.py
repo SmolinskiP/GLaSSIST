@@ -9,6 +9,7 @@ import re
 import threading
 import webbrowser
 import subprocess
+import sys
 import platform as platform_module
 import utils
 import platform_utils
@@ -146,6 +147,8 @@ class FletSettingsApp:
             'HA_OUTPUT_SAMPLE_RATE': utils.get_env('HA_OUTPUT_SAMPLE_RATE', '-1'),
             'DEBUG': utils.get_env('DEBUG', 'false'),
             'HA_ANIMATIONS_ENABLED': utils.get_env('HA_ANIMATIONS_ENABLED', 'true'),
+            'HA_ANIMATION_THEME': utils.get_animation_theme(),
+            'HA_ANIMATION_SIZE': utils.get_animation_size(),
             'HA_RESPONSE_TEXT_ENABLED': utils.get_env('HA_RESPONSE_TEXT_ENABLED', 'true'),
             'HA_LANGUAGE': i18n.normalize(utils.get_env('HA_LANGUAGE', 'en')),
             'HA_SAMPLE_RATE': str(utils.get_capture_sample_rate()),
@@ -1135,9 +1138,39 @@ class FletSettingsApp:
         """Create advanced settings tab"""
         # Interface settings
         self.animations_switch = ft.Switch(
-            label="Enable visual animations (Three.js)",
+            label="Enable visual animations",
             value=current_settings['HA_ANIMATIONS_ENABLED'] == 'true',
             active_color=ft.Colors.PURPLE_600
+        )
+
+        self.animation_theme_dropdown = ft.Dropdown(
+            label="Animation theme",
+            value=current_settings['HA_ANIMATION_THEME'],
+            options=[ft.dropdown.Option(key=key, text=label)
+                     for key, label in utils.ANIMATION_THEMES.items()],
+            helper_text="Restart GLaSSIST to apply the animation theme.",
+        )
+        self.animation_size_value = ft.Text(
+            f"{current_settings['HA_ANIMATION_SIZE']}%", width=48, text_align=ft.TextAlign.RIGHT,
+        )
+
+        def show_animation_size(event):
+            self.animation_size_value.value = f"{round(event.control.value)}%"
+            self.animation_size_value.update()
+
+        self.animation_size_slider = ft.Slider(
+            min=utils.ANIMATION_SIZE_MIN,
+            max=utils.ANIMATION_SIZE_MAX,
+            divisions=(utils.ANIMATION_SIZE_MAX - utils.ANIMATION_SIZE_MIN) // 5,
+            value=current_settings['HA_ANIMATION_SIZE'],
+            label="{value}%",
+            on_change=show_animation_size,
+            expand=True,
+        )
+        self.animation_preview_button = ft.OutlinedButton(
+            "Show animation",
+            icon=ft.Icons.PLAY_CIRCLE_OUTLINE,
+            on_click=self._show_animation_preview,
         )
         
         self.response_text_switch = ft.Switch(
@@ -1215,8 +1248,12 @@ class FletSettingsApp:
                             self.language_dropdown,
                             ft.Container(height=10),
                             self.animations_switch,
-                            ft.Text("Three.js animations with audio visualization. Disable to save CPU/memory.",
-                                   color=ft.Colors.GREY_600, size=12),
+                            self.animation_theme_dropdown,
+                            ft.Text("Animation size"),
+                            ft.Row([self.animation_size_slider, self.animation_size_value]),
+                            ft.Text("100% is the standard size for the selected theme.",
+                                    color=ft.Colors.GREY_600, size=12),
+                            self.animation_preview_button,
                             ft.Container(height=10),
                             self.response_text_switch,
                             ft.Text("Display assistant responses as animated text overlay.",
@@ -2300,6 +2337,8 @@ class FletSettingsApp:
                 'HA_SOUND_PROCESSING': self.processing_sound_dropdown.value or 'processing.wav',
                 'DEBUG': 'true' if self.debug_switch.value else 'false',
                 'HA_ANIMATIONS_ENABLED': 'true' if self.animations_switch.value else 'false',
+                'HA_ANIMATION_THEME': self.animation_theme_dropdown.value or 'classic',
+                'HA_ANIMATION_SIZE': str(round(self.animation_size_slider.value)),
                 'HA_RESPONSE_TEXT_ENABLED': 'true' if self.response_text_switch.value else 'false',
                 'HA_LANGUAGE': i18n.normalize(self.language_dropdown.value),
                 'HA_SAMPLE_RATE': self.sample_rate_dropdown.value,
@@ -2401,6 +2440,8 @@ class FletSettingsApp:
             
             env_content += "\n# === INTERFACE & PERFORMANCE ===\n"
             env_content += f"HA_ANIMATIONS_ENABLED={settings['HA_ANIMATIONS_ENABLED']}\n"
+            env_content += f"HA_ANIMATION_THEME={settings['HA_ANIMATION_THEME']}\n"
+            env_content += f"HA_ANIMATION_SIZE={settings['HA_ANIMATION_SIZE']}\n"
             env_content += f"HA_RESPONSE_TEXT_ENABLED={settings['HA_RESPONSE_TEXT_ENABLED']}\n"
             env_content += f"HA_LANGUAGE={settings['HA_LANGUAGE']}\n"
 
@@ -2468,6 +2509,35 @@ class FletSettingsApp:
                 'message': f'Save error: {str(e)}'
             }
     
+    async def _show_animation_preview(self, event):
+        """Preview the current form values in a separate overlay process."""
+        button = self.animation_preview_button
+        if button.disabled:
+            return
+        button.disabled = True
+        button.update()
+
+        app_dir = os.path.dirname(os.path.abspath(__file__))
+        command = [sys.executable]
+        if not getattr(sys, 'frozen', False):
+            command.append(os.path.join(app_dir, 'main.py'))
+        command.extend([
+            '--preview-animation', self.animation_theme_dropdown.value or 'classic',
+            '--preview-size', str(round(self.animation_size_slider.value)),
+        ])
+        flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+        environment = dict(os.environ, GLASSIST_PREVIEW_PROCESS='1')
+        try:
+            await asyncio.to_thread(
+                subprocess.run, command, cwd=app_dir, env=environment, creationflags=flags, check=True
+            )
+        except (OSError, subprocess.CalledProcessError) as error:
+            logger.warning("Animation preview failed: %s", error)
+            await self._show_dialog("Animation preview", "Could not open the animation preview.")
+        finally:
+            button.disabled = False
+            button.update()
+
     async def _show_dialog(self, title, message, on_close=None):
         """Show dialog with message"""
         if title in ("Validation Error", "Save Error"):

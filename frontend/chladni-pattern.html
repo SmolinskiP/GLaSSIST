@@ -1,0 +1,748 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>Chladni Pattern — GLaSSIST</title>
+<!--
+  Motyw „Figura Chladniego" dla nakładki GLaSSIST — zamienny frontend (drop-in
+  zamiast frontend/index.html). Kwadratowa stalowa płyta ze śrubą w środku,
+  na niej piasek. Płyta drga jak w doświadczeniu Chladniego: ziarna są
+  wyrzucane z miejsc o dużej amplitudzie i zbierają się na liniach węzłowych
+  fali stojącej z = cos(nπx)·cos(mπy) ± cos(mπx)·cos(nπy). Wysokość głosu
+  (centroid widma FFT) wybiera tryb (n, m) z drabinki figur, poziom głosu
+  napędza amplitudę drgań; przy zmianie wysokości piasek przepływa do nowej
+  figury. Processing to powolny przestrajany sweep częstotliwości, error
+  roztrząsa piasek, success domyka figurę i pozwala jej osiąść.
+
+  Protokół identyczny z oryginalnym frontendem:
+  - WebSocket ws://localhost:PORT (PORT z hasha #animation_port=NNNN, domyślnie 8765),
+    reconnect co 2 s, po otwarciu {"type":"ready"}, ping co 30 s.
+  - Serwer: state_change (8 stanów, errorMessage/successMessage), audio_data
+    (fft: 32 liczby 0..1), response_text. Klik przy hidden wysyła
+    {"type":"activate_voice_command"}.
+  - Teksty, kolory stanów i normalizacja poziomu audio jak w oryginale.
+  - Tło przezroczyste także podczas animacji. ?demo=1 włącza panel testowy
+    w przeglądarce (bez WS); bez parametru czysty frontend.
+-->
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { background: transparent; overflow: hidden; }
+  body { -webkit-app-region: drag; }
+  #container { width: 100vw; height: 100vh; position: relative; background: transparent; }
+  #canvas { display: block; width: 100%; height: 100%; background: transparent; }
+
+  /* Teksty — te same id i style co w oryginalnym frontendzie. */
+  #errorText {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    color: #f44336; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(244, 67, 54, 0.8);
+    pointer-events: none; z-index: 1000; display: none;
+    max-width: 280px; line-height: 1.4; background: rgba(0, 0, 0, 0.7);
+    padding: 10px 15px; border-radius: 8px; border: 1px solid #f44336;
+    animation: pulse-error 0.7s infinite alternate ease-in-out;
+  }
+  #successText {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    color: #4caf50; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(76, 175, 80, 0.8);
+    pointer-events: none; z-index: 1000; display: none;
+    max-width: 280px; line-height: 1.4; background: rgba(0, 0, 0, 0.7);
+    padding: 10px 15px; border-radius: 8px; border: 1px solid #4caf50;
+  }
+  #responseText {
+    position: absolute; bottom: 20%; left: 50%; transform: translateX(-50%);
+    color: #2196f3; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    font-size: 16px; font-weight: 500; text-align: center;
+    text-shadow: 0 0 10px rgba(33, 150, 243, 0.8);
+    pointer-events: none; z-index: 1000; display: none;
+    max-width: 80%; line-height: 1.5; background: rgba(0, 0, 0, 0.8);
+    padding: 15px 20px; border-radius: 12px; border: 1px solid #2196f3;
+    animation: typewriter 0.8s ease-out;
+  }
+  @keyframes pulse-error {
+    from { opacity: 0.8; text-shadow: 0 0 10px rgba(244, 67, 54, 0.8); }
+    to   { opacity: 1.0; text-shadow: 0 0 20px rgba(244, 67, 54, 1.0); }
+  }
+  @keyframes typewriter {
+    from { opacity: 0; transform: translateX(-50%) scale(0.9); }
+    to   { opacity: 1; transform: translateX(-50%) scale(1); }
+  }
+
+  /* --- Tylko ?demo=1: tło testowe + panel. Bez parametru nic z tego nie ma. --- */
+  body.demo { background: #141311; }
+  body.demo.light { background: #e8e2d4; }
+  body.demo.checker {
+    background-image: repeating-conic-gradient(#3a3a3a 0% 25%, #2a2a2a 0% 50%);
+    background-size: 28px 28px;
+  }
+  #demoPanel {
+    position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%);
+    z-index: 2000; max-width: calc(100vw - 16px);
+    background: rgba(22, 21, 19, 0.92); color: #e6e0d2;
+    border: 1px solid #4a463c; border-radius: 12px; padding: 10px 12px;
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; font-size: 13px;
+    -webkit-app-region: no-drag;
+  }
+  #demoPanel .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: center; }
+  #demoPanel .row + .row { margin-top: 8px; }
+  #demoPanel .label { font-weight: 600; letter-spacing: .04em; margin-right: 2px; }
+  #demoPanel button {
+    min-height: 36px; padding: 6px 12px; border-radius: 8px; cursor: pointer;
+    border: 1px solid #5a564a; background: #2a2823; color: #e6e0d2; font-size: 13px;
+  }
+  #demoPanel button:hover { background: #38352d; }
+  #demoPanel button[aria-pressed="true"] { background: #e6e0d2; color: #1c1b18; border-color: #e6e0d2; }
+  #demoPanel label.voice {
+    display: inline-flex; align-items: center; gap: 6px; min-height: 36px;
+    padding: 0 6px; cursor: pointer;
+  }
+  #demoPanel input[type="checkbox"] { width: 18px; height: 18px; accent-color: #e6e0d2; }
+</style>
+</head>
+<body>
+<div id="container">
+  <canvas id="canvas"></canvas>
+  <div id="errorText"></div>
+  <div id="successText"></div>
+  <div id="responseText"></div>
+</div>
+
+<script src="theme-runtime.js"></script>
+<script>
+"use strict";
+/* ============================ CFG (strojenie) ============================ */
+const CFG = {
+  plyta: 0.74,          // bok płyty względem min(szerokość, wysokość) okna
+  ziarna: 3200,         // liczba ziaren piasku
+  siatka: 54,           // rozdzielczość siatki linii węzłowych (marching squares)
+  szybkoscTrybu: 1.5,   // jak szybko figura przepływa do nowego trybu [1/s]
+  dryf: 0.02,           // siła ściągania piasku do linii węzłowych
+  podskok: 0.015,       // losowe podrzucanie ziaren poza węzłami (× amplituda × |z|)
+  sweep: 0.5,           // processing: prędkość przestrajania drabinki [figur/s]
+  // Drabinka figur: [n, m, znak] — od niskich, prostych do gęstych.
+  drabinka: [
+    [1, 2, -1], [2, 3, -1], [1, 3, 1], [3, 4, -1],
+    [2, 5, 1], [3, 5, -1], [4, 5, 1], [3, 6, -1],
+    [5, 6, 1], [4, 7, -1], [5, 7, 1], [6, 7, -1],
+  ],
+};
+
+/* Kolory stanów — dokładnie jak w oryginale. */
+const stateColors = {
+  hidden: "#000000", listening: "#4fc3f7", processing: "#ff9800",
+  responding: "#9c27b0", error: "#f44336", success: "#4caf50",
+  connecting: "#ffeb3b", update: "#00e5ff",
+};
+
+const params = new URLSearchParams(window.location.search);
+const DEMO = params.get("demo") === "1";
+
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+
+let currentState = "hidden";
+let audioData = [];
+let isAnimating = false;
+let animationFrameId = null;
+let errorMessage = "";
+let successMessage = "";
+let responseTextEnabled = true;
+let hiddenSince = null;
+let stateSince = performance.now() / 1000;
+let lastFrame = performance.now() / 1000;
+
+/* Stan figury: bieżący tryb (płynne liczby, figura morfi między figurami),
+   cel trybu, amplituda drgań i rozbłysk. */
+let tryb = { n: 1, m: 2, s: -1 };
+let trybCel = { n: 1, m: 2, s: -1 };
+let indeksFigury = 0;        // wygładzona pozycja na drabince (głos)
+let amplituda = 0;           // wygładzona amplituda drgań płyty
+let rozblysk = 0;            // rozbłysk przy success/update (0..1, gaśnie)
+
+/* Piasek: pozycje w układzie płyty, x i y w [-1, 1]. */
+const piasek = [];
+for (let i = 0; i < CFG.ziarna; i++) {
+  piasek.push({
+    x: Math.random() * 2 - 1,
+    y: Math.random() * 2 - 1,
+    r: 0.7 + Math.random() * 1.1,          // rozmiar ziarna
+    jasnosc: 0.75 + Math.random() * 0.45,  // indywidualna jasność
+  });
+}
+function rozsypPiasek() {
+  for (const z of piasek) { z.x = Math.random() * 2 - 1; z.y = Math.random() * 2 - 1; }
+}
+
+/* ================= Poziom audio — logika oryginału ================= */
+let audioBuffer = [];
+const AUDIO_BUFFER_SIZE = 5;
+let audioBaseline = 0.15;
+let audioMax = 0.5;
+let audioHistory = [];
+const HISTORY_SIZE = 100;
+
+function normalizeAudioLevel(rawLevel) {
+  const cappedLevel = Math.min(rawLevel, audioMax);
+  const range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+  if (cappedLevel < audioBaseline) {
+    return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  }
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+
+function processAudioLevel(data) {
+  if (!data || data.length === 0) return 0;
+  let avgLevel = 0, count = 0;
+  const relevantRange = Math.min(data.length, 20);
+  for (let i = 0; i < relevantRange; i++) {
+    const weight = (relevantRange - i) / relevantRange;
+    avgLevel += data[i] * weight;
+    count += weight;
+  }
+  if (count <= 0) return 0;
+  const rawLevel = avgLevel / count;
+
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+
+  if (audioHistory.length > 10) {
+    const sortedHistory = [...audioHistory].sort((a, b) => a - b);
+    const baselineIndex = Math.floor(sortedHistory.length * 0.15);
+    const maxIndex = Math.floor(sortedHistory.length * 0.9);
+    audioBaseline = audioBaseline * 0.9 + sortedHistory[baselineIndex] * 0.1;
+    audioMax = audioMax * 0.9 + sortedHistory[maxIndex] * 0.1;
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+
+  const normalizedLevel = normalizeAudioLevel(rawLevel);
+  audioBuffer.push(normalizedLevel);
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+
+  let smoothedLevel = 0;
+  for (let i = 0; i < audioBuffer.length; i++) smoothedLevel += audioBuffer[i];
+  return smoothedLevel / audioBuffer.length;
+}
+
+/* Centroid widma — przybliżenie wysokości głosu, wybiera figurę z drabinki. */
+function centroidWidma(data) {
+  if (!data || data.length === 0) return 0;
+  let suma = 0, wazona = 0;
+  for (let i = 0; i < data.length; i++) { suma += data[i]; wazona += i * data[i]; }
+  return suma > 0.001 ? wazona / suma : 0;
+}
+
+/* ================= Teksty (jak w oryginale) ================= */
+function showErrorText(message) {
+  const el = document.getElementById("errorText");
+  if (el && message) { el.textContent = message; el.style.display = "block"; }
+}
+function hideErrorText() { document.getElementById("errorText").style.display = "none"; }
+function showSuccessText(message, color) {
+  const el = document.getElementById("successText");
+  if (el && message) {
+    el.textContent = message;
+    el.style.color = color || "#4caf50";
+    el.style.textShadow = "0 0 10px " + (color || "#4caf50") + "88";
+    el.style.borderColor = color || "#4caf50";
+    el.style.display = "block";
+  }
+}
+function hideSuccessText() { document.getElementById("successText").style.display = "none"; }
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  const el = document.getElementById("responseText");
+  el.textContent = text;
+  el.style.display = "block";
+}
+function hideResponseText() { document.getElementById("responseText").style.display = "none"; }
+
+/* ================= Kolory ================= */
+function hexRgb(hex) {
+  return [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
+}
+function rgba(rgb, a) { return "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + a + ")"; }
+function mieszaj(rgb, cel, f) {
+  return [0, 1, 2].map(i => Math.round(rgb[i] + (cel[i] - rgb[i]) * f));
+}
+
+/* ================= Fala stojąca =================
+   z(x, y) = cos(nπx)·cos(mπy) + s·cos(mπx)·cos(nπy), x, y w [-1, 1].
+   Linie węzłowe: z = 0 — tam zbiera się piasek. */
+function fala(x, y) {
+  const P = Math.PI;
+  return Math.cos(tryb.n * P * x) * Math.cos(tryb.m * P * y)
+       + tryb.s * Math.cos(tryb.m * P * x) * Math.cos(tryb.n * P * y);
+}
+function gradientFali(x, y) {
+  const P = Math.PI, n = tryb.n, m = tryb.m, s = tryb.s;
+  const dzdx = -n * P * Math.sin(n * P * x) * Math.cos(m * P * y)
+               - s * m * P * Math.sin(m * P * x) * Math.cos(n * P * y);
+  const dzdy = -m * P * Math.cos(n * P * x) * Math.sin(m * P * y)
+               - s * n * P * Math.cos(m * P * x) * Math.sin(n * P * y);
+  return [dzdx, dzdy];
+}
+
+/* Tryb z drabinki dla ułamkowego indeksu (interpolacja = morfing figury). */
+function trybZDrabinki(indeks) {
+  const d = CFG.drabinka;
+  const i = Math.max(0, Math.min(d.length - 1, indeks));
+  const a = Math.floor(i), b = Math.min(d.length - 1, a + 1), f = i - a;
+  return {
+    n: d[a][0] + (d[b][0] - d[a][0]) * f,
+    m: d[a][1] + (d[b][1] - d[a][1]) * f,
+    s: d[a][2] + (d[b][2] - d[a][2]) * f,
+  };
+}
+
+/* ================= Fizyka piasku =================
+   Ziarno schodzi wzdłuż gradientu z² ku linii węzłowej, a drgania płyty
+   podrzucają je losowo tym mocniej, im większa amplituda w jego miejscu.
+   W węźle (|z| ≈ 0) ziarno leży spokojnie — tak powstaje figura. */
+function krokPiasku(dt) {
+  const dryf = CFG.dryf * (0.35 + amplituda) * dt;
+  const podskok = CFG.podskok * amplituda * Math.sqrt(dt * 60);
+  for (const ziarno of piasek) {
+    const z = fala(ziarno.x, ziarno.y);
+    const g = gradientFali(ziarno.x, ziarno.y);
+    let dx = -z * g[0] * dryf;
+    let dy = -z * g[1] * dryf;
+    const krok = Math.hypot(dx, dy);
+    if (krok > 0.025) { dx *= 0.025 / krok; dy *= 0.025 / krok; }
+    // Podłoga 0.06: nawet osiadłe ziarna lekko drżą, linia ma grubość piasku.
+    const wstrzas = podskok * (0.06 + Math.min(1.6, Math.abs(z)));
+    ziarno.x += dx + (Math.random() - 0.5) * 2 * wstrzas;
+    ziarno.y += dy + (Math.random() - 0.5) * 2 * wstrzas;
+    // Krawędź płyty: ziarno odbija się do środka.
+    if (ziarno.x < -0.985) ziarno.x = -0.985 + Math.random() * 0.01;
+    if (ziarno.x > 0.985) ziarno.x = 0.985 - Math.random() * 0.01;
+    if (ziarno.y < -0.985) ziarno.y = -0.985 + Math.random() * 0.01;
+    if (ziarno.y > 0.985) ziarno.y = 0.985 - Math.random() * 0.01;
+    ziarno.z = z; // do rysowania: jak wysoko nad płytą jest ziarno
+  }
+}
+
+/* ================= Rysowanie ================= */
+let demoPanelH = 0;
+function resize() {
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  canvas.width = Math.round(window.innerWidth * dpr);
+  canvas.height = Math.round(window.innerHeight * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+window.addEventListener("resize", resize);
+
+function zaokraglonyProstokat(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+/* Linie węzłowe (marching squares) — blada poświata pod piaskiem. */
+function rysujLinieWezlowe(cx, cy, polowa, kolor, alfa) {
+  const N = CFG.siatka;
+  const wartosci = new Float32Array((N + 1) * (N + 1));
+  for (let j = 0; j <= N; j++) {
+    const y = -1 + 2 * j / N;
+    for (let i = 0; i <= N; i++) {
+      wartosci[j * (N + 1) + i] = fala(-1 + 2 * i / N, y);
+    }
+  }
+  ctx.strokeStyle = rgba(kolor, alfa);
+  ctx.lineWidth = Math.max(1, polowa * 0.006);
+  ctx.beginPath();
+  for (let j = 0; j < N; j++) {
+    for (let i = 0; i < N; i++) {
+      const v00 = wartosci[j * (N + 1) + i], v10 = wartosci[j * (N + 1) + i + 1];
+      const v01 = wartosci[(j + 1) * (N + 1) + i], v11 = wartosci[(j + 1) * (N + 1) + i + 1];
+      // Punkty przecięcia zera na czterech krawędziach komórki.
+      const pkt = [];
+      const krawedz = (xa, ya, va, xb, yb, vb) => {
+        if ((va < 0) === (vb < 0)) return;
+        const f = va / (va - vb);
+        pkt.push([xa + (xb - xa) * f, ya + (yb - ya) * f]);
+      };
+      const x0 = -1 + 2 * i / N, x1 = -1 + 2 * (i + 1) / N;
+      const y0 = -1 + 2 * j / N, y1 = -1 + 2 * (j + 1) / N;
+      krawedz(x0, y0, v00, x1, y0, v10);
+      krawedz(x1, y0, v10, x1, y1, v11);
+      krawedz(x0, y1, v01, x1, y1, v11);
+      krawedz(x0, y0, v00, x0, y1, v01);
+      if (pkt.length >= 2) {
+        ctx.moveTo(cx + pkt[0][0] * polowa, cy + pkt[0][1] * polowa);
+        ctx.lineTo(cx + pkt[1][0] * polowa, cy + pkt[1][1] * polowa);
+        if (pkt.length === 4) {
+          ctx.moveTo(cx + pkt[2][0] * polowa, cy + pkt[2][1] * polowa);
+          ctx.lineTo(cx + pkt[3][0] * polowa, cy + pkt[3][1] * polowa);
+        }
+      }
+    }
+  }
+  ctx.stroke();
+}
+
+function rysuj(t, dt) {
+  const W = window.innerWidth, H = window.innerHeight;
+  ctx.clearRect(0, 0, W, H);
+  if (currentState === "hidden") return;
+
+  const dostepnaH = DEMO ? H - demoPanelH : H;
+  const S = Math.min(W, dostepnaH);
+  const wiekStanu = t - stateSince;
+  const poziom = (GLaSSISTOverlay.level ?? processAudioLevel(audioData));
+  const baza = hexRgb(stateColors[currentState] || stateColors.hidden);
+
+  /* --- Cel trybu i amplituda per stan --- */
+  let amplitudaCel = 0.3, jasnosc = 0.85;
+  switch (currentState) {
+    case "listening":
+    case "responding": {
+      // Wysokość głosu wybiera figurę; w ciszy figura zostaje.
+      if (poziom > 0.14) {
+        const c = centroidWidma(audioData);
+        const indeksCel = Math.max(0, Math.min(CFG.drabinka.length - 1, (c - 2.0) / 8.5 * (CFG.drabinka.length - 1)));
+        indeksFigury += (indeksCel - indeksFigury) * Math.min(1, dt * 2.2);
+      }
+      trybCel = trybZDrabinki(indeksFigury);
+      amplitudaCel = 0.22 + poziom * 1.15;
+      jasnosc = 0.74 + poziom * 0.38;
+      break;
+    }
+    case "processing": {
+      // Przestrajanie: figura powoli przechodzi całą drabinkę i wraca.
+      const cykl = (wiekStanu * CFG.sweep) % (2 * (CFG.drabinka.length - 1));
+      const indeks = cykl < CFG.drabinka.length - 1 ? cykl : 2 * (CFG.drabinka.length - 1) - cykl;
+      trybCel = trybZDrabinki(indeks);
+      amplitudaCel = 0.8 + 0.25 * Math.sin(t * 2.0);
+      jasnosc = 0.6 + 0.4 * Math.sin(t * 2.0);
+      break;
+    }
+    case "connecting": {
+      trybCel = trybZDrabinki(0); // najprostsza figura, piasek dopiero się zbiera
+      amplitudaCel = 0.3 + 0.12 * Math.sin(t * 1.0);
+      jasnosc = 0.6 + 0.4 * Math.sin(t * 1.0);
+      break;
+    }
+    case "success": {
+      trybCel = { n: 2, m: 4, s: -1 }; // symetryczna figura finałowa
+      amplitudaCel = Math.max(0.1, 0.9 - wiekStanu * 0.55); // drgania gasną, piasek osiada
+      jasnosc = 1.0;
+      break;
+    }
+    case "update": {
+      const cykl = (wiekStanu * CFG.sweep * 0.6) % (2 * (CFG.drabinka.length - 1));
+      const indeks = cykl < CFG.drabinka.length - 1 ? cykl : 2 * (CFG.drabinka.length - 1) - cykl;
+      trybCel = trybZDrabinki(indeks);
+      amplitudaCel = 0.55 + 0.3 * Math.sin(t * 4.5);
+      jasnosc = 0.6 + 0.4 * Math.sin(t * 4.5);
+      break;
+    }
+    case "error": {
+      amplitudaCel = 2.3; // płyta trzęsie się, figura się rozpada
+      jasnosc = 0.6 + 0.4 * Math.sin(t * 6.0);
+      break;
+    }
+  }
+
+  // Płynne przejście trybu i amplitudy.
+  const kTrybu = Math.min(1, dt * CFG.szybkoscTrybu);
+  tryb.n += (trybCel.n - tryb.n) * kTrybu;
+  tryb.m += (trybCel.m - tryb.m) * kTrybu;
+  tryb.s += (trybCel.s - tryb.s) * kTrybu;
+  amplituda += (amplitudaCel - amplituda) * Math.min(1, dt * 7);
+  rozblysk = Math.max(0, rozblysk - dt * 1.4);
+
+  krokPiasku(dt);
+
+  /* --- Geometria płyty (z mikrodrganiem od amplitudy) --- */
+  const bok = CFG.plyta * S;
+  const polowa = bok / 2;
+  const drganie = Math.min(2.2, amplituda) * S * 0.0016;
+  const cx = W / 2 + (Math.random() - 0.5) * 2 * drganie;
+  const cy = dostepnaH / 2 + (Math.random() - 0.5) * 2 * drganie;
+  const wejscie = Math.min(1, wiekStanu / 0.2);
+  const alfa = wejscie * (0.6 + 0.4 * Math.max(0, Math.min(1, jasnosc)));
+
+  // Poświata w kolorze stanu wokół płyty.
+  const promienPoswiaty = Math.min(polowa * 1.55, S * 0.46);
+  const poswiata = ctx.createRadialGradient(cx, cy, polowa * 0.6, cx, cy, promienPoswiaty);
+  poswiata.addColorStop(0, rgba(baza, 0));
+  poswiata.addColorStop(0.72, rgba(baza, (0.10 * Math.max(0, jasnosc) + rozblysk * 0.18) * wejscie));
+  poswiata.addColorStop(1, rgba(baza, 0));
+  ctx.fillStyle = poswiata;
+  ctx.beginPath();
+  ctx.arc(cx, cy, promienPoswiaty, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Płyta: ciemna stal z diagonalnym połyskiem.
+  const promienNaroznika = bok * 0.045;
+  const stal = ctx.createLinearGradient(cx - polowa, cy - polowa, cx + polowa, cy + polowa);
+  stal.addColorStop(0, "rgba(52,55,62," + 0.96 * alfa + ")");
+  stal.addColorStop(0.45, "rgba(30,32,38," + 0.96 * alfa + ")");
+  stal.addColorStop(0.72, "rgba(42,45,52," + 0.96 * alfa + ")");
+  stal.addColorStop(1, "rgba(22,24,29," + 0.96 * alfa + ")");
+  zaokraglonyProstokat(cx - polowa, cy - polowa, bok, bok, promienNaroznika);
+  ctx.fillStyle = stal;
+  ctx.fill();
+  // Krawędź płyty świeci kolorem stanu, mocniej przy większej amplitudzie.
+  ctx.strokeStyle = rgba(baza, alfa * (0.35 + 0.4 * Math.min(1, amplituda) + rozblysk * 0.4));
+  ctx.lineWidth = Math.max(1, S * 0.0035);
+  ctx.stroke();
+  // Wewnętrzna faza.
+  zaokraglonyProstokat(cx - polowa + bok * 0.012, cy - polowa + bok * 0.012,
+                       bok * 0.976, bok * 0.976, promienNaroznika * 0.85);
+  ctx.strokeStyle = "rgba(255,255,255," + 0.07 * alfa + ")";
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.save();
+  zaokraglonyProstokat(cx - polowa, cy - polowa, bok, bok, promienNaroznika);
+  ctx.clip();
+
+  // Linie węzłowe pod piaskiem.
+  rysujLinieWezlowe(cx, cy, polowa, baza,
+                    alfa * (0.10 + 0.14 * Math.min(1, amplituda) + rozblysk * 0.25));
+
+  // Piasek: jasny, lekko zabarwiony kolorem stanu; ziarna w węzłach
+  // świecą najmocniej, podrzucone są przygaszone i rozmyte ruchem.
+  const kolorPiasku = mieszaj([233, 221, 192], baza, 0.28 + rozblysk * 0.3);
+  const skalaZiarna = S / 520;
+  for (const ziarno of piasek) {
+    const osiadle = 1 - Math.min(1, Math.abs(ziarno.z || 0) / 1.4);
+    const a = alfa * ziarno.jasnosc * (0.30 + 0.70 * osiadle);
+    const r = Math.max(0.5, ziarno.r * skalaZiarna * (0.8 + 0.45 * (1 - osiadle) * Math.min(1, amplituda)));
+    ctx.fillStyle = rgba(kolorPiasku, Math.min(1, a));
+    ctx.fillRect(cx + ziarno.x * polowa - r / 2, cy + ziarno.y * polowa - r / 2, r, r);
+  }
+  ctx.restore();
+
+  // Śruba mocująca w środku płyty (jak w oryginalnym doświadczeniu).
+  const rSruba = Math.max(3, S * 0.016);
+  const sruba = ctx.createRadialGradient(cx - rSruba * 0.35, cy - rSruba * 0.35, rSruba * 0.15, cx, cy, rSruba);
+  sruba.addColorStop(0, "rgba(190,196,205," + alfa + ")");
+  sruba.addColorStop(0.7, "rgba(96,101,110," + alfa + ")");
+  sruba.addColorStop(1, "rgba(48,51,58," + alfa + ")");
+  ctx.fillStyle = sruba;
+  ctx.beginPath();
+  ctx.arc(cx, cy, rSruba, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(0,0,0," + 0.45 * alfa + ")";
+  ctx.lineWidth = Math.max(1, rSruba * 0.22);
+  ctx.beginPath();
+  ctx.moveTo(cx - rSruba * 0.62, cy);
+  ctx.lineTo(cx + rSruba * 0.62, cy);
+  ctx.stroke();
+}
+
+function animate() {
+  if (!isAnimating) return;
+  const t = performance.now() / 1000;
+  // Linux/WebKitGTK: po hidden jeszcze ~1,5 s przezroczystych klatek,
+  // żeby wyczyszczona klatka na pewno się zaprezentowała.
+  if (hiddenSince !== null) {
+    if (currentState !== "hidden") {
+      hiddenSince = null;
+    } else if (performance.now() - hiddenSince > 1500) {
+      hiddenSince = null;
+      isAnimating = false;
+      animationFrameId = null;
+      ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+      return;
+    }
+  }
+  animationFrameId = requestAnimationFrame(animate);
+  const dt = Math.min(0.05, Math.max(0.001, t - lastFrame));
+  lastFrame = t;
+  if (DEMO) demoTick(t);
+  rysuj(t, dt);
+}
+function startAnimation() {
+  if (isAnimating) return;
+  isAnimating = true;
+  lastFrame = performance.now() / 1000;
+  animate();
+}
+function stopAnimation() {
+  hideErrorText();
+  hideSuccessText();
+  if (!isAnimating) { ctx.clearRect(0, 0, window.innerWidth, window.innerHeight); return; }
+  if (navigator.userAgent.includes("Linux")) {
+    hiddenSince = performance.now();
+    return;
+  }
+  isAnimating = false;
+  if (animationFrameId) { cancelAnimationFrame(animationFrameId); animationFrameId = null; }
+  ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+}
+
+/* ================= Zmiana stanu (jak w oryginale) ================= */
+function changeState(newState, data) {
+  data = data || {};
+  if (currentState === newState && !data?.errorMessage && !data?.successMessage) return;
+  hideErrorText();
+  hideSuccessText();
+  if (newState === "hidden") hideResponseText();
+  audioBuffer = []; // reset bufora przy zmianie stanu
+  currentState = newState;
+  stateSince = performance.now() / 1000;
+
+  if (newState === "error" && data.errorMessage) errorMessage = data.errorMessage;
+  if ((newState === "success" || newState === "connecting" || newState === "update") && data.successMessage) {
+    successMessage = data.successMessage;
+  }
+
+  if (newState === "hidden") { stopAnimation(); if (DEMO) demoOdswiez(); return; }
+
+  // Efekty wejścia per stan.
+  if (newState === "listening") {
+    // Świeży piasek na płycie — figura układa się od nowa pod głos.
+    rozsypPiasek();
+    indeksFigury = 0;
+    tryb = trybZDrabinki(0);
+    amplituda = 0.4;
+  }
+  if (newState === "success" || newState === "update") rozblysk = 1;
+  if (newState === "error") amplituda = 2.3; // wstrząs od razu rozbija figurę
+
+  if (newState === "error") showErrorText(errorMessage);
+  else if (newState === "success") showSuccessText(successMessage, "#4caf50");
+  else if (newState === "connecting") showSuccessText(successMessage, "#ffeb3b");
+  else if (newState === "update") showSuccessText(successMessage, "#00e5ff");
+
+  startAnimation();
+  if (DEMO) demoOdswiez();
+}
+
+/* ================= WebSocket (protokół oryginału) ================= */
+function initWebSocket() {
+  GLaSSISTOverlay.fitArtwork(0.7);
+  GLaSSISTOverlay.connect(packet => {
+    if (packet.type === 'state_change' && packet.state !== 'responding') hideResponseText();
+    handleWebSocketMessage(packet);
+  }, () => currentState);
+}
+function handleWebSocketMessage(data) {
+  switch (data.type) {
+    case "state_change": changeState(data.state, data); break;
+    case "audio_data": audioData = data.fft || []; break;
+    case "response_text": if (responseTextEnabled) showResponseText(data.text); break;
+    case "pong": break;
+    default: break;
+  }
+}
+
+/* ================= Demo (?demo=1): panel + symulacja głosu ================= */
+let demoPrzyciski = {};
+let demoGlos = true;
+let demoObwiednia = 0, demoCel = 0, demoNastepnaSylaba = 0, demoWysokosc = 6;
+
+function demoTick(t) {
+  if (!demoGlos) { audioData = new Array(32).fill(0.02); return; }
+  if (t > demoNastepnaSylaba) {
+    demoNastepnaSylaba = t + 0.09 + Math.random() * 0.16;
+    demoCel = Math.random() < 0.22 ? 0.04 : 0.35 + Math.random() * 0.65;
+    // Wysokość głosu wędruje, żeby figura zmieniała się w demo.
+    demoWysokosc += (Math.random() - 0.5) * 3.2;
+    demoWysokosc = Math.max(3, Math.min(13, demoWysokosc));
+  }
+  demoObwiednia += (demoCel - demoObwiednia) * 0.45;
+  const fft = [];
+  let max = 0;
+  for (let i = 0; i < 32; i++) {
+    // Widmo skupione wokół bieżącej wysokości + harmoniczne.
+    const v = demoObwiednia * (Math.exp(-Math.pow(i - demoWysokosc, 2) / 14)
+            + 0.45 * Math.exp(-Math.pow(i - demoWysokosc * 2, 2) / 20)
+            + 0.25 * Math.exp(-i / 6)) * (0.55 + Math.random() * 0.7);
+    fft.push(v);
+    if (v > max) max = v;
+  }
+  audioData = max > 0 ? fft.map(v => v / max * demoObwiednia) : fft;
+}
+function demoOdswiez() {
+  for (const name in demoPrzyciski) {
+    demoPrzyciski[name].setAttribute("aria-pressed", name === currentState ? "true" : "false");
+  }
+}
+function demoInit() {
+  document.body.classList.add("demo");
+  const panel = document.createElement("div");
+  panel.id = "demoPanel";
+
+  const rzad1 = document.createElement("div");
+  rzad1.className = "row";
+  const etykieta = document.createElement("span");
+  etykieta.className = "label";
+  etykieta.textContent = "Figura Chladniego — demo";
+  rzad1.appendChild(etykieta);
+
+  const komunikaty = {
+    error: { errorMessage: "Błąd połączenia z asystentem" },
+    success: { successMessage: "Połączenie udane" },
+    connecting: { successMessage: "Łączenie…" },
+    update: { successMessage: "Dostępna nowa wersja" },
+  };
+  ["hidden", "listening", "processing", "responding", "connecting", "success", "error", "update"]
+    .forEach(name => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = name;
+      b.setAttribute("aria-pressed", "false");
+      b.addEventListener("click", () => {
+        changeState(name, komunikaty[name] || {});
+        if (name === "responding") showResponseText("Przykładowy tekst odpowiedzi asystenta.");
+      });
+      demoPrzyciski[name] = b;
+      rzad1.appendChild(b);
+    });
+
+  const rzad2 = document.createElement("div");
+  rzad2.className = "row";
+  const glosLabel = document.createElement("label");
+  glosLabel.className = "voice";
+  const glosBox = document.createElement("input");
+  glosBox.type = "checkbox";
+  glosBox.checked = true;
+  glosBox.addEventListener("change", () => { demoGlos = glosBox.checked; });
+  glosLabel.appendChild(glosBox);
+  glosLabel.appendChild(document.createTextNode("symulacja głosu"));
+  rzad2.appendChild(glosLabel);
+
+  ["ciemne", "jasne", "szachownica"].forEach((nazwa, idx) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = "tło: " + nazwa;
+    b.addEventListener("click", () => {
+      document.body.classList.toggle("light", idx === 1);
+      document.body.classList.toggle("checker", idx === 2);
+    });
+    rzad2.appendChild(b);
+  });
+
+  panel.appendChild(rzad1);
+  panel.appendChild(rzad2);
+  document.body.appendChild(panel);
+  demoPanelH = panel.offsetHeight + 28;
+  window.addEventListener("resize", () => { demoPanelH = panel.offsetHeight + 28; });
+  demoOdswiez();
+}
+
+/* ================= Start ================= */
+resize();
+if (DEMO) {
+  demoInit();
+  changeState("listening", {});
+} else {
+  initWebSocket();
+}
+</script>
+</body>
+</html>

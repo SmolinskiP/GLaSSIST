@@ -1,0 +1,732 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>Kaleidoscope — GLaSSIST</title>
+<link rel="stylesheet" href="theme-edge-fade.css" />
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { background: transparent; overflow: hidden; }
+  body { -webkit-app-region: drag; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+  /* Tylko tryb demo (?demo=1): ciemne tło, żeby wzór było widać w podglądzie.
+     Bez parametru tło jest w pełni przezroczyste, jak w oryginalnej nakładce. */
+  body.demo { background: radial-gradient(circle at 50% 42%, #171126 0%, #0a0716 55%, #040309 100%); }
+  #container { width: 100vw; height: 100vh; position: relative; background: transparent; }
+  #canvas { display: block; width: 100%; height: 100%; background: transparent; }
+
+  /* Teksty — identyczne id i style jak w oryginalnym frontendzie GLaSSIST */
+  #errorText {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    color: #f44336; font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(244, 67, 54, 0.8); pointer-events: none; z-index: 1000;
+    display: none; max-width: 280px; line-height: 1.4;
+    background: rgba(0, 0, 0, 0.7); padding: 10px 15px; border-radius: 8px;
+    border: 1px solid #f44336; animation: pulse-error 0.7s infinite alternate ease-in-out;
+  }
+  #successText {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    color: #4caf50; font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(76, 175, 80, 0.8); pointer-events: none; z-index: 1000;
+    display: none; max-width: 280px; line-height: 1.4;
+    background: rgba(0, 0, 0, 0.7); padding: 10px 15px; border-radius: 8px;
+    border: 1px solid #4caf50;
+  }
+  #responseText {
+    position: absolute; bottom: 20%; left: 50%; transform: translateX(-50%);
+    color: #2196f3; font-size: 16px; font-weight: 500; text-align: center;
+    text-shadow: 0 0 10px rgba(33, 150, 243, 0.8); pointer-events: none; z-index: 1000;
+    display: none; max-width: 80%; line-height: 1.5;
+    background: rgba(0, 0, 0, 0.8); padding: 15px 20px; border-radius: 12px;
+    border: 1px solid #2196f3; animation: typewriter 0.8s ease-out;
+  }
+  @keyframes pulse-error {
+    from { opacity: 0.8; text-shadow: 0 0 10px rgba(244, 67, 54, 0.8); }
+    to   { opacity: 1.0; text-shadow: 0 0 20px rgba(244, 67, 54, 1.0); }
+  }
+  @keyframes typewriter {
+    from { opacity: 0; transform: translateX(-50%) scale(0.9); }
+    to   { opacity: 1; transform: translateX(-50%) scale(1); }
+  }
+
+  /* Panel testowy — istnieje tylko w trybie ?demo=1 */
+  #demoPanel {
+    position: absolute; left: 50%; bottom: max(10px, env(safe-area-inset-bottom, 0px));
+    transform: translateX(-50%); z-index: 2000; display: none; flex-wrap: wrap;
+    gap: 6px; justify-content: center; align-items: center; max-width: 96vw;
+    padding: 8px 10px; border-radius: 12px; background: rgba(10, 8, 24, 0.85);
+    border: 1px solid rgba(255,255,255,0.14); -webkit-app-region: no-drag;
+  }
+  #demoPanel button {
+    min-height: 36px; padding: 6px 12px; border-radius: 8px; cursor: pointer;
+    border: 1px solid rgba(255,255,255,0.2); background: rgba(255,255,255,0.06);
+    color: #ece8fc; font: 13px 'Segoe UI', Tahoma, sans-serif;
+  }
+  #demoPanel button.active { background: rgba(79, 195, 247, 0.28); border-color: #4fc3f7; }
+  #demoPanel label { color: #cfc8ee; font-size: 13px; display: flex; align-items: center; gap: 6px; min-height: 36px; }
+  #demoPanel input[type="range"] { width: 110px; min-height: 36px; }
+</style>
+</head>
+<body>
+<div id="container">
+  <canvas id="canvas"></canvas>
+  <div id="errorText"></div>
+  <div id="successText"></div>
+  <div id="responseText"></div>
+  <div id="demoPanel"></div>
+</div>
+
+<script src="theme-runtime.js"></script>
+<script>
+'use strict';
+/* =====================================================================
+   Kalejdoskop — zamienny frontend nakładki GLaSSIST (drop-in zamiast
+   frontend/index.html). Ten sam protokół WebSocket, te same teksty,
+   kolory stanów i logika poziomu audio co oryginał. Zero zasobów,
+   jeden canvas 2D. Testy wyglądu: dopisz ?demo=1 do adresu.
+
+   Wzór budują szkiełka sterowane binami FFT: każdy z 32 binów ma swoje
+   szkiełko w jednym klinie, a lustra powielają je na cały okrąg.
+   Głośniejszy bin = większe, jaśniejsze szkiełko wysunięte na zewnątrz.
+   Całość obraca się powoli; akcent głosu dokręca obrót i daje błysk.
+   ===================================================================== */
+
+// ---------- Strojenie (CFG) ----------
+const CFG = {
+  segments: 10,            // liczba klinów (lustrzana symetria co drugi)
+  sceneScale: 0.94,        // promień wzoru (ułamek połowy sceny)
+  spinBase: 0.07,          // powolny obrót w ciszy (rad/s)
+  spinVoice: 0.35,         // dodatkowy obrót z głosem (rad/s przy pełnym poziomie)
+  spinProcessing: 0.55,    // obrót przy processing (rad/s)
+  spinConnecting: 0.03,    // connecting: prawie stoi
+  accentKick: 0.9,         // impuls obrotu na akcencie głosu (rad/s, gaśnie)
+  accentJump: 0.16,        // skok poziomu uznawany za akcent
+  accentCooldownMs: 140,   // minimalny odstęp między akcentami
+  binAttack: 14,           // szybkość narastania szkiełka za binem (1/s)
+  binRelease: 3.2,         // szybkość opadania szkiełka (1/s)
+  shardMin: 5,             // rozmiar szkiełka w ciszy (px przy scenie 500)
+  shardVoice: 17,          // przyrost rozmiaru z wartością bina
+  shardPush: 0.16,         // wysunięcie szkiełka na zewnątrz z wartością bina
+  glowAlpha: 0.15,         // siła poświaty w kolorze stanu za wzorem
+  rimDots: 48,             // koraliki na obwodzie
+
+  // Kolory stanów — dokładnie jak w oryginale
+  colors: {
+    hidden:     '#000000',
+    listening:  '#4fc3f7',
+    processing: '#ff9800',
+    responding: '#9c27b0',
+    error:      '#f44336',
+    success:    '#4caf50',
+    connecting: '#ffeb3b',
+    update:     '#00e5ff'
+  },
+  // Palety szkiełek per stan: odcienie klejnotów wokół koloru stanu
+  palettes: {
+    listening:  ['#4fc3f7', '#29b6f6', '#26c6da', '#7e57c2', '#ab47bc', '#4db6ac'],
+    responding: ['#9c27b0', '#ab47bc', '#ec407a', '#7e57c2', '#5e35b1', '#f06292'],
+    processing: ['#ff9800', '#ffb300', '#fb8c00', '#fdd835', '#f4511e', '#ffee58'],
+    connecting: ['#ffeb3b', '#fdd835', '#fff176', '#fbc02d'],
+    success:    ['#4caf50', '#66bb6a', '#26a69a', '#9ccc65', '#d4e157', '#80cbc4'],
+    error:      ['#f44336', '#e53935', '#b71c1c', '#ff7043', '#8d6e63'],
+    update:     ['#00e5ff', '#26c6da', '#4fc3f7', '#18ffff', '#69f0ae']
+  }
+};
+CFG.palettes.hidden = CFG.palettes.listening;
+
+// ---------- Szkiełka ----------
+// 32 szkiełka = 32 biny FFT. Każde ma stałe miejsce w klinie (kąt 0..1
+// szerokości klina, promień bazowy) i kształt; wartość bina steruje
+// rozmiarem, jasnością i wysunięciem na zewnątrz. Układ ziarna stały
+// (deterministyczny), żeby wzór wyglądał tak samo przy każdym starcie.
+const NB = 32;
+function seeded(i, salt) {
+  const x = Math.sin(i * 127.1 + salt * 311.7) * 43758.5453;
+  return x - Math.floor(x);
+}
+const shards = [];
+for (let i = 0; i < NB; i++) {
+  // Niskie biny bliżej środka (duże szkiełka), wysokie na obwodzie
+  const ring = 0.16 + 0.76 * Math.pow(i / (NB - 1), 0.85);
+  shards.push({
+    bin: i,
+    angleFrac: 0.08 + seeded(i, 1) * 0.84,
+    radius: ring + (seeded(i, 2) - 0.5) * 0.09,
+    shape: i % 4,                    // 0 romb, 1 płatek, 2 łuk, 3 kropka
+    colorIdx: Math.floor(seeded(i, 3) * 6),
+    spin: (seeded(i, 4) - 0.5) * 1.6, // własny obrót szkiełka (rad/s)
+    phase: seeded(i, 5) * Math.PI * 2,
+    value: 0                          // wygładzona wartość bina 0..1
+  });
+}
+
+// ---------- Stan aplikacji (jak w oryginale) ----------
+let currentState = 'hidden';
+let audioData = [];
+let isAnimating = false;
+let animationFrameId = null;
+let errorMessage = '';
+let successMessage = '';
+let responseTextEnabled = true;
+let currentResponseText = '';
+let responseTextTimeout = null;
+let hiddenSince = null;
+
+const DEMO = new URLSearchParams(window.location.search).get('demo') === '1';
+
+// ---------- Poziom audio — logika 1:1 z oryginału ----------
+let audioBuffer = [];
+const AUDIO_BUFFER_SIZE = 5;
+let audioBaseline = 0.15;
+let audioMax = 0.5;
+let audioHistory = [];
+const HISTORY_SIZE = 100;
+
+function normalizeAudioLevel(rawLevel) {
+  const cappedLevel = Math.min(rawLevel, audioMax);
+  const range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+  if (cappedLevel < audioBaseline) {
+    return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  }
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+
+function processAudioLevel(data) {
+  if (!data || data.length === 0) return 0;
+  let avgLevel = 0, count = 0;
+  const relevantRange = Math.min(data.length, 20);
+  for (let i = 0; i < relevantRange; i++) {
+    const weight = (relevantRange - i) / relevantRange;
+    avgLevel += data[i] * weight;
+    count += weight;
+  }
+  if (count <= 0) return 0;
+  const rawLevel = avgLevel / count;
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+  if (audioHistory.length > 10) {
+    const sortedHistory = [...audioHistory].sort((a, b) => a - b);
+    const baselineIndex = Math.floor(sortedHistory.length * 0.15);
+    const maxIndex = Math.floor(sortedHistory.length * 0.9);
+    audioBaseline = audioBaseline * 0.9 + sortedHistory[baselineIndex] * 0.1;
+    audioMax = audioMax * 0.9 + sortedHistory[maxIndex] * 0.1;
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+  const normalizedLevel = normalizeAudioLevel(rawLevel);
+  audioBuffer.push(normalizedLevel);
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+  let smoothedLevel = 0;
+  for (let i = 0; i < audioBuffer.length; i++) smoothedLevel += audioBuffer[i];
+  smoothedLevel /= audioBuffer.length;
+  return smoothedLevel;
+}
+
+// ---------- Teksty (jak w oryginale) ----------
+function showErrorText(message) {
+  const el = document.getElementById('errorText');
+  if (el && message) { el.textContent = message; el.style.display = 'block'; }
+}
+function hideErrorText() { document.getElementById('errorText').style.display = 'none'; }
+function showSuccessText(message, color) {
+  const el = document.getElementById('successText');
+  if (el && message) {
+    el.textContent = message;
+    el.style.color = color || '#4caf50';
+    el.style.textShadow = '0 0 10px ' + (color || '#4caf50') + '88';
+    el.style.borderColor = color || '#4caf50';
+    el.style.display = 'block';
+  }
+}
+function hideSuccessText() { document.getElementById('successText').style.display = 'none'; }
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  const el = document.getElementById('responseText');
+  if (responseTextTimeout) clearTimeout(responseTextTimeout);
+  el.textContent = text;
+  el.style.display = 'block';
+  currentResponseText = text;
+}
+function hideResponseText() {
+  const el = document.getElementById('responseText');
+  el.style.display = 'none';
+  currentResponseText = '';
+  if (responseTextTimeout) { clearTimeout(responseTextTimeout); responseTextTimeout = null; }
+}
+
+// ---------- Scena ----------
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, DPR = 1;
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = Math.round(W * DPR);
+  canvas.height = Math.round(H * DPR);
+}
+window.addEventListener('resize', resize);
+resize();
+
+let rotation = 0;          // obrót całego wzoru
+let spinKick = 0;          // dodatkowy obrót po akcencie (gaśnie)
+let sceneAlpha = 0;        // pojawianie się po wyjściu z hidden
+let stateEnteredAt = 0;
+let prevLevel = 0;
+let lastAccentAt = 0;
+let flash = 0;             // błysk na akcencie głosu 0..1
+let burst = 0;             // rozbłysk na wejście w success/update 0..1
+const sparks = [];         // iskry błysku (też lustrzane)
+
+function hexToRgb(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [n >> 16 & 255, n >> 8 & 255, n & 255];
+}
+function rgba(hex, a) {
+  const c = hexToRgb(hex);
+  return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + a + ')';
+}
+function mixWhite(hex, t) {
+  const c = hexToRgb(hex);
+  return 'rgb(' + c.map(v => Math.round(v + (255 - v) * t)).join(',') + ')';
+}
+
+// Kształt szkiełka w lokalnych współrzędnych (środek 0,0, rozmiar s)
+function shardPath(shape, s) {
+  ctx.beginPath();
+  if (shape === 0) {          // romb
+    ctx.moveTo(0, -s); ctx.lineTo(s * 0.62, 0); ctx.lineTo(0, s); ctx.lineTo(-s * 0.62, 0);
+    ctx.closePath();
+  } else if (shape === 1) {   // płatek (łezka symetryczna)
+    ctx.moveTo(0, -s);
+    ctx.quadraticCurveTo(s * 0.85, -s * 0.1, 0, s);
+    ctx.quadraticCurveTo(-s * 0.85, -s * 0.1, 0, -s);
+    ctx.closePath();
+  } else if (shape === 2) {   // łuk (wycinek pierścienia)
+    ctx.arc(0, 0, s, -0.9, 0.9);
+    ctx.arc(0, 0, s * 0.55, 0.9, -0.9, true);
+    ctx.closePath();
+  } else {                    // kropka
+    ctx.arc(0, 0, s * 0.72, 0, Math.PI * 2);
+  }
+}
+
+let lastFrameAt = performance.now();
+
+function draw() {
+  const now = performance.now();
+  const dt = Math.min(0.05, (now - lastFrameAt) / 1000);
+  lastFrameAt = now;
+  const t = now * 0.001;
+  const stateAge = t - stateEnteredAt;
+
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  if (currentState === 'hidden') return;
+
+  // Poziom audio i parametry per stan — jak w oryginale:
+  // listening/responding reagują na głos, processing wolny puls,
+  // error szybki, connecting bardzo wolny, success stała jasność,
+  // update szybki puls.
+  const level = (GLaSSISTOverlay.level ?? processAudioLevel(audioData));
+  let brightness, voice = 0;
+  switch (currentState) {
+    case 'listening':  voice = level; brightness = 0.55 + level * 0.45; break;
+    case 'responding': voice = level; brightness = 0.55 + level * 0.45; break;
+    case 'processing': brightness = 0.6 + 0.4 * Math.sin(t * 2.0); break;
+    case 'error':      brightness = 0.6 + 0.4 * Math.sin(t * 6.0); break;
+    case 'connecting': brightness = 0.6 + 0.4 * Math.sin(t * 1.0); break;
+    case 'success':    brightness = 0.7 + 0.8 * 0.3; break;
+    case 'update':     brightness = 0.6 + 0.4 * Math.sin(t * 4.5); break;
+    default:           brightness = 0.7;
+  }
+
+  // Błysk i dokręcenie obrotu na akcencie głosu (listening/responding)
+  if ((currentState === 'listening' || currentState === 'responding') &&
+      level - prevLevel > CFG.accentJump && now - lastAccentAt > CFG.accentCooldownMs) {
+    flash = 1;
+    spinKick += CFG.accentKick * (currentState === 'responding' ? -1 : 1);
+    lastAccentAt = now;
+    for (let k = 0; k < 5; k++) {
+      const a = Math.random() * (Math.PI * 2 / CFG.segments);
+      const r = 0.25 + Math.random() * 0.65;
+      sparks.push({ a, r, vr: 0.35 + Math.random() * 0.5, life: 1 });
+    }
+    if (sparks.length > 60) sparks.splice(0, sparks.length - 60);
+  }
+  prevLevel = level;
+  flash = Math.max(0, flash - dt * 3.2);
+  burst = Math.max(0, burst - dt * 1.1);
+  spinKick *= Math.exp(-dt * 2.2);
+
+  sceneAlpha = Math.min(1, sceneAlpha + dt * 5);
+
+  // Obrót wzoru per stan; responding kręci się w drugą stronę
+  let spin = CFG.spinBase + voice * CFG.spinVoice;
+  if (currentState === 'processing') spin = CFG.spinProcessing;
+  else if (currentState === 'connecting') spin = CFG.spinConnecting;
+  else if (currentState === 'responding') spin = -(CFG.spinBase + voice * CFG.spinVoice);
+  else if (currentState === 'error') spin = Math.sin(t * 2.4) * 0.12; // szarpanie
+  else if (currentState === 'update') spin = 0.3;
+  rotation += (spin + spinKick) * dt;
+
+  // Wartości binów: szybki atak, wolniejsze opadanie. Bez głosu
+  // (processing/connecting/success/update/error) szkiełka oddychają
+  // syntetyczną falą, żeby wzór żył także w ciszy.
+  const live = (currentState === 'listening' || currentState === 'responding');
+  for (const sh of shards) {
+    let target;
+    if (live) {
+      target = Math.min(1, (audioData[sh.bin] || 0) * 1.25);
+    } else if (currentState === 'processing') {
+      target = 0.35 + 0.45 * Math.max(0, Math.sin(t * 2.6 - sh.bin * 0.42));
+    } else if (currentState === 'connecting') {
+      target = 0.12 + 0.14 * (0.5 + 0.5 * Math.sin(t * 1.0 - sh.bin * 0.3));
+    } else if (currentState === 'error') {
+      target = 0.15 + 0.3 * Math.abs(Math.sin(t * 7 + sh.phase * 3));
+    } else { // success / update
+      target = 0.45 + 0.4 * Math.max(0, Math.sin(t * 3.2 - sh.radius * 6));
+    }
+    const rate = target > sh.value ? CFG.binAttack : CFG.binRelease;
+    sh.value += (target - sh.value) * (1 - Math.exp(-dt * rate));
+  }
+
+  const cx = W / 2, cy = H / 2;
+  const half = Math.min(W, H) / 2;
+  const unit = half / 250; // skala odniesienia: scena 500 px
+  const color = CFG.colors[currentState] || CFG.colors.listening;
+  const palette = CFG.palettes[currentState] || CFG.palettes.listening;
+  // connecting: wzór schodzi się ku środkowi; success: rozpręża się
+  let gather = 1;
+  if (currentState === 'connecting') gather = 0.55 + 0.2 * Math.min(1, stateAge / 2.5);
+  else if (currentState === 'success') gather = 1 + burst * 0.12;
+  const scalePulse = currentState === 'responding' ? voice * 0.09 : voice * 0.04;
+  const R = half * CFG.sceneScale * gather * (1 + scalePulse + flash * 0.02);
+  const wedge = Math.PI * 2 / CFG.segments;
+  const broken = currentState === 'error'; // error: lustra się rozjeżdżają
+
+  ctx.save();
+  ctx.globalAlpha = sceneAlpha;
+
+  // Poświata w kolorze stanu
+  const glowR = half * 1.05;
+  const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, glowR);
+  grad.addColorStop(0, rgba(color, CFG.glowAlpha * brightness + flash * 0.1));
+  grad.addColorStop(1, rgba(color, 0));
+  ctx.fillStyle = grad;
+  ctx.fillRect(cx - glowR, cy - glowR, glowR * 2, glowR * 2);
+
+  // Ciemny dysk pod wzorem — szkiełka jak w tubie kalejdoskopu
+  const disc = ctx.createRadialGradient(cx, cy, 0, cx, cy, R * 1.02);
+  disc.addColorStop(0, 'rgba(10,8,22,0.55)');
+  disc.addColorStop(0.85, 'rgba(10,8,22,0.42)');
+  disc.addColorStop(1, 'rgba(10,8,22,0)');
+  ctx.fillStyle = disc;
+  ctx.beginPath(); ctx.arc(cx, cy, R * 1.02, 0, Math.PI * 2); ctx.fill();
+
+  ctx.translate(cx, cy);
+  ctx.rotate(rotation);
+
+  // Linie luster: delikatne promienie na granicach klinów
+  ctx.strokeStyle = rgba(color, 0.10 + flash * 0.12);
+  ctx.lineWidth = Math.max(0.6, unit * 0.8);
+  ctx.beginPath();
+  for (let sIdx = 0; sIdx < CFG.segments; sIdx++) {
+    const a = sIdx * wedge;
+    ctx.moveTo(Math.cos(a) * R * 0.06, Math.sin(a) * R * 0.06);
+    ctx.lineTo(Math.cos(a) * R * 0.99, Math.sin(a) * R * 0.99);
+  }
+  ctx.stroke();
+
+  // Pierścienie pomocnicze (jak obręcze tuby)
+  for (const rr of [0.34, 0.62, 0.9]) {
+    ctx.strokeStyle = rgba(color, 0.07 + brightness * 0.05);
+    ctx.beginPath(); ctx.arc(0, 0, R * rr, 0, Math.PI * 2); ctx.stroke();
+  }
+
+  // Szkiełka: jeden klin, powielony lustrami na cały okrąg
+  ctx.globalCompositeOperation = 'lighter';
+  for (let sIdx = 0; sIdx < CFG.segments; sIdx++) {
+    ctx.save();
+    ctx.rotate(sIdx * wedge + (broken ? Math.sin(t * 9 + sIdx * 2.7) * 0.02 : 0));
+    if (sIdx % 2 === 1) ctx.scale(1, -1); // lustro
+    for (const sh of shards) {
+      const v = sh.value;
+      // processing: szkiełka powoli dryfują w klinie — wzór morphuje
+      const drift = currentState === 'processing'
+        ? Math.sin(t * 0.45 + sh.phase) * wedge * 0.16 : 0;
+      const a = sh.angleFrac * wedge + drift;
+      const r = R * Math.min(0.98, sh.radius + v * CFG.shardPush);
+      const x = Math.cos(a) * r, y = Math.sin(a) * r;
+      const size = (CFG.shardMin + v * CFG.shardVoice + flash * 3) * unit *
+                   (0.75 + brightness * 0.35);
+      const col = palette[sh.colorIdx % palette.length];
+      const alpha = Math.min(1, (0.16 + v * 0.75) * (0.5 + brightness * 0.6) + flash * 0.25);
+
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(a + Math.PI / 2 + t * sh.spin * (0.3 + v) + sh.phase);
+      // poświata szkiełka
+      const g = ctx.createRadialGradient(0, 0, 0, 0, 0, size * 2.1);
+      g.addColorStop(0, rgba(col, alpha * 0.4));
+      g.addColorStop(1, rgba(col, 0));
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(0, 0, size * 2.1, 0, Math.PI * 2); ctx.fill();
+      // korpus
+      shardPath(sh.shape, size);
+      ctx.fillStyle = rgba(col, alpha);
+      ctx.fill();
+      ctx.strokeStyle = rgba(mixWhite(col, 0.55), alpha * 0.8);
+      ctx.lineWidth = Math.max(0.5, unit * 0.7);
+      ctx.stroke();
+      // jasny rdzeń przy głośnym binie
+      if (v > 0.35) {
+        shardPath(sh.shape, size * 0.45);
+        ctx.fillStyle = 'rgba(255,255,255,' + Math.min(0.85, (v - 0.35) * 1.1 + flash * 0.3) + ')';
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  // Iskry akcentu — też lustrzane
+  for (let i = sparks.length - 1; i >= 0; i--) {
+    const sp = sparks[i];
+    sp.r += sp.vr * dt;
+    sp.vr *= 0.94;
+    sp.life -= dt * 2.0;
+    if (sp.life <= 0 || sp.r > 1.05) { sparks.splice(i, 1); continue; }
+    for (let sIdx = 0; sIdx < CFG.segments; sIdx++) {
+      const mirror = sIdx % 2 === 1;
+      const a = sIdx * wedge + (mirror ? -sp.a : sp.a);
+      ctx.fillStyle = rgba(color, sp.life * 0.85);
+      ctx.beginPath();
+      ctx.arc(Math.cos(a) * sp.r * R, Math.sin(a) * sp.r * R,
+              (1.8 * sp.life + 0.4) * unit, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.globalCompositeOperation = 'source-over';
+
+  // Środkowy medalion: rozeta obracająca się przeciwnie do wzoru
+  ctx.save();
+  ctx.rotate(-rotation * 2.2);
+  const medR = R * (0.085 + voice * 0.03 + flash * 0.02);
+  for (let p = 0; p < CFG.segments; p++) {
+    ctx.save();
+    ctx.rotate(p * wedge);
+    ctx.translate(medR, 0);
+    ctx.rotate(Math.PI / 2);
+    shardPath(1, medR * 0.85);
+    ctx.fillStyle = rgba(palette[p % palette.length], 0.35 + brightness * 0.45);
+    ctx.fill();
+    ctx.restore();
+  }
+  const core = ctx.createRadialGradient(0, 0, 0, 0, 0, medR * 0.75);
+  core.addColorStop(0, 'rgba(255,255,255,' + (0.75 + flash * 0.25) + ')');
+  core.addColorStop(0.4, rgba(color, 0.85));
+  core.addColorStop(1, rgba(color, 0));
+  ctx.fillStyle = core;
+  ctx.beginPath(); ctx.arc(0, 0, medR * 0.75, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+
+  // Koraliki na obwodzie, obrót przeciwny, jasność faluje z głosem
+  ctx.save();
+  ctx.rotate(-rotation * 0.6);
+  for (let d = 0; d < CFG.rimDots; d++) {
+    const a = d / CFG.rimDots * Math.PI * 2;
+    const wave = 0.5 + 0.5 * Math.sin(a * 6 - t * 2.2);
+    const rr = R * 1.0;
+    const size = (1.6 + wave * (1.4 + voice * 2.2) + flash * 1.2) * unit;
+    ctx.fillStyle = rgba(palette[d % palette.length],
+                         (0.25 + wave * 0.55) * brightness + flash * 0.2);
+    ctx.beginPath();
+    ctx.arc(Math.cos(a) * rr, Math.sin(a) * rr, size, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+
+  ctx.restore();
+}
+
+// ---------- Pętla animacji (start/stop jak w oryginale) ----------
+function animate() {
+  if (!isAnimating) return;
+  // Linux/WebKitGTK: po 'hidden' jeszcze ~1,5 s przezroczystych klatek,
+  // żeby wyczyszczona klatka zdążyła się zaprezentować.
+  if (hiddenSince !== null) {
+    if (currentState !== 'hidden') {
+      hiddenSince = null;
+    } else if (performance.now() - hiddenSince > 1500) {
+      hiddenSince = null;
+      isAnimating = false;
+      animationFrameId = null;
+      draw();
+      return;
+    }
+  }
+  animationFrameId = requestAnimationFrame(animate);
+  draw();
+}
+
+function startAnimation() {
+  if (isAnimating) return;
+  isAnimating = true;
+  lastFrameAt = performance.now();
+  animate();
+}
+
+function stopAnimation() {
+  if (!isAnimating) return;
+  hideErrorText();
+  hideSuccessText();
+  if (navigator.userAgent.includes('Linux')) {
+    hiddenSince = performance.now();
+    return;
+  }
+  isAnimating = false;
+  if (animationFrameId) { cancelAnimationFrame(animationFrameId); animationFrameId = null; }
+  draw(); // jedna przezroczysta klatka
+}
+
+// ---------- Zmiana stanu ----------
+const KNOWN_STATES = ['hidden', 'listening', 'processing', 'responding',
+                      'connecting', 'success', 'error', 'update'];
+
+function changeState(newState, data) {
+  data = data || {};
+  if (!KNOWN_STATES.includes(newState)) newState = 'hidden';
+
+  // Komunikaty aktualizuj także przy tym samym stanie
+  if (newState === 'error' && data.errorMessage) errorMessage = data.errorMessage;
+  if ((newState === 'success' || newState === 'connecting' || newState === 'update') && data.successMessage) {
+    successMessage = data.successMessage;
+  }
+  if (currentState === newState) {
+    if (newState === 'error') showErrorText(errorMessage);
+    else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+    else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+    else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+    return;
+  }
+
+  hideErrorText();
+  hideSuccessText();
+  if (newState === 'hidden') hideResponseText();
+  audioBuffer = []; // reset bufora wygładzania jak w oryginale
+
+  const wasHidden = currentState === 'hidden';
+  currentState = newState;
+  stateEnteredAt = performance.now() * 0.001;
+  if (wasHidden) sceneAlpha = 0;
+  if (newState === 'success' || newState === 'update') { burst = 1; flash = 0.7; }
+  if (newState === 'error') spinKick += 1.4; // szarpnięcie tubą
+
+  if (newState === 'hidden') { stopAnimation(); return; }
+
+  if (newState === 'error') showErrorText(errorMessage);
+  else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+  else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+  else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+
+  startAnimation();
+  if (DEMO) markDemoActive();
+}
+
+// ---------- WebSocket (protokół GLaSSIST) ----------
+function initWebSocket() {
+  GLaSSISTOverlay.fitArtwork(0.7);
+  GLaSSISTOverlay.connect(packet => {
+    if (packet.type === 'state_change' && packet.state !== 'responding') hideResponseText();
+    handleWebSocketMessage(packet);
+  }, () => currentState);
+}
+
+function handleWebSocketMessage(data) {
+  switch (data.type) {
+    case 'state_change': changeState(data.state, data); break;
+    case 'audio_data': audioData = data.fft || []; break;
+    case 'response_text': if (responseTextEnabled) showResponseText(data.text); break;
+    case 'pong': break;
+    default: console.log('Unknown message:', data);
+  }
+}
+
+
+
+// ---------- Tryb demo (?demo=1): panel testowy, bez WebSocketa ----------
+let markDemoActive = function () {};
+function initDemo() {
+  document.body.classList.add('demo');
+  const panel = document.getElementById('demoPanel');
+  panel.style.display = 'flex';
+  const demoMessages = {
+    error: { errorMessage: 'Nie udało się połączyć z asystentem' },
+    success: { successMessage: 'Połączenie udane' },
+    connecting: { successMessage: 'Łączenie…' },
+    update: { successMessage: 'Dostępna nowa wersja' }
+  };
+  const buttons = {};
+  KNOWN_STATES.forEach(state => {
+    const b = document.createElement('button');
+    b.textContent = state;
+    b.addEventListener('click', () => {
+      changeState(state, demoMessages[state] || {});
+      if (state === 'responding') showResponseText('To jest przykładowa odpowiedź asystenta.');
+    });
+    buttons[state] = b;
+    panel.appendChild(b);
+  });
+  markDemoActive = function () {
+    Object.keys(buttons).forEach(s => buttons[s].classList.toggle('active', s === currentState));
+  };
+
+  const label = document.createElement('label');
+  label.textContent = 'głos';
+  const slider = document.createElement('input');
+  slider.type = 'range'; slider.min = '0'; slider.max = '1'; slider.step = '0.01'; slider.value = '0.45';
+  label.appendChild(slider);
+  panel.appendChild(label);
+
+  const autoLabel = document.createElement('label');
+  const auto = document.createElement('input');
+  auto.type = 'checkbox'; auto.checked = true;
+  autoLabel.appendChild(auto);
+  autoLabel.appendChild(document.createTextNode('symulacja'));
+  panel.appendChild(autoLabel);
+
+  // Sztuczne widmo FFT (32 biny) o poziomie ze suwaka / symulacji mowy
+  setInterval(() => {
+    let lvl = parseFloat(slider.value);
+    if (auto.checked) {
+      const t = performance.now() * 0.001;
+      lvl = Math.max(0, Math.min(1,
+        0.45 + 0.35 * Math.sin(t * 2.7) * Math.sin(t * 0.9 + 1.3) +
+        (Math.random() - 0.5) * 0.25));
+      slider.value = lvl.toFixed(2);
+    }
+    const fft = [];
+    for (let i = 0; i < 32; i++) {
+      const shape = Math.exp(-i / 9);
+      fft.push(Math.max(0, Math.min(1, lvl * shape * (0.75 + Math.random() * 0.5))));
+    }
+    audioData = fft;
+  }, 50);
+
+  changeState('listening', {});
+  markDemoActive();
+}
+
+window.addEventListener('load', function () {
+  if (DEMO) {
+    initDemo();
+  } else {
+    initWebSocket();
+  }
+});
+</script>
+</body>
+</html>

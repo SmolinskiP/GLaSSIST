@@ -450,6 +450,7 @@ class TestAnimationServer:
             assert len(message["fft"]) == 32
             assert max(message["fft"]) == pytest.approx(1.0)
             assert all(0.0 <= val <= 1.0 for val in message["fft"])
+            assert message["rms"] == pytest.approx(0.0216, abs=0.0002)
 
     def test_send_audio_data_short_chunk(self):
         """Test that short chunks are not binned down to 32 values."""
@@ -469,6 +470,7 @@ class TestAnimationServer:
             server.send_audio_data(np.zeros(1024, dtype=np.int16).tobytes())
 
             assert mock_broadcast.call_args.args[0]["fft"] == [0.0] * 32
+            assert mock_broadcast.call_args.args[0]["rms"] == 0.0
 
     def test_send_audio_data_exception(self):
         """Test audio data sending with exception."""

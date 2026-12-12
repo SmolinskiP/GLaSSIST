@@ -1,0 +1,923 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>Starry Night — GLaSSIST</title>
+<link rel="stylesheet" href="theme-edge-fade.css" />
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { background: transparent; overflow: hidden; }
+  body { -webkit-app-region: drag; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+  /* Tylko tryb demo (?demo=1): ciemne tło pod podgląd.
+     Bez parametru tło jest w pełni przezroczyste, jak w oryginalnej nakładce. */
+  body.demo { background: radial-gradient(circle at 50% 42%, #0d1730 0%, #060b1c 55%, #02040a 100%); }
+  #container { width: 100vw; height: 100vh; position: relative; background: transparent; }
+  #canvas { display: block; width: 100%; height: 100%; background: transparent; }
+
+  /* Teksty — identyczne id i style jak w oryginalnym frontendzie GLaSSIST */
+  #errorText {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    color: #f44336; font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(244, 67, 54, 0.8); pointer-events: none; z-index: 1000;
+    display: none; max-width: 280px; line-height: 1.4;
+    background: rgba(0, 0, 0, 0.7); padding: 10px 15px; border-radius: 8px;
+    border: 1px solid #f44336; animation: pulse-error 0.7s infinite alternate ease-in-out;
+  }
+  #successText {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    color: #4caf50; font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(76, 175, 80, 0.8); pointer-events: none; z-index: 1000;
+    display: none; max-width: 280px; line-height: 1.4;
+    background: rgba(0, 0, 0, 0.7); padding: 10px 15px; border-radius: 8px;
+    border: 1px solid #4caf50;
+  }
+  #responseText {
+    position: absolute; bottom: 20%; left: 50%; transform: translateX(-50%);
+    color: #2196f3; font-size: 16px; font-weight: 500; text-align: center;
+    text-shadow: 0 0 10px rgba(33, 150, 243, 0.8); pointer-events: none; z-index: 1000;
+    display: none; max-width: 80%; line-height: 1.5;
+    background: rgba(0, 0, 0, 0.8); padding: 15px 20px; border-radius: 12px;
+    border: 1px solid #2196f3; animation: typewriter 0.8s ease-out;
+  }
+  @keyframes pulse-error {
+    from { opacity: 0.8; text-shadow: 0 0 10px rgba(244, 67, 54, 0.8); }
+    to   { opacity: 1.0; text-shadow: 0 0 20px rgba(244, 67, 54, 1.0); }
+  }
+  @keyframes typewriter {
+    from { opacity: 0; transform: translateX(-50%) scale(0.9); }
+    to   { opacity: 1; transform: translateX(-50%) scale(1); }
+  }
+
+  /* Panel testowy — istnieje tylko w trybie ?demo=1 */
+  #demoPanel {
+    position: absolute; left: 50%; bottom: max(10px, env(safe-area-inset-bottom, 0px));
+    transform: translateX(-50%); z-index: 2000; display: none; flex-wrap: wrap;
+    gap: 6px; justify-content: center; align-items: center; max-width: 96vw;
+    padding: 8px 10px; border-radius: 12px; background: rgba(8, 12, 24, 0.82);
+    border: 1px solid rgba(255,255,255,0.14); -webkit-app-region: no-drag;
+  }
+  #demoPanel button {
+    min-height: 36px; padding: 6px 12px; border-radius: 8px; cursor: pointer;
+    border: 1px solid rgba(255,255,255,0.2); background: rgba(255,255,255,0.06);
+    color: #e8eefc; font: 13px 'Segoe UI', Tahoma, sans-serif;
+  }
+  #demoPanel button.active { background: rgba(79, 195, 247, 0.28); border-color: #4fc3f7; }
+  #demoPanel label { color: #c6d2ee; font-size: 13px; display: flex; align-items: center; gap: 6px; min-height: 36px; }
+  #demoPanel input[type="range"] { width: 110px; min-height: 36px; }
+</style>
+</head>
+<body>
+<div id="container">
+  <canvas id="canvas"></canvas>
+  <div id="errorText"></div>
+  <div id="successText"></div>
+  <div id="responseText"></div>
+  <div id="demoPanel"></div>
+</div>
+
+<script src="theme-runtime.js"></script>
+<script>
+'use strict';
+/* =====================================================================
+   Gwiaździsta noc — zamienny frontend nakładki GLaSSIST (drop-in zamiast
+   frontend/index.html). Ten sam protokół WebSocket, te same teksty,
+   kolory stanów i logika poziomu audio co oryginał. Zero zasobów,
+   jeden canvas 2D. Testy wyglądu: dopisz ?demo=1 do adresu.
+
+   Scena: okrągły „obraz” w duchu van Gogha — niebo z krótkich
+   pociągnięć pędzla płynących wzdłuż pola wirów, gwiazdy z koncentrycznymi
+   pierścieniami poświaty, sierp księżyca w prawym górnym rogu, ciemny
+   cyprys po lewej i wzgórza z wioską u dołu. Głos przyspiesza wiry,
+   wydłuża pociągnięcia i rozświetla gwiazdy (każda gwiazda ma swój bin FFT),
+   akcenty sypią plamkami farby.
+   ===================================================================== */
+
+// ---------- Strojenie (CFG) ----------
+const CFG = {
+  discRadius: 0.94,        // promień obrazu (ułamek połowy sceny)
+  strokes: 430,            // liczba pociągnięć pędzla nieba
+  strokeLen: 0.055,        // długość pociągnięcia (ułamek promienia obrazu)
+  strokeLenVoice: 0.05,    // przyrost długości z głosem
+  strokeWidth: 5.2,        // grubość pociągnięcia (px przy scenie 500)
+  flowSpeed: 0.045,        // bazowa prędkość przepływu farby (promienie/s)
+  flowSpeedVoice: 0.16,    // przyrost prędkości z głosem
+  flowSpeedProcessing: 0.075, // processing: wiry płyną powoli po niebie
+  paintInSeconds: 2.6,     // connecting: czas malowania obrazu pociągnięcie po pociągnięciu
+  starPulse: 0.45,         // puls gwiazd z binem FFT
+  accentJump: 0.16,        // skok poziomu uznawany za akcent (plamki farby)
+  accentCooldownMs: 150,   // minimalny odstęp między akcentami
+  glowAlpha: 0.15,         // siła poświaty w kolorze stanu za obrazem
+
+  // Kolory stanów — dokładnie jak w oryginale
+  colors: {
+    hidden:     '#000000',
+    listening:  '#4fc3f7',
+    processing: '#ff9800',
+    responding: '#9c27b0',
+    error:      '#f44336',
+    success:    '#4caf50',
+    connecting: '#ffeb3b',
+    update:     '#00e5ff'
+  },
+  // Paleta farby nieba: głębokie błękity, turkusy, jasne akcenty
+  paint: ['#1b2f6e', '#22409a', '#2b55b8', '#2f6fc4', '#3d8fd1',
+          '#57b6c9', '#7fd0d8', '#a8e0e4', '#2a3f8f', '#16255c'],
+  paintWarm: ['#f7d154', '#f2b63c', '#fce8a0', '#e88f2e']
+};
+
+// ---------- Stan aplikacji (jak w oryginale) ----------
+let currentState = 'hidden';
+let audioData = [];
+let isAnimating = false;
+let animationFrameId = null;
+let errorMessage = '';
+let successMessage = '';
+let responseTextEnabled = true;
+let currentResponseText = '';
+let responseTextTimeout = null;
+let hiddenSince = null;
+
+const DEMO = new URLSearchParams(window.location.search).get('demo') === '1';
+
+// ---------- Poziom audio — logika 1:1 z oryginału ----------
+let audioBuffer = [];
+const AUDIO_BUFFER_SIZE = 5;
+let audioBaseline = 0.15;
+let audioMax = 0.5;
+let audioHistory = [];
+const HISTORY_SIZE = 100;
+
+function normalizeAudioLevel(rawLevel) {
+  const cappedLevel = Math.min(rawLevel, audioMax);
+  const range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+  if (cappedLevel < audioBaseline) {
+    return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  }
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+
+function processAudioLevel(data) {
+  if (!data || data.length === 0) return 0;
+  let avgLevel = 0, count = 0;
+  const relevantRange = Math.min(data.length, 20);
+  for (let i = 0; i < relevantRange; i++) {
+    const weight = (relevantRange - i) / relevantRange;
+    avgLevel += data[i] * weight;
+    count += weight;
+  }
+  if (count <= 0) return 0;
+  const rawLevel = avgLevel / count;
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+  if (audioHistory.length > 10) {
+    const sortedHistory = [...audioHistory].sort((a, b) => a - b);
+    const baselineIndex = Math.floor(sortedHistory.length * 0.15);
+    const maxIndex = Math.floor(sortedHistory.length * 0.9);
+    audioBaseline = audioBaseline * 0.9 + sortedHistory[baselineIndex] * 0.1;
+    audioMax = audioMax * 0.9 + sortedHistory[maxIndex] * 0.1;
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+  const normalizedLevel = normalizeAudioLevel(rawLevel);
+  audioBuffer.push(normalizedLevel);
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+  let smoothedLevel = 0;
+  for (let i = 0; i < audioBuffer.length; i++) smoothedLevel += audioBuffer[i];
+  smoothedLevel /= audioBuffer.length;
+  return smoothedLevel;
+}
+
+// ---------- Teksty (jak w oryginale) ----------
+function showErrorText(message) {
+  const el = document.getElementById('errorText');
+  if (el && message) { el.textContent = message; el.style.display = 'block'; }
+}
+function hideErrorText() { document.getElementById('errorText').style.display = 'none'; }
+function showSuccessText(message, color) {
+  const el = document.getElementById('successText');
+  if (el && message) {
+    el.textContent = message;
+    el.style.color = color || '#4caf50';
+    el.style.textShadow = '0 0 10px ' + (color || '#4caf50') + '88';
+    el.style.borderColor = color || '#4caf50';
+    el.style.display = 'block';
+  }
+}
+function hideSuccessText() { document.getElementById('successText').style.display = 'none'; }
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  const el = document.getElementById('responseText');
+  if (responseTextTimeout) clearTimeout(responseTextTimeout);
+  el.textContent = text;
+  el.style.display = 'block';
+  currentResponseText = text;
+}
+function hideResponseText() {
+  const el = document.getElementById('responseText');
+  el.style.display = 'none';
+  currentResponseText = '';
+  if (responseTextTimeout) { clearTimeout(responseTextTimeout); responseTextTimeout = null; }
+}
+
+// ---------- Scena ----------
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, DPR = 1;
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = Math.round(W * DPR);
+  canvas.height = Math.round(H * DPR);
+}
+window.addEventListener('resize', resize);
+resize();
+
+function hexToRgb(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [n >> 16 & 255, n >> 8 & 255, n & 255];
+}
+function rgba(hex, a) {
+  const c = hexToRgb(hex);
+  return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + a + ')';
+}
+function mix(hexA, hexB, t) {
+  const a = hexToRgb(hexA), b = hexToRgb(hexB);
+  return 'rgb(' + a.map((v, i) => Math.round(v + (b[i] - v) * t)).join(',') + ')';
+}
+
+// Wiry nieba (współrzędne obrazu: -1..1, środek 0,0).
+// Dwa duże wiry jak na obrazie + jeden mniejszy, przeciwne kierunki.
+const VORTICES = [
+  { x: -0.28, y: -0.30, strength:  1.00, falloff: 0.55 },
+  { x:  0.38, y: -0.05, strength: -0.85, falloff: 0.50 },
+  { x:  0.05, y: -0.62, strength:  0.55, falloff: 0.34 }
+];
+
+// Pole przepływu farby w punkcie (x,y): styczna wirów + łagodna fala pozioma
+function flowAt(x, y, t) {
+  let vx = 0.35, vy = Math.sin(x * 3.1 + t * 0.4) * 0.10;
+  for (const v of VORTICES) {
+    const dx = x - v.x, dy = y - v.y;
+    const d2 = dx * dx + dy * dy;
+    const w = v.strength * Math.exp(-d2 / (v.falloff * v.falloff));
+    const d = Math.sqrt(d2) + 0.06;
+    vx += (-dy / d) * w;
+    vy += ( dx / d) * w;
+  }
+  const m = Math.hypot(vx, vy) || 1;
+  return [vx / m, vy / m];
+}
+
+// Gwiazdy: pozycja, rozmiar, bin FFT, faza
+const STARS = [
+  [-0.62, -0.55, 1.15], [-0.30, -0.78, 0.9], [0.08, -0.48, 1.3],
+  [0.42, -0.72, 0.85], [-0.78, -0.12, 0.8], [-0.05, -0.12, 1.0],
+  [0.66, -0.28, 0.95], [0.22, 0.18, 0.75], [-0.45, 0.22, 0.7],
+  [0.78, 0.12, 0.65], [-0.15, -0.38, 0.8]
+].map((s, i) => ({
+  x: s[0], y: s[1], size: s[2],
+  bin: Math.min(31, 2 + i * 3),
+  phase: Math.random() * Math.PI * 2,
+  ringRot: Math.random() * Math.PI * 2
+}));
+const MOON = { x: 0.64, y: -0.62, r: 0.115 };
+
+// Pociągnięcia pędzla: cząstki płynące wzdłuż pola przepływu
+const strokes = [];
+function spawnStroke(s) {
+  // losowy punkt w kole, z dala od wzgórz u dołu
+  let x, y;
+  do {
+    const a = Math.random() * Math.PI * 2;
+    const r = Math.sqrt(Math.random()) * 0.97;
+    x = Math.cos(a) * r; y = Math.sin(a) * r;
+  } while (y > 0.62);
+  s.x = x; s.y = y;
+  s.life = 0;
+  s.maxLife = 4 + Math.random() * 7;
+  s.widthMul = 0.55 + Math.random() * 1.0;
+  s.lenMul = 0.6 + Math.random() * 1.1;
+  s.phase = Math.random() * Math.PI * 2;
+  // kolor: jaśniejszy i cieplejszy bliżej gwiazd i księżyca
+  let warm = 0;
+  for (const st of STARS) {
+    const d = Math.hypot(x - st.x, y - st.y);
+    warm = Math.max(warm, Math.exp(-d * d / 0.045));
+  }
+  const dm = Math.hypot(x - MOON.x, y - MOON.y);
+  warm = Math.max(warm, Math.exp(-dm * dm / 0.06));
+  s.warm = warm;
+  s.color = warm > 0.45 && Math.random() < warm
+    ? CFG.paintWarm[Math.floor(Math.random() * CFG.paintWarm.length)]
+    : CFG.paint[Math.floor(Math.random() * CFG.paint.length)];
+  s.alpha = 0.35 + Math.random() * 0.5;
+  return s;
+}
+for (let i = 0; i < CFG.strokes; i++) {
+  const s = spawnStroke({});
+  s.life = Math.random() * s.maxLife; // rozłóż w czasie, żeby nie znikały naraz
+  strokes.push(s);
+}
+
+// Plamki farby z akcentów głosu
+const dabs = [];
+function spawnDabs(count, colors) {
+  for (let k = 0; k < count; k++) {
+    const st = STARS[Math.floor(Math.random() * STARS.length)];
+    const a = Math.random() * Math.PI * 2;
+    const v = 0.12 + Math.random() * 0.35;
+    dabs.push({
+      x: st.x, y: st.y,
+      vx: Math.cos(a) * v, vy: Math.sin(a) * v - 0.05,
+      r: 0.008 + Math.random() * 0.02,
+      life: 1,
+      color: colors[Math.floor(Math.random() * colors.length)]
+    });
+  }
+  if (dabs.length > 240) dabs.splice(0, dabs.length - 240);
+}
+
+let sceneAlpha = 0;
+let stateEnteredAt = 0;
+let prevLevel = 0;
+let lastAccentAt = 0;
+let flash = 0;
+let rimAngle = 0; // kometa na obwodzie przy processing / pas przy update
+
+function drawStar(cx, cy, R, unit, st, t, voice, brightness, color, state, stateFlash) {
+  const binVal = audioData.length > st.bin ? audioData[st.bin] : 0;
+  const pulse = 1 + binVal * CFG.starPulse * (state === 'listening' || state === 'responding' ? 1 : 0.25)
+              + Math.sin(t * 2.0 + st.phase) * 0.06 + flash * 0.35
+              + (stateFlash || 0) * 0.55;
+  const x = cx + st.x * R, y = cy + st.y * R;
+  const coreR = 0.020 * R * st.size * pulse;
+  const haloR = 0.115 * R * st.size * pulse;
+  // success/update: rozbłysk koloru stanu na gwiazdach, gaśnie do żółci
+  const starColor = state === 'error' ? '#f44336'
+                  : (state === 'success' || state === 'update') && stateFlash > 0.02
+                    ? color : '#f7d154';
+
+  // Poświata
+  const g = ctx.createRadialGradient(x, y, 0, x, y, haloR);
+  g.addColorStop(0, rgba(starColor, 0.55 * brightness + flash * 0.25));
+  g.addColorStop(0.35, rgba(starColor, 0.20 * brightness));
+  g.addColorStop(1, rgba(starColor, 0));
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(x, y, haloR, 0, Math.PI * 2); ctx.fill();
+
+  // Koncentryczne pierścienie pociągnięć — przerywane łuki, powoli się obracają
+  ctx.lineCap = 'round';
+  for (let ring = 0; ring < 3; ring++) {
+    const rr = coreR * (2.1 + ring * 1.55);
+    const rot = st.ringRot + t * (0.12 + ring * 0.05) * (ring % 2 ? -1 : 1)
+              + voice * 0.6;
+    ctx.lineWidth = Math.max(1, (2.6 - ring * 0.6) * unit * st.size);
+    const segs = 5 + ring * 2;
+    for (let sIdx = 0; sIdx < segs; sIdx++) {
+      const a0 = rot + (sIdx / segs) * Math.PI * 2;
+      const a1 = a0 + (Math.PI * 2 / segs) * 0.62;
+      ctx.strokeStyle = rgba(ring === 0 ? '#fce8a0' : starColor,
+                             (0.75 - ring * 0.2) * brightness);
+      ctx.beginPath(); ctx.arc(x, y, rr, a0, a1); ctx.stroke();
+    }
+  }
+
+  // Rdzeń
+  ctx.fillStyle = mix(starColor, '#ffffff', 0.55);
+  ctx.globalAlpha = sceneAlpha * Math.min(1, 0.6 + brightness * 0.4 + flash * 0.3);
+  ctx.beginPath(); ctx.arc(x, y, coreR, 0, Math.PI * 2); ctx.fill();
+  ctx.globalAlpha = sceneAlpha;
+}
+
+function drawMoon(cx, cy, R, unit, t, brightness, state) {
+  const x = cx + MOON.x * R, y = cy + MOON.y * R, r = MOON.r * R;
+  const moonColor = state === 'error' ? '#ef9a9a' : '#f9e27a';
+
+  // Pierścienie poświaty jak wokół gwiazd, większe
+  const haloR = r * 2.6;
+  const g = ctx.createRadialGradient(x, y, 0, x, y, haloR);
+  g.addColorStop(0, rgba(moonColor, 0.42 * brightness + flash * 0.15));
+  g.addColorStop(1, rgba(moonColor, 0));
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(x, y, haloR, 0, Math.PI * 2); ctx.fill();
+
+  ctx.lineCap = 'round';
+  for (let ring = 0; ring < 3; ring++) {
+    const rr = r * (1.35 + ring * 0.42);
+    const rot = t * 0.07 * (ring % 2 ? -1 : 1) + ring;
+    ctx.lineWidth = Math.max(1, (3.0 - ring * 0.7) * unit);
+    const segs = 7 + ring * 2;
+    for (let sIdx = 0; sIdx < segs; sIdx++) {
+      const a0 = rot + (sIdx / segs) * Math.PI * 2;
+      ctx.strokeStyle = rgba(moonColor, (0.6 - ring * 0.16) * brightness);
+      ctx.beginPath();
+      ctx.arc(x, y, rr, a0, a0 + (Math.PI * 2 / segs) * 0.6);
+      ctx.stroke();
+    }
+  }
+
+  // Sierp: ścieżka z dwóch łuków (zewnętrzny i wewnętrzny przesunięty)
+  ctx.fillStyle = mix(moonColor, '#ffffff', 0.25);
+  ctx.globalAlpha = sceneAlpha * Math.min(1, 0.65 + brightness * 0.35);
+  ctx.beginPath();
+  ctx.arc(x, y, r, Math.PI * 0.32, Math.PI * 1.68, false);
+  ctx.arc(x + r * 0.52, y - r * 0.10, r * 0.86, Math.PI * 1.62, Math.PI * 0.38, true);
+  ctx.closePath();
+  ctx.fill();
+  ctx.globalAlpha = sceneAlpha;
+}
+
+// Wzgórza i wioska u dołu obrazu (współrzędne obrazu, klipowane do koła)
+function drawHills(cx, cy, R, unit, t, brightness, state) {
+  const horizon = (x) => 0.58 + Math.sin(x * 2.6 + 0.7) * 0.07 + Math.sin(x * 5.3) * 0.025;
+
+  // Dalsze wzgórze
+  ctx.fillStyle = mix('#1d3468', '#000000', 0.15);
+  ctx.globalAlpha = sceneAlpha * (0.55 + brightness * 0.45);
+  ctx.beginPath();
+  ctx.moveTo(cx - R, cy + horizon(-1) * R);
+  for (let x = -1; x <= 1.001; x += 0.05) ctx.lineTo(cx + x * R, cy + horizon(x) * R);
+  ctx.lineTo(cx + R, cy + R); ctx.lineTo(cx - R, cy + R);
+  ctx.closePath(); ctx.fill();
+
+  // Bliższe, ciemniejsze
+  ctx.fillStyle = '#101f42';
+  ctx.beginPath();
+  ctx.moveTo(cx - R, cy + (horizon(-1) + 0.16) * R);
+  for (let x = -1; x <= 1.001; x += 0.05) {
+    ctx.lineTo(cx + x * R, cy + (horizon(x) + 0.16 + Math.sin(x * 4.1 + 2) * 0.03) * R);
+  }
+  ctx.lineTo(cx + R, cy + R); ctx.lineTo(cx - R, cy + R);
+  ctx.closePath(); ctx.fill();
+  ctx.globalAlpha = sceneAlpha;
+
+  // Pociągnięcia na wzgórzach — krótkie łuki wzdłuż zbocza
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 46; i++) {
+    const fx = -0.95 + (i / 45) * 1.9;
+    const fy = horizon(fx) + 0.05 + ((i * 37) % 10) / 10 * 0.30;
+    if (fx * fx + fy * fy > 0.96) continue;
+    const len = (0.035 + ((i * 13) % 7) * 0.008) * R;
+    ctx.strokeStyle = rgba(i % 3 ? '#2b4a8f' : '#3d6b6e', 0.5 * brightness);
+    ctx.lineWidth = Math.max(1, 2.4 * unit);
+    ctx.beginPath();
+    ctx.moveTo(cx + fx * R - len / 2, cy + fy * R);
+    ctx.quadraticCurveTo(cx + fx * R, cy + fy * R - len * 0.18,
+                         cx + fx * R + len / 2, cy + fy * R);
+    ctx.stroke();
+  }
+
+  // Okna wioski — ciepłe punkty, migoczą lekko
+  const windows = [
+    [-0.18, 0.74], [-0.05, 0.70], [0.10, 0.76], [0.24, 0.71],
+    [0.38, 0.77], [0.52, 0.72], [0.02, 0.82], [0.30, 0.84], [0.62, 0.80]
+  ];
+  windows.forEach((win, i) => {
+    const tw = 0.7 + 0.3 * Math.sin(t * 1.7 + i * 2.3);
+    const wx = cx + win[0] * R, wy = cy + win[1] * R;
+    const wr = 0.012 * R * tw;
+    const g = ctx.createRadialGradient(wx, wy, 0, wx, wy, wr * 3.4);
+    g.addColorStop(0, rgba('#f7c948', 0.85 * brightness * tw));
+    g.addColorStop(1, rgba('#f7c948', 0));
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(wx, wy, wr * 3.4, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#ffe9a8';
+    ctx.fillRect(wx - wr * 0.5, wy - wr * 0.7, wr, wr * 1.4);
+  });
+
+  // Wieża kościoła
+  ctx.fillStyle = '#0c1836';
+  const tx = cx + 0.16 * R, ty = cy + 0.70 * R;
+  ctx.fillRect(tx - 0.016 * R, ty - 0.10 * R, 0.032 * R, 0.12 * R);
+  ctx.beginPath();
+  ctx.moveTo(tx - 0.024 * R, ty - 0.10 * R);
+  ctx.lineTo(tx, ty - 0.175 * R);
+  ctx.lineTo(tx + 0.024 * R, ty - 0.10 * R);
+  ctx.closePath(); ctx.fill();
+}
+
+// Cyprys: ciemny płomień po lewej, faluje z głosem
+function drawCypress(cx, cy, R, unit, t, voice, brightness) {
+  const baseX = -0.66, baseY = 0.92, topY = -0.28;
+  const sway = Math.sin(t * 1.3) * 0.012 + voice * 0.03 * Math.sin(t * 5.0);
+  const widthAt = (f) => 0.115 * Math.sin(Math.PI * Math.min(1, f * 1.12)) * (1 - f * 0.55) + 0.004;
+  const centerAt = (f) => baseX + Math.sin(f * 5.2 + t * 0.9) * 0.020 * f + sway * f * f;
+
+  ctx.fillStyle = '#0a1a24';
+  ctx.globalAlpha = sceneAlpha * (0.75 + brightness * 0.25);
+  ctx.beginPath();
+  const steps = 26;
+  for (let i = 0; i <= steps; i++) {
+    const f = i / steps;
+    const y = baseY + (topY - baseY) * f;
+    const x = centerAt(f) - widthAt(f);
+    if (i === 0) ctx.moveTo(cx + x * R, cy + y * R);
+    else ctx.lineTo(cx + x * R, cy + y * R);
+  }
+  for (let i = steps; i >= 0; i--) {
+    const f = i / steps;
+    const y = baseY + (topY - baseY) * f;
+    const x = centerAt(f) + widthAt(f);
+    ctx.lineTo(cx + x * R, cy + y * R);
+  }
+  ctx.closePath(); ctx.fill();
+  ctx.globalAlpha = sceneAlpha;
+
+  // Wewnętrzne pociągnięcia — zielonkawe smugi w górę
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 30; i++) {
+    const f = 0.06 + (i / 30) * 0.88;
+    const y = baseY + (topY - baseY) * f;
+    const off = (((i * 29) % 11) / 11 - 0.5) * widthAt(f) * 1.5;
+    const x = centerAt(f) + off;
+    const len = 0.055 * R * (1 - f * 0.4);
+    ctx.strokeStyle = rgba(i % 4 ? '#1d4a3a' : '#2e6b4f', 0.55 * brightness);
+    ctx.lineWidth = Math.max(1, 2.2 * unit);
+    ctx.beginPath();
+    ctx.moveTo(cx + x * R, cy + y * R);
+    ctx.quadraticCurveTo(cx + (x + sway * 0.6) * R, cy + y * R - len * 0.55,
+                         cx + (x + sway) * R, cy + y * R - len);
+    ctx.stroke();
+  }
+}
+
+let lastFrameAt = performance.now();
+
+function draw() {
+  const now = performance.now();
+  const dt = Math.min(0.05, (now - lastFrameAt) / 1000);
+  lastFrameAt = now;
+  const t = now * 0.001;
+  const stateAge = t - stateEnteredAt;
+
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  if (currentState === 'hidden') return;
+
+  // Poziom audio i parametry per stan — jak w oryginale
+  const level = (GLaSSISTOverlay.level ?? processAudioLevel(audioData));
+  let brightness, voice = 0;
+  switch (currentState) {
+    case 'listening':  voice = level; brightness = 0.55 + level * 0.45; break;
+    case 'responding': voice = level; brightness = 0.55 + level * 0.45; break;
+    case 'processing': brightness = 0.6 + 0.4 * Math.sin(t * 2.0); break;
+    case 'error':      brightness = 0.6 + 0.4 * Math.sin(t * 6.0); break;
+    case 'connecting': brightness = 0.6 + 0.4 * Math.sin(t * 1.0); break;
+    case 'success':    brightness = 0.7 + 0.8 * 0.3; break;
+    case 'update':     brightness = 0.6 + 0.4 * Math.sin(t * 4.5); break;
+    default:           brightness = 0.7;
+  }
+  const dim = currentState === 'connecting' ? 0.55 : 1;
+
+  // Plamki farby na akcencie głosu (listening/responding)
+  if ((currentState === 'listening' || currentState === 'responding') &&
+      level - prevLevel > CFG.accentJump && now - lastAccentAt > CFG.accentCooldownMs) {
+    flash = 1;
+    lastAccentAt = now;
+    spawnDabs(12, CFG.paintWarm.concat([CFG.colors[currentState]]));
+  }
+  prevLevel = level;
+  flash = Math.max(0, flash - dt * 3.0);
+  sceneAlpha = Math.min(1, sceneAlpha + dt * 4);
+
+  const cx0 = W / 2, cy0 = H / 2;
+  const half = Math.min(W, H) / 2;
+  const unit = half / 250;
+  const color = CFG.colors[currentState] || CFG.colors.listening;
+  const R = half * CFG.discRadius;
+
+  // error: obraz drży; responding: lekki puls skali z głosem
+  const shake = currentState === 'error' ? Math.sin(t * 31) * 2.2 * unit : 0;
+  const scalePulse = currentState === 'responding' ? 1 + voice * 0.025 : 1;
+  const cx = cx0 + shake, cy = cy0 + shake * 0.6;
+  const Rd = R * scalePulse;
+
+  ctx.save();
+  ctx.globalAlpha = sceneAlpha;
+
+  // Poświata w kolorze stanu za obrazem
+  const glowR = half * 1.08;
+  const glow = ctx.createRadialGradient(cx0, cy0, 0, cx0, cy0, glowR);
+  glow.addColorStop(0, rgba(color, CFG.glowAlpha * brightness + flash * 0.08));
+  glow.addColorStop(1, rgba(color, 0));
+  ctx.fillStyle = glow;
+  ctx.fillRect(cx0 - glowR, cy0 - glowR, glowR * 2, glowR * 2);
+
+  // ---- Obraz klipowany do koła ----
+  ctx.save();
+  ctx.beginPath(); ctx.arc(cx, cy, Rd, 0, Math.PI * 2); ctx.clip();
+
+  // Podkład nieba
+  const sky = ctx.createRadialGradient(cx - Rd * 0.25, cy - Rd * 0.45, Rd * 0.1,
+                                       cx, cy, Rd * 1.25);
+  sky.addColorStop(0, '#27479e');
+  sky.addColorStop(0.55, '#182c66');
+  sky.addColorStop(1, '#0a173d');
+  ctx.fillStyle = sky;
+  ctx.globalAlpha = sceneAlpha * dim;
+  ctx.fillRect(cx - Rd, cy - Rd, Rd * 2, Rd * 2);
+  ctx.globalAlpha = sceneAlpha;
+
+  // Pociągnięcia pędzla płynące wzdłuż wirów
+  const flowSpeed = currentState === 'processing' ? CFG.flowSpeedProcessing
+    : currentState === 'connecting' ? CFG.flowSpeed * 0.35
+    : CFG.flowSpeed + voice * CFG.flowSpeedVoice;
+  const strokeLen = (CFG.strokeLen + voice * CFG.strokeLenVoice) * Rd;
+  // connecting: obraz maluje się pociągnięcie po pociągnięciu
+  const paintIn = currentState === 'connecting'
+    ? Math.min(1, stateAge / CFG.paintInSeconds) : 1;
+  const stateFlash = (currentState === 'success' || currentState === 'update')
+    ? Math.max(0, 1 - stateAge / 1.4) : 0;
+  ctx.lineCap = 'round';
+  let strokeIdx = 0;
+  for (const s of strokes) {
+    strokeIdx++;
+    s.life += dt;
+    if (s.life > s.maxLife || s.x * s.x + s.y * s.y > 1.02 || s.y > 0.66) {
+      spawnStroke(s);
+      continue;
+    }
+    const f = flowAt(s.x, s.y, t);
+    s.x += f[0] * flowSpeed * dt;
+    s.y += f[1] * flowSpeed * dt;
+    // zanikanie na początku i końcu życia pociągnięcia
+    const lifeFade = Math.min(1, s.life / 0.8, (s.maxLife - s.life) / 0.8);
+    const flicker = 0.8 + 0.2 * Math.sin(t * 2.4 + s.phase);
+    const len = strokeLen * s.lenMul;
+    // responding: fale pociągnięć płynące z głosem; error: chaotyczne drgania
+    let ox = 0, oy = 0;
+    if (currentState === 'responding') {
+      oy = Math.sin(s.x * 6.0 - t * 5.0 + s.y * 3.0) * (0.008 + voice * 0.035) * Rd;
+      ox = Math.cos(s.y * 5.0 - t * 4.0) * voice * 0.014 * Rd;
+    } else if (currentState === 'error') {
+      ox = Math.sin(t * 23 + s.phase * 9) * 0.012 * Rd;
+      oy = Math.cos(t * 19 + s.phase * 13) * 0.012 * Rd;
+    }
+    const px = cx + s.x * Rd + ox, py = cy + s.y * Rd + oy;
+    // łuk pociągnięcia: środek lekko odsunięty prostopadle (krzywizna wiru)
+    const bend = len * 0.22;
+    // connecting: kolejne pociągnięcia pojawiają się jedno po drugim
+    const reveal = paintIn >= 1 ? 1
+      : Math.max(0, Math.min(1, paintIn * strokes.length - strokeIdx + 1));
+    if (reveal <= 0) continue;
+    // error: wiry czerwone; akcenty przechodzą w kolor stanu
+    const strokeColor = currentState === 'error'
+      ? (s.warm > 0.4 ? '#ff7043' : '#c62828')
+      : s.color;
+    ctx.strokeStyle = rgba(strokeColor,
+      Math.min(1, (s.alpha * lifeFade * flicker * (0.45 + brightness * 0.55) * dim
+                  + flash * s.warm * 0.3) * reveal));
+    ctx.lineWidth = Math.max(1, CFG.strokeWidth * s.widthMul * unit
+                               * (0.8 + voice * 0.45));
+    ctx.beginPath();
+    ctx.moveTo(px - f[0] * len / 2, py - f[1] * len / 2);
+    ctx.quadraticCurveTo(px - f[1] * bend, py + f[0] * bend,
+                         px + f[0] * len / 2, py + f[1] * len / 2);
+    ctx.stroke();
+  }
+
+  // Gwiazdy i księżyc
+  const paintDim = dim * (0.25 + 0.75 * paintIn); // connecting: reszta obrazu też się domalowuje
+  for (const st of STARS) drawStar(cx, cy, Rd, unit, st, t, voice, brightness * paintDim, color, currentState, stateFlash);
+  drawMoon(cx, cy, Rd, unit, t, brightness * paintDim, currentState);
+
+  // Wzgórza, wioska, cyprys
+  drawHills(cx, cy, Rd, unit, t, brightness * paintDim, currentState);
+  drawCypress(cx, cy, Rd, unit, t, voice, brightness * paintDim);
+
+  // Plamki farby
+  for (let i = dabs.length - 1; i >= 0; i--) {
+    const d = dabs[i];
+    d.x += d.vx * dt; d.y += d.vy * dt;
+    d.vx *= 0.94; d.vy = d.vy * 0.94 + dt * 0.05; // lekko opadają jak farba
+    d.life -= dt * 1.6;
+    if (d.life <= 0) { dabs.splice(i, 1); continue; }
+    ctx.fillStyle = rgba(d.color, d.life * 0.9);
+    ctx.beginPath();
+    ctx.arc(cx + d.x * Rd, cy + d.y * Rd, d.r * Rd * d.life + 0.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Barwna mgiełka stanu: responding fiolet, error czerwień, update cyjan
+  if (currentState === 'responding' || currentState === 'error' || currentState === 'update') {
+    ctx.fillStyle = rgba(color, currentState === 'error' ? 0.13 * brightness
+                                                       : 0.07 + voice * 0.06);
+    ctx.fillRect(cx - Rd, cy - Rd, Rd * 2, Rd * 2);
+  }
+  // update: pas światła wędrujący po obrazie
+  if (currentState === 'update') {
+    const sweepX = cx - Rd + ((stateAge % 1.8) / 1.8) * Rd * 2;
+    const sg = ctx.createLinearGradient(sweepX - Rd * 0.25, 0, sweepX + Rd * 0.25, 0);
+    sg.addColorStop(0, rgba(color, 0));
+    sg.addColorStop(0.5, rgba(color, 0.22));
+    sg.addColorStop(1, rgba(color, 0));
+    ctx.fillStyle = sg;
+    ctx.fillRect(cx - Rd, cy - Rd, Rd * 2, Rd * 2);
+  }
+
+  ctx.restore(); // koniec klipu koła
+
+  // Obramowanie obrazu: przerywane pociągnięcia w kolorze stanu
+  ctx.lineCap = 'round';
+  const rimSegs = 64;
+  rimAngle += dt * (currentState === 'processing' ? 1.5 : 0.12 + voice * 0.5);
+  for (let i = 0; i < rimSegs; i++) {
+    const a0 = rimAngle + (i / rimSegs) * Math.PI * 2;
+    // kometa przy processing: jaśniejszy łuk podąża za rimAngle
+    let boost = 0;
+    if (currentState === 'processing') {
+      const d = Math.abs(((i / rimSegs) * Math.PI * 2 + Math.PI) % (Math.PI * 2) - Math.PI);
+      boost = Math.max(0, 1 - d / 1.1);
+    }
+    ctx.strokeStyle = rgba(i % 5 === 0 ? '#f7d154' : color,
+                           (0.35 + boost * 0.6) * brightness * dim + flash * 0.2);
+    ctx.lineWidth = Math.max(1, (2.6 + boost * 3.2) * unit);
+    ctx.beginPath();
+    ctx.arc(cx, cy, Rd + 3.5 * unit, a0, a0 + (Math.PI * 2 / rimSegs) * 0.66);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+// ---------- Pętla animacji (start/stop jak w oryginale) ----------
+function animate() {
+  if (!isAnimating) return;
+  // Linux/WebKitGTK: po 'hidden' jeszcze ~1,5 s przezroczystych klatek,
+  // żeby wyczyszczona klatka zdążyła się zaprezentować.
+  if (hiddenSince !== null) {
+    if (currentState !== 'hidden') {
+      hiddenSince = null;
+    } else if (performance.now() - hiddenSince > 1500) {
+      hiddenSince = null;
+      isAnimating = false;
+      animationFrameId = null;
+      draw();
+      return;
+    }
+  }
+  animationFrameId = requestAnimationFrame(animate);
+  draw();
+}
+
+function startAnimation() {
+  if (isAnimating) return;
+  isAnimating = true;
+  lastFrameAt = performance.now();
+  animate();
+}
+
+function stopAnimation() {
+  if (!isAnimating) return;
+  hideErrorText();
+  hideSuccessText();
+  if (navigator.userAgent.includes('Linux')) {
+    hiddenSince = performance.now();
+    return;
+  }
+  isAnimating = false;
+  if (animationFrameId) { cancelAnimationFrame(animationFrameId); animationFrameId = null; }
+  draw(); // jedna przezroczysta klatka
+}
+
+// ---------- Zmiana stanu ----------
+function changeState(newState, data) {
+  data = data || {};
+  if (!CFG.colors[newState]) newState = 'hidden';
+
+  // Komunikaty aktualizuj także przy tym samym stanie
+  if (newState === 'error' && data.errorMessage) errorMessage = data.errorMessage;
+  if ((newState === 'success' || newState === 'connecting' || newState === 'update') && data.successMessage) {
+    successMessage = data.successMessage;
+  }
+  if (currentState === newState) {
+    if (newState === 'error') showErrorText(errorMessage);
+    else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+    else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+    else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+    return;
+  }
+
+  hideErrorText();
+  hideSuccessText();
+  if (newState === 'hidden') hideResponseText();
+  audioBuffer = []; // reset bufora wygładzania jak w oryginale
+
+  const wasHidden = currentState === 'hidden';
+  currentState = newState;
+  stateEnteredAt = performance.now() * 0.001;
+  if (wasHidden) sceneAlpha = 0;
+  if (newState === 'success') spawnDabs(26, CFG.paintWarm.concat(['#4caf50']));
+  if (newState === 'update') spawnDabs(16, ['#00e5ff', '#fce8a0']);
+  if (newState === 'error') spawnDabs(14, ['#f44336', '#e88f2e']);
+
+  if (newState === 'hidden') { stopAnimation(); return; }
+
+  if (newState === 'error') showErrorText(errorMessage);
+  else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+  else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+  else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+
+  startAnimation();
+  if (DEMO) markDemoActive();
+}
+
+// ---------- WebSocket (protokół GLaSSIST) ----------
+function initWebSocket() {
+  GLaSSISTOverlay.fitArtwork(0.7);
+  GLaSSISTOverlay.connect(packet => {
+    if (packet.type === 'state_change' && packet.state !== 'responding') hideResponseText();
+    handleWebSocketMessage(packet);
+  }, () => currentState);
+}
+
+function handleWebSocketMessage(data) {
+  switch (data.type) {
+    case 'state_change': changeState(data.state, data); break;
+    case 'audio_data': audioData = data.fft || []; break;
+    case 'response_text': if (responseTextEnabled) showResponseText(data.text); break;
+    case 'pong': break;
+    default: console.log('Unknown message:', data);
+  }
+}
+
+
+
+// ---------- Tryb demo (?demo=1): panel testowy, bez WebSocketa ----------
+let markDemoActive = function () {};
+function initDemo() {
+  document.body.classList.add('demo');
+  const panel = document.getElementById('demoPanel');
+  panel.style.display = 'flex';
+  const demoMessages = {
+    error: { errorMessage: 'Nie udało się połączyć z asystentem' },
+    success: { successMessage: 'Połączenie udane' },
+    connecting: { successMessage: 'Łączenie…' },
+    update: { successMessage: 'Dostępna nowa wersja' }
+  };
+  const buttons = {};
+  ['hidden', 'listening', 'processing', 'responding', 'connecting', 'success', 'error', 'update']
+    .forEach(state => {
+      const b = document.createElement('button');
+      b.textContent = state;
+      b.addEventListener('click', () => {
+        changeState(state, demoMessages[state] || {});
+        if (state === 'responding') showResponseText('To jest przykładowa odpowiedź asystenta.');
+      });
+      buttons[state] = b;
+      panel.appendChild(b);
+    });
+  markDemoActive = function () {
+    Object.keys(buttons).forEach(s => buttons[s].classList.toggle('active', s === currentState));
+  };
+
+  const label = document.createElement('label');
+  label.textContent = 'głos';
+  const slider = document.createElement('input');
+  slider.type = 'range'; slider.min = '0'; slider.max = '1'; slider.step = '0.01'; slider.value = '0.45';
+  label.appendChild(slider);
+  panel.appendChild(label);
+
+  const autoLabel = document.createElement('label');
+  const auto = document.createElement('input');
+  auto.type = 'checkbox'; auto.checked = true;
+  autoLabel.appendChild(auto);
+  autoLabel.appendChild(document.createTextNode('symulacja'));
+  panel.appendChild(autoLabel);
+
+  // Sztuczne widmo FFT (32 biny) o poziomie ze suwaka / symulacji mowy
+  setInterval(() => {
+    let lvl = parseFloat(slider.value);
+    if (auto.checked) {
+      const t = performance.now() * 0.001;
+      lvl = Math.max(0, Math.min(1,
+        0.45 + 0.35 * Math.sin(t * 2.7) * Math.sin(t * 0.9 + 1.3) +
+        (Math.random() - 0.5) * 0.25));
+      slider.value = lvl.toFixed(2);
+    }
+    const fft = [];
+    for (let i = 0; i < 32; i++) {
+      const shape = Math.exp(-i / 9);
+      fft.push(Math.max(0, Math.min(1, lvl * shape * (0.75 + Math.random() * 0.5))));
+    }
+    audioData = fft;
+  }, 50);
+
+  changeState('listening', {});
+  markDemoActive();
+}
+
+window.addEventListener('load', function () {
+  if (DEMO) {
+    initDemo();
+  } else {
+    initWebSocket();
+  }
+});
+</script>
+</body>
+</html>

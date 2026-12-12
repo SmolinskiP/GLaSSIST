@@ -119,6 +119,11 @@ The overlay indicates when GLaSSIST is listening, processing, responding, or rep
 Wake-word detection can be paused from the tray. Audio devices, wake-word models, sounds, visual
 effects, and media-player volume reduction are configured in Settings.
 
+Choose **Settings → Advanced → Animation theme** to select the classic ring or one of the
+70 bundled themes. **Animation size** sets the size relative to the selected theme. Use
+**Show animation** to preview both selections before saving. Save and restart GLaSSIST
+to apply the settings to voice interactions.
+
 ### Wake-word models
 
 GLaSSIST bundles more than 100 models from the

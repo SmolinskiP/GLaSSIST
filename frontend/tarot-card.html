@@ -1,0 +1,1204 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>Tarot Card — GLaSSIST</title>
+<link rel="stylesheet" href="theme-edge-fade.css" />
+<!--
+  Motyw „Karta tarota" dla nakładki GLaSSIST — zamienny frontend (drop-in
+  zamiast frontend/index.html). Karta ze złotymi zdobieniami unosi się
+  w powietrzu i obraca w 3D: rewers z gwiazdą i księżycem, awers z symbolem
+  zależnym od stanu (Księżyc XVIII, Słońce XIX, Gwiazda XVII, Wieża XVI).
+  Każda zmiana stanu to obrót karty i odsłonięcie symbolu; dookoła unoszą
+  się złote iskry, a akcenty świecą w kolorze stanu.
+
+  Protokół identyczny z oryginalnym frontendem:
+  - WebSocket ws://localhost:PORT (PORT z hasha #animation_port=NNNN, domyślnie 8765),
+    reconnect co 2 s, po otwarciu {"type":"ready"}, ping co 30 s.
+  - Serwer: state_change (8 stanów, errorMessage/successMessage), audio_data
+    (fft: 32 liczby 0..1), response_text. Klik przy hidden wysyła
+    {"type":"activate_voice_command"}.
+  - Teksty, kolory stanów i normalizacja poziomu audio jak w oryginale.
+  - Tło przezroczyste także podczas animacji. ?demo=1 włącza panel testowy
+    w przeglądarce (bez WS); bez parametru czysty frontend.
+-->
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { background: transparent; overflow: hidden; }
+  body { -webkit-app-region: drag; }
+  #container { width: 100vw; height: 100vh; position: relative; background: transparent; }
+  #canvas { display: block; width: 100%; height: 100%; background: transparent; }
+
+  /* Teksty — te same id i style co w oryginalnym frontendzie. */
+  #errorText {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    color: #f44336; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(244, 67, 54, 0.8);
+    pointer-events: none; z-index: 1000; display: none;
+    max-width: 280px; line-height: 1.4; background: rgba(0, 0, 0, 0.7);
+    padding: 10px 15px; border-radius: 8px; border: 1px solid #f44336;
+    animation: pulse-error 0.7s infinite alternate ease-in-out;
+  }
+  #successText {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    color: #4caf50; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(76, 175, 80, 0.8);
+    pointer-events: none; z-index: 1000; display: none;
+    max-width: 280px; line-height: 1.4; background: rgba(0, 0, 0, 0.7);
+    padding: 10px 15px; border-radius: 8px; border: 1px solid #4caf50;
+  }
+  #responseText {
+    position: absolute; bottom: 20%; left: 50%; transform: translateX(-50%);
+    color: #2196f3; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    font-size: 16px; font-weight: 500; text-align: center;
+    text-shadow: 0 0 10px rgba(33, 150, 243, 0.8);
+    pointer-events: none; z-index: 1000; display: none;
+    max-width: 80%; line-height: 1.5; background: rgba(0, 0, 0, 0.8);
+    padding: 15px 20px; border-radius: 12px; border: 1px solid #2196f3;
+    animation: typewriter 0.8s ease-out;
+  }
+  @keyframes pulse-error {
+    from { opacity: 0.8; text-shadow: 0 0 10px rgba(244, 67, 54, 0.8); }
+    to   { opacity: 1.0; text-shadow: 0 0 20px rgba(244, 67, 54, 1.0); }
+  }
+  @keyframes typewriter {
+    from { opacity: 0; transform: translateX(-50%) scale(0.9); }
+    to   { opacity: 1; transform: translateX(-50%) scale(1); }
+  }
+
+  /* --- Tylko ?demo=1: tło testowe + panel. Bez parametru nic z tego nie ma. --- */
+  body.demo { background: radial-gradient(circle at 50% 42%, #1d1733 0%, #100c20 55%, #070512 100%); }
+  body.demo.light { background: #e6dfd2; }
+  body.demo.checker {
+    background-image: repeating-conic-gradient(#3a3a3a 0% 25%, #2a2a2a 0% 50%);
+    background-size: 28px 28px;
+  }
+  #demoPanel {
+    position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%);
+    z-index: 2000; max-width: calc(100vw - 16px);
+    background: rgba(20, 16, 36, 0.94); color: #f0e4c8;
+    border: 1px solid #6b583a; border-radius: 12px; padding: 10px 12px;
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; font-size: 13px;
+    -webkit-app-region: no-drag;
+  }
+  #demoPanel .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: center; }
+  #demoPanel .row + .row { margin-top: 8px; }
+  #demoPanel .label { font-weight: 600; letter-spacing: .04em; margin-right: 2px; }
+  #demoPanel button {
+    min-height: 36px; padding: 6px 12px; border-radius: 8px; cursor: pointer;
+    border: 1px solid #6b583a; background: #241d3d; color: #f0e4c8; font-size: 13px;
+  }
+  #demoPanel button:hover { background: #302752; }
+  #demoPanel button[aria-pressed="true"] { background: #d9b45a; color: #241a08; border-color: #d9b45a; }
+  #demoPanel label.voice {
+    display: inline-flex; align-items: center; gap: 6px; min-height: 36px;
+    padding: 0 6px; cursor: pointer;
+  }
+  #demoPanel input[type="checkbox"] { width: 18px; height: 18px; accent-color: #d9b45a; }
+</style>
+</head>
+<body>
+<div id="container">
+  <canvas id="canvas"></canvas>
+  <div id="errorText"></div>
+  <div id="successText"></div>
+  <div id="responseText"></div>
+</div>
+
+<script src="theme-runtime.js"></script>
+<script>
+"use strict";
+/* ============================ CFG (strojenie) ============================ */
+const CFG = {
+  wysokoscKarty: 0.66,     // wysokość karty względem min(szerokość, wysokość) okna
+  proporcja: 0.58,         // szerokość / wysokość karty (klasyczny tarot)
+  czasObrotu: 0.95,        // odsłonięcie awersu przy zmianie stanu [s]
+  predkoscProcessing: 1.05,// processing: ciągły obrót karty [rad/s]
+  unoszenie: 0.016,        // amplituda unoszenia się karty (ułamek S)
+  progAkcentu: 0.16,       // skok poziomu uznawany za akcent głosu (iskry, puls)
+  pylNaSekunde: 14,        // złoty pył unoszący się dookoła karty
+  czasWylaniania: 1.4,     // connecting: wyłanianie się karty z ciemności [s]
+};
+
+/* Kolory stanów — dokładnie jak w oryginale. */
+const stateColors = {
+  hidden: "#000000", listening: "#4fc3f7", processing: "#ff9800",
+  responding: "#9c27b0", error: "#f44336", success: "#4caf50",
+  connecting: "#ffeb3b", update: "#00e5ff",
+};
+
+/* Złoto zdobień i atrament karty. */
+const ZLOTO = [217, 180, 90];
+const ZLOTO_JASNE = [246, 226, 168];
+const ZLOTO_CIEMNE = [138, 105, 44];
+
+/* Symbole awersu: nazwa i numer arkanu. */
+const SYMBOLE = {
+  ksiegic: { nazwa: "THE MOON",  numer: "XVIII" },
+  slonce:  { nazwa: "THE SUN",   numer: "XIX" },
+  gwiazda: { nazwa: "THE STAR",  numer: "XVII" },
+  wieza:   { nazwa: "THE TOWER", numer: "XVI" },
+};
+/* Symbol per stan; processing obraca kartę i zmienia symbole po kolei. */
+const SYMBOL_STANU = {
+  listening: "ksiegic", responding: "slonce", success: "gwiazda",
+  update: "gwiazda", error: "wieza", connecting: "ksiegic",
+};
+const KOLEJNOSC_PROCESSING = ["ksiegic", "slonce", "gwiazda", "wieza"];
+
+const params = new URLSearchParams(window.location.search);
+const DEMO = params.get("demo") === "1";
+
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+
+let currentState = "hidden";
+let audioData = [];
+let isAnimating = false;
+let animationFrameId = null;
+let errorMessage = "";
+let successMessage = "";
+let responseTextEnabled = true;
+let hiddenSince = null;
+let stateSince = performance.now() / 1000;
+let lastFrame = performance.now() / 1000;
+
+let poziomPoprzedni = 0;   // do wykrywania akcentów
+let rozblysk = 0;          // rozbłysk przy odsłonięciu awersu (0..1, gaśnie)
+let czastki = [];          // złote iskry i pył
+let pulsy = [];            // pierścienie światła wychodzące z karty
+let pylAkum = 0;           // akumulator złotego pyłu
+let pulsAkum = 0;          // akumulator pulsów responding
+let blyskawica = 0;        // error: błysk pioruna nad wieżą (0..1, gaśnie)
+let nastepnaBlyskawica = 0;
+
+/* Obrót karty wokół osi pionowej. 0 = awers, π = rewers. */
+let katObrotu = Math.PI;
+let obrotOd = Math.PI, obrotDo = Math.PI, obrotStart = 0, obrotTrwa = false;
+
+function najblizszyKat(baza, kat) {
+  return baza + Math.PI * 2 * Math.round((kat - baza) / (Math.PI * 2));
+}
+function zacznijObrot(celBaza, t) {
+  obrotOd = katObrotu;
+  obrotDo = najblizszyKat(celBaza, katObrotu + 0.001);
+  if (Math.abs(obrotDo - obrotOd) < 0.01) obrotDo += Math.PI * 2 * Math.sign(obrotDo - obrotOd || 1);
+  obrotStart = t;
+  obrotTrwa = true;
+}
+function easeInOut(x) { return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2; }
+
+/* Deterministyczny szum — gwiazdy na karcie nie migoczą między klatkami. */
+function szum(i, sol) {
+  const x = Math.sin(i * 127.1 + sol * 311.7) * 43758.5453;
+  return x - Math.floor(x);
+}
+
+/* Gwiazdki tła awersu/rewersu: stałe pozycje we współrzędnych karty (-0.5..0.5). */
+const GWIAZDKI = [];
+for (let i = 0; i < 46; i++) {
+  GWIAZDKI.push({
+    x: szum(i, 1) - 0.5, y: szum(i, 2) - 0.5,
+    r: 0.6 + szum(i, 3) * 1.5, faza: szum(i, 4) * Math.PI * 2,
+  });
+}
+
+/* ================= Poziom audio — logika oryginału ================= */
+let audioBuffer = [];
+const AUDIO_BUFFER_SIZE = 5;
+let audioBaseline = 0.15;
+let audioMax = 0.5;
+let audioHistory = [];
+const HISTORY_SIZE = 100;
+
+function normalizeAudioLevel(rawLevel) {
+  const cappedLevel = Math.min(rawLevel, audioMax);
+  const range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+  if (cappedLevel < audioBaseline) {
+    return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  }
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+
+function processAudioLevel(data) {
+  if (!data || data.length === 0) return 0;
+  let avgLevel = 0, count = 0;
+  const relevantRange = Math.min(data.length, 20);
+  for (let i = 0; i < relevantRange; i++) {
+    const weight = (relevantRange - i) / relevantRange;
+    avgLevel += data[i] * weight;
+    count += weight;
+  }
+  if (count <= 0) return 0;
+  const rawLevel = avgLevel / count;
+
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+
+  if (audioHistory.length > 10) {
+    const sortedHistory = [...audioHistory].sort((a, b) => a - b);
+    const baselineIndex = Math.floor(sortedHistory.length * 0.15);
+    const maxIndex = Math.floor(sortedHistory.length * 0.9);
+    audioBaseline = audioBaseline * 0.9 + sortedHistory[baselineIndex] * 0.1;
+    audioMax = audioMax * 0.9 + sortedHistory[maxIndex] * 0.1;
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+
+  const normalizedLevel = normalizeAudioLevel(rawLevel);
+  audioBuffer.push(normalizedLevel);
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+
+  let smoothedLevel = 0;
+  for (let i = 0; i < audioBuffer.length; i++) smoothedLevel += audioBuffer[i];
+  return smoothedLevel / audioBuffer.length;
+}
+
+function wartoscBinu(i) {
+  const v = audioData && audioData[i] ? audioData[i] : 0;
+  return Math.pow(Math.max(0, Math.min(1, v)), 0.8);
+}
+
+/* ================= Teksty (jak w oryginale) ================= */
+function showErrorText(message) {
+  const el = document.getElementById("errorText");
+  if (el && message) { el.textContent = message; el.style.display = "block"; }
+}
+function hideErrorText() { document.getElementById("errorText").style.display = "none"; }
+function showSuccessText(message, color) {
+  const el = document.getElementById("successText");
+  if (el && message) {
+    el.textContent = message;
+    el.style.color = color || "#4caf50";
+    el.style.textShadow = "0 0 10px " + (color || "#4caf50") + "88";
+    el.style.borderColor = color || "#4caf50";
+    el.style.display = "block";
+  }
+}
+function hideSuccessText() { document.getElementById("successText").style.display = "none"; }
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  const el = document.getElementById("responseText");
+  el.textContent = text;
+  el.style.display = "block";
+}
+function hideResponseText() { document.getElementById("responseText").style.display = "none"; }
+
+/* ================= Kolory ================= */
+function hexRgb(hex) {
+  return [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
+}
+function rgba(rgb, a) { return "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + a + ")"; }
+function mieszaj(rgb, cel, f) {
+  return [0, 1, 2].map(i => Math.round(rgb[i] + (cel[i] - rgb[i]) * f));
+}
+
+/* ================= Cząstki: złote iskry i pył ================= */
+function iskry(cx, cy, S, kolor, ile) {
+  for (let i = 0; i < ile; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const v = (0.06 + Math.random() * 0.22) * S;
+    czastki.push({
+      x: cx + (Math.random() - 0.5) * S * 0.3, y: cy + (Math.random() - 0.5) * S * 0.45,
+      vx: Math.cos(a) * v, vy: Math.sin(a) * v - 0.05 * S,
+      r: (0.9 + Math.random() * 2.0) * (S / 500),
+      zycie: 0, czas: 0.6 + Math.random() * 0.9,
+      kolor: kolor, pyl: false, faza: Math.random() * Math.PI * 2,
+    });
+  }
+}
+function drobinaPylu(cx, cy, S, kolor) {
+  czastki.push({
+    x: cx + (Math.random() - 0.5) * S * 0.62, y: cy + (Math.random() - 0.5) * S * 0.78,
+    vx: (Math.random() - 0.5) * 0.02 * S, vy: -(0.018 + Math.random() * 0.04) * S,
+    r: (0.7 + Math.random() * 1.7) * (S / 500),
+    zycie: 0, czas: 1.8 + Math.random() * 1.8,
+    kolor: kolor, pyl: true, faza: Math.random() * Math.PI * 2,
+  });
+}
+function rysujCzastki(dt, t) {
+  czastki = czastki.filter(c => (c.zycie += dt) < c.czas);
+  for (const c of czastki) {
+    c.x += c.vx * dt; c.y += c.vy * dt;
+    if (!c.pyl) { c.vx *= 0.93; c.vy = c.vy * 0.93 - 6 * dt; }
+    const f = Math.sin(Math.PI * Math.min(1, c.zycie / c.czas));
+    const migot = 0.65 + 0.35 * Math.sin(t * 7 + c.faza);
+    ctx.fillStyle = rgba(c.kolor, (c.pyl ? 0.4 : 0.9) * f * migot);
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, Math.max(0.4, c.r), 0, Math.PI * 2);
+    ctx.fill();
+    if (!c.pyl && c.r > 1.6) { // większa iskra ma krzyżyk połysku
+      ctx.strokeStyle = rgba(c.kolor, 0.5 * f * migot);
+      ctx.lineWidth = 0.8;
+      const d = c.r * 3.2;
+      ctx.beginPath();
+      ctx.moveTo(c.x - d, c.y); ctx.lineTo(c.x + d, c.y);
+      ctx.moveTo(c.x, c.y - d); ctx.lineTo(c.x, c.y + d);
+      ctx.stroke();
+    }
+  }
+}
+
+/* ================= Kształty pomocnicze ================= */
+function zaokraglony(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y); ctx.arcTo(x + w, y, x + w, y + r, r);
+  ctx.lineTo(x + w, y + h - r); ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
+  ctx.lineTo(x + r, y + h); ctx.arcTo(x, y + h, x, y + h - r, r);
+  ctx.lineTo(x, y + r); ctx.arcTo(x, y, x + r, y, r);
+  ctx.closePath();
+}
+/* Czteroramienna gwiazda (iskra tarota). */
+function gwiazda4(x, y, r, obrot) {
+  ctx.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const kat = (obrot || 0) + i / 8 * Math.PI * 2 - Math.PI / 2;
+    const rr = i % 2 === 0 ? r : r * 0.22;
+    const px = x + Math.cos(kat) * rr, py = y + Math.sin(kat) * rr;
+    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+}
+/* Sierp księżyca: zewnętrzny łuk i wewnętrzny, przesunięty ku rogom.
+   kierunek 1 = korpus z lewej, rogi w prawo; -1 = lustrzanie. */
+function sierp(x, y, r, kierunek) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(kierunek, 1);
+  ctx.beginPath();
+  ctx.arc(0, 0, r, -Math.PI / 2, Math.PI / 2, true);            // lewa krawędź, góra -> dół
+  ctx.arc(r * 0.38, 0, r * 0.84, Math.PI / 2, Math.PI * 1.5);   // wewnętrzna krawędź, dół -> góra
+  ctx.closePath();
+  ctx.restore();
+}
+function romb(x, y, r) {
+  ctx.beginPath();
+  ctx.moveTo(x, y - r); ctx.lineTo(x + r * 0.62, y);
+  ctx.lineTo(x, y + r); ctx.lineTo(x - r * 0.62, y);
+  ctx.closePath();
+}
+
+/* ================= Symbole awersu =================
+   Rysowane we współrzędnych karty: środek symbolu (0,0), promień R. */
+function symbolKsiezyc(R, jasnosc, akcent, t) {
+  // Halo
+  const halo = ctx.createRadialGradient(0, 0, 0, 0, 0, R * 1.5);
+  halo.addColorStop(0, rgba(akcent, 0.28 * jasnosc));
+  halo.addColorStop(1, rgba(akcent, 0));
+  ctx.fillStyle = halo;
+  ctx.beginPath(); ctx.arc(0, 0, R * 1.5, 0, Math.PI * 2); ctx.fill();
+  // Sierp
+  const grad = ctx.createLinearGradient(-R, -R, R, R);
+  grad.addColorStop(0, rgba(ZLOTO_JASNE, 1));
+  grad.addColorStop(0.55, rgba(ZLOTO, 1));
+  grad.addColorStop(1, rgba(ZLOTO_CIEMNE, 1));
+  ctx.fillStyle = grad;
+  sierp(0, -R * 0.08, R * 0.78, 1);
+  ctx.fill();
+  ctx.strokeStyle = rgba(ZLOTO_CIEMNE, 0.8);
+  ctx.lineWidth = Math.max(1, R * 0.02);
+  ctx.stroke();
+  // Krople światła spadające z księżyca (jak na karcie Ridera-Waite'a)
+  ctx.fillStyle = rgba(ZLOTO_JASNE, 0.75 * jasnosc);
+  for (let i = 0; i < 7; i++) {
+    const x = (szum(i, 61) - 0.5) * R * 1.5;
+    const y = R * 0.55 + ((szum(i, 62) + t * 0.05) % 1) * R * 0.55;
+    romb(x, y, R * 0.055);
+    ctx.fill();
+  }
+  // Fale wody u dołu
+  ctx.strokeStyle = rgba(mieszaj(akcent, ZLOTO, 0.35), 0.65 * jasnosc);
+  ctx.lineWidth = Math.max(1, R * 0.03);
+  for (let w = 0; w < 3; w++) {
+    ctx.beginPath();
+    const y0 = R * (1.12 + w * 0.17);
+    for (let x = -R * 0.95; x <= R * 0.95; x += R * 0.08) {
+      const y = y0 + Math.sin(x / R * 5.2 + t * 1.6 + w * 1.3) * R * 0.045;
+      if (x === -R * 0.95) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+}
+
+function symbolSlonce(R, jasnosc, akcent, t, poziom) {
+  const halo = ctx.createRadialGradient(0, 0, 0, 0, 0, R * 1.65);
+  halo.addColorStop(0, rgba(mieszaj(akcent, [255, 214, 120], 0.6), 0.34 * jasnosc));
+  halo.addColorStop(1, rgba(akcent, 0));
+  ctx.fillStyle = halo;
+  ctx.beginPath(); ctx.arc(0, 0, R * 1.65, 0, Math.PI * 2); ctx.fill();
+  // Promienie: na przemian proste i faliste, obracają się powoli
+  const obrot = t * 0.12;
+  ctx.lineCap = "round";
+  for (let i = 0; i < 16; i++) {
+    const kat = obrot + i / 16 * Math.PI * 2;
+    const dluga = i % 2 === 0;
+    const r0 = R * 0.62, r1 = R * (dluga ? 1.18 : 0.92) * (1 + poziom * 0.10);
+    ctx.strokeStyle = rgba(dluga ? ZLOTO : ZLOTO_CIEMNE, 0.92);
+    ctx.lineWidth = Math.max(1.4, R * (dluga ? 0.055 : 0.04));
+    ctx.beginPath();
+    if (dluga) {
+      ctx.moveTo(Math.cos(kat) * r0, Math.sin(kat) * r0);
+      ctx.lineTo(Math.cos(kat) * r1, Math.sin(kat) * r1);
+    } else {
+      const kroki = 8;
+      for (let k = 0; k <= kroki; k++) {
+        const f = k / kroki;
+        const rr = r0 + (r1 - r0) * f;
+        const kk = kat + Math.sin(f * Math.PI * 2) * 0.09;
+        const x = Math.cos(kk) * rr, y = Math.sin(kk) * rr;
+        if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+    }
+    ctx.stroke();
+  }
+  // Tarcza z twarzą
+  const grad = ctx.createRadialGradient(-R * 0.2, -R * 0.2, 0, 0, 0, R * 0.62);
+  grad.addColorStop(0, rgba([255, 238, 190], 1));
+  grad.addColorStop(0.6, rgba(ZLOTO, 1));
+  grad.addColorStop(1, rgba([196, 138, 52], 1));
+  ctx.fillStyle = grad;
+  ctx.beginPath(); ctx.arc(0, 0, R * 0.60, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = rgba(ZLOTO_CIEMNE, 0.9);
+  ctx.lineWidth = Math.max(1.2, R * 0.03);
+  ctx.stroke();
+  ctx.beginPath(); ctx.arc(0, 0, R * 0.48, 0, Math.PI * 2);
+  ctx.strokeStyle = rgba(ZLOTO_CIEMNE, 0.55);
+  ctx.stroke();
+  // Zamknięte oczy i spokojne usta
+  ctx.strokeStyle = "rgba(96,64,20,0.85)";
+  ctx.lineWidth = Math.max(1.2, R * 0.035);
+  [-1, 1].forEach(s => {
+    ctx.beginPath();
+    ctx.arc(s * R * 0.20, -R * 0.08, R * 0.10, Math.PI * 0.15, Math.PI * 0.85);
+    ctx.stroke();
+  });
+  ctx.beginPath();
+  ctx.arc(0, R * 0.10, R * 0.16, Math.PI * 0.2, Math.PI * 0.8);
+  ctx.stroke();
+  ctx.beginPath(); // nos
+  ctx.moveTo(0, -R * 0.04); ctx.lineTo(-R * 0.045, R * 0.10); ctx.lineTo(R * 0.03, R * 0.12);
+  ctx.stroke();
+}
+
+function symbolGwiazda(R, jasnosc, akcent, t) {
+  const halo = ctx.createRadialGradient(0, -R * 0.1, 0, 0, -R * 0.1, R * 1.55);
+  halo.addColorStop(0, rgba(akcent, 0.30 * jasnosc));
+  halo.addColorStop(1, rgba(akcent, 0));
+  ctx.fillStyle = halo;
+  ctx.beginPath(); ctx.arc(0, -R * 0.1, R * 1.55, 0, Math.PI * 2); ctx.fill();
+  // Wielka ośmioramienna gwiazda
+  const puls = 1 + 0.05 * Math.sin(t * 2.4);
+  const grad = ctx.createRadialGradient(0, -R * 0.15, 0, 0, -R * 0.15, R);
+  grad.addColorStop(0, rgba([255, 248, 224], 1));
+  grad.addColorStop(0.45, rgba(ZLOTO_JASNE, 1));
+  grad.addColorStop(1, rgba(ZLOTO, 1));
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  for (let i = 0; i < 16; i++) {
+    const kat = i / 16 * Math.PI * 2 - Math.PI / 2;
+    const rr = (i % 2 === 0 ? R * 0.95 : R * 0.34) * puls;
+    const x = Math.cos(kat) * rr, y = -R * 0.15 + Math.sin(kat) * rr;
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = rgba(ZLOTO_CIEMNE, 0.75);
+  ctx.lineWidth = Math.max(1, R * 0.022);
+  ctx.stroke();
+  ctx.fillStyle = rgba([255, 252, 240], 0.95);
+  ctx.beginPath(); ctx.arc(0, -R * 0.15, R * 0.13 * puls, 0, Math.PI * 2); ctx.fill();
+  // Siedem mniejszych gwiazd dookoła
+  for (let i = 0; i < 7; i++) {
+    const kat = i / 7 * Math.PI * 2 + 0.4;
+    const x = Math.cos(kat) * R * 1.12, y = -R * 0.15 + Math.sin(kat) * R * 1.02;
+    const migot = 0.55 + 0.45 * Math.sin(t * 3 + i * 1.7);
+    ctx.fillStyle = rgba(ZLOTO_JASNE, migot * jasnosc);
+    gwiazda4(x, y, R * 0.14, t * 0.3 + i);
+    ctx.fill();
+  }
+  // Strumienie wody u dołu
+  ctx.strokeStyle = rgba(mieszaj(akcent, ZLOTO_JASNE, 0.3), 0.6 * jasnosc);
+  ctx.lineWidth = Math.max(1, R * 0.028);
+  [-0.45, 0, 0.45].forEach((fx, si) => {
+    ctx.beginPath();
+    for (let k = 0; k <= 10; k++) {
+      const f = k / 10;
+      const x = fx * R + Math.sin(f * 5 + t * 2.2 + si * 2) * R * 0.05;
+      const y = R * (0.78 + f * 0.55);
+      if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  });
+}
+
+function symbolWieza(R, jasnosc, akcent, t) {
+  // Czerwona poświata burzy
+  const halo = ctx.createRadialGradient(0, -R * 0.2, 0, 0, -R * 0.2, R * 1.6);
+  halo.addColorStop(0, rgba(akcent, 0.30 * jasnosc));
+  halo.addColorStop(1, rgba(akcent, 0));
+  ctx.fillStyle = halo;
+  ctx.beginPath(); ctx.arc(0, -R * 0.2, R * 1.6, 0, Math.PI * 2); ctx.fill();
+  const szer = R * 0.52, gora = -R * 0.55, dol = R * 1.25;
+  // Korpus wieży na skale
+  const grad = ctx.createLinearGradient(-szer, 0, szer, 0);
+  grad.addColorStop(0, "rgba(58,50,74,1)");
+  grad.addColorStop(0.5, "rgba(92,80,110,1)");
+  grad.addColorStop(1, "rgba(40,34,54,1)");
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.moveTo(-szer * 0.82, dol);
+  ctx.lineTo(-szer, gora);
+  ctx.lineTo(szer, gora);
+  ctx.lineTo(szer * 0.82, dol);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = rgba(ZLOTO_CIEMNE, 0.85);
+  ctx.lineWidth = Math.max(1, R * 0.025);
+  ctx.stroke();
+  // Rzędy cegieł
+  ctx.strokeStyle = "rgba(20,16,30,0.5)";
+  ctx.lineWidth = Math.max(0.8, R * 0.016);
+  for (let i = 1; i < 7; i++) {
+    const y = gora + (dol - gora) * i / 7;
+    const s = szer * (1 - 0.18 * i / 7);
+    ctx.beginPath(); ctx.moveTo(-s, y); ctx.lineTo(s, y); ctx.stroke();
+  }
+  // Okna: dwa świecące czerwienią
+  [[-0.34, 0.05], [0.30, 0.38], [-0.05, 0.72]].forEach(([fx, fy], i) => {
+    const x = fx * R, y = gora + (dol - gora) * fy;
+    ctx.fillStyle = rgba(mieszaj(akcent, [255, 190, 90], 0.35), 0.55 + 0.4 * jasnosc);
+    zaokraglony(x - R * 0.09, y - R * 0.14, R * 0.18, R * 0.28, R * 0.09);
+    ctx.fill();
+  });
+  // Blankowanie i strącona korona wieży
+  ctx.fillStyle = "rgba(74,64,92,1)";
+  for (let i = 0; i < 4; i++) {
+    const x = -szer + i * (szer * 2 / 4);
+    ctx.fillRect(x + R * 0.015, gora - R * 0.17, szer * 2 / 4 - R * 0.03, R * 0.17);
+  }
+  ctx.save();
+  ctx.translate(szer + R * 0.34, gora - R * 0.30 + Math.sin(t * 1.8) * R * 0.03);
+  ctx.rotate(0.7 + Math.sin(t * 1.3) * 0.08);
+  ctx.fillStyle = rgba(ZLOTO, 1);
+  ctx.beginPath();
+  ctx.moveTo(-R * 0.26, R * 0.12); ctx.lineTo(-R * 0.26, -R * 0.14);
+  ctx.lineTo(-R * 0.12, -R * 0.02); ctx.lineTo(0, -R * 0.22);
+  ctx.lineTo(R * 0.12, -R * 0.02); ctx.lineTo(R * 0.26, -R * 0.14);
+  ctx.lineTo(R * 0.26, R * 0.12);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = rgba(ZLOTO_CIEMNE, 0.9);
+  ctx.stroke();
+  ctx.restore();
+  // Piorun uderzający w wieżę
+  const sila = 0.55 + blyskawica * 0.45;
+  ctx.save();
+  ctx.shadowColor = rgba([255, 230, 150], sila);
+  ctx.shadowBlur = R * 0.35 * sila;
+  ctx.fillStyle = rgba([255, 240, 180], sila);
+  ctx.beginPath();
+  ctx.moveTo(R * 0.42, -R * 1.45);
+  ctx.lineTo(-R * 0.05, -R * 0.78);
+  ctx.lineTo(R * 0.16, -R * 0.76);
+  ctx.lineTo(-R * 0.28, -R * 0.10);
+  ctx.lineTo(R * 0.30, -R * 0.62);
+  ctx.lineTo(R * 0.06, -R * 0.64);
+  ctx.closePath(); ctx.fill();
+  ctx.restore();
+  // Spadające iskry i gruzy
+  ctx.fillStyle = rgba(mieszaj(akcent, ZLOTO_JASNE, 0.4), 0.8 * jasnosc);
+  for (let i = 0; i < 9; i++) {
+    const x = (szum(i, 71) - 0.5) * R * 2.1;
+    const y = -R * 0.4 + ((szum(i, 72) + t * 0.14) % 1) * R * 1.7;
+    romb(x, y, R * (0.035 + szum(i, 73) * 0.04));
+    ctx.fill();
+  }
+}
+
+/* ================= Rama i zdobienia ================= */
+function zdobieniaRamy(w, h, alfa, jasnosc, postepZapalania) {
+  const m = w * 0.055;               // margines ramy
+  const r = w * 0.055;
+  // Podwójna złota rama
+  ctx.strokeStyle = rgba(ZLOTO, 0.95 * alfa);
+  ctx.lineWidth = Math.max(1.6, w * 0.012);
+  zaokraglony(-w / 2 + m * 0.45, -h / 2 + m * 0.45, w - m * 0.9, h - m * 0.9, r);
+  ctx.stroke();
+  ctx.strokeStyle = rgba(ZLOTO_CIEMNE, 0.9 * alfa);
+  ctx.lineWidth = Math.max(1, w * 0.006);
+  zaokraglony(-w / 2 + m, -h / 2 + m, w - m * 2, h - m * 2, r * 0.8);
+  ctx.stroke();
+  // Koraliki na ramie; przy connecting zapalają się po kolei
+  const obw = [];
+  const nx = 9, ny = 15;
+  for (let i = 0; i < nx; i++) obw.push([-w / 2 + m + (w - m * 2) * i / (nx - 1), -h / 2 + m]);
+  for (let i = 1; i < ny; i++) obw.push([w / 2 - m, -h / 2 + m + (h - m * 2) * i / (ny - 1)]);
+  for (let i = 1; i < nx; i++) obw.push([w / 2 - m - (w - m * 2) * i / (nx - 1), h / 2 - m]);
+  for (let i = 1; i < ny - 1; i++) obw.push([-w / 2 + m, h / 2 - m - (h - m * 2) * i / (ny - 1)]);
+  obw.forEach(([x, y], i) => {
+    const zapalony = postepZapalania === null ? 1
+      : Math.max(0, Math.min(1, postepZapalania * 1.25 - i / obw.length));
+    const j = 0.18 + 0.82 * zapalony * jasnosc;
+    ctx.fillStyle = rgba(mieszaj(ZLOTO_CIEMNE, ZLOTO_JASNE, j), alfa);
+    ctx.beginPath();
+    ctx.arc(x, y, Math.max(1.1, w * 0.011), 0, Math.PI * 2);
+    ctx.fill();
+  });
+  // Narożne romby i sierpy na środku górnej/dolnej krawędzi
+  ctx.fillStyle = rgba(ZLOTO, 0.95 * alfa);
+  [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([sx, sy]) => {
+    romb(sx * (w / 2 - m), sy * (h / 2 - m), w * 0.035);
+    ctx.fill();
+  });
+  sierp(0, -h / 2 + m, w * 0.032, 1); ctx.fill();
+  sierp(0, h / 2 - m, w * 0.032, -1); ctx.fill();
+}
+
+function gwiazdkiTla(w, h, alfa, jasnosc, t) {
+  GWIAZDKI.forEach(g => {
+    const migot = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(t * 2.2 + g.faza));
+    ctx.fillStyle = rgba(ZLOTO_JASNE, 0.5 * migot * jasnosc * alfa);
+    ctx.beginPath();
+    ctx.arc(g.x * (w - w * 0.16), g.y * (h - h * 0.12),
+            Math.max(0.5, g.r * w / 320), 0, Math.PI * 2);
+    ctx.fill();
+  });
+}
+
+/* ================= Awers i rewers =================
+   Rysowane we współrzędnych karty (środek 0,0), już po transformacji 3D. */
+function rysujAwers(w, h, symbol, alfa, jasnosc, akcent, t, poziom) {
+  const r = w * 0.055;
+  const grad = ctx.createLinearGradient(0, -h / 2, 0, h / 2);
+  grad.addColorStop(0, "rgba(38,30,66," + alfa + ")");
+  grad.addColorStop(0.5, "rgba(24,19,48," + alfa + ")");
+  grad.addColorStop(1, "rgba(14,11,32," + alfa + ")");
+  ctx.fillStyle = grad;
+  zaokraglony(-w / 2, -h / 2, w, h, r);
+  ctx.fill();
+  ctx.save();
+  zaokraglony(-w / 2, -h / 2, w, h, r);
+  ctx.clip();
+  gwiazdkiTla(w, h, alfa, jasnosc, t);
+  // Symbol
+  ctx.save();
+  ctx.translate(0, -h * 0.045);
+  const R = w * 0.30;
+  if (symbol === "ksiegic") symbolKsiezyc(R, jasnosc, akcent, t);
+  else if (symbol === "slonce") symbolSlonce(R, jasnosc, akcent, t, poziom);
+  else if (symbol === "gwiazda") symbolGwiazda(R, jasnosc, akcent, t);
+  else symbolWieza(R, jasnosc, akcent, t);
+  ctx.restore();
+  ctx.restore();
+  zdobieniaRamy(w, h, alfa, jasnosc, null);
+  // Numer u góry, nazwa u dołu — złoty serif jak na prawdziwej karcie
+  const info = SYMBOLE[symbol];
+  ctx.fillStyle = rgba(ZLOTO_JASNE, 0.95 * alfa);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = "600 " + Math.round(w * 0.085) + "px Georgia, 'Times New Roman', serif";
+  ctx.fillText(info.numer, 0, -h / 2 + h * 0.085);
+  ctx.font = "600 " + Math.round(w * 0.098) + "px Georgia, 'Times New Roman', serif";
+  try { ctx.letterSpacing = Math.round(w * 0.018) + "px"; } catch (e) { /* starsze silniki */ }
+  ctx.fillText(info.nazwa, 0, h / 2 - h * 0.082);
+  try { ctx.letterSpacing = "0px"; } catch (e) { /* jw. */ }
+  // Dwie kreski ozdobne przy nazwie
+  ctx.strokeStyle = rgba(ZLOTO, 0.7 * alfa);
+  ctx.lineWidth = Math.max(1, w * 0.005);
+  [-1, 1].forEach(s => {
+    ctx.beginPath();
+    ctx.moveTo(s * w * 0.30, h / 2 - h * 0.082);
+    ctx.lineTo(s * w * 0.40, h / 2 - h * 0.082);
+    ctx.stroke();
+    ctx.fillStyle = rgba(ZLOTO, 0.9 * alfa);
+    romb(s * w * 0.425, h / 2 - h * 0.082, w * 0.016);
+    ctx.fill();
+  });
+}
+
+function rysujRewers(w, h, alfa, jasnosc, akcent, t, postepZapalania) {
+  const r = w * 0.055;
+  const grad = ctx.createLinearGradient(0, -h / 2, 0, h / 2);
+  grad.addColorStop(0, "rgba(52,26,52," + alfa + ")");
+  grad.addColorStop(0.5, "rgba(36,18,44," + alfa + ")");
+  grad.addColorStop(1, "rgba(22,12,34," + alfa + ")");
+  ctx.fillStyle = grad;
+  zaokraglony(-w / 2, -h / 2, w, h, r);
+  ctx.fill();
+  ctx.save();
+  zaokraglony(-w / 2, -h / 2, w, h, r);
+  ctx.clip();
+  // Złota kratka rombowa
+  ctx.strokeStyle = rgba(ZLOTO, 0.13 * alfa * jasnosc);
+  ctx.lineWidth = Math.max(0.8, w * 0.004);
+  const krok = w * 0.16;
+  for (let x = -h; x < h; x += krok) {
+    ctx.beginPath(); ctx.moveTo(x, -h / 2); ctx.lineTo(x + h / 2, 0); ctx.lineTo(x, h / 2); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x, -h / 2); ctx.lineTo(x - h / 2, 0); ctx.lineTo(x, h / 2); ctx.stroke();
+  }
+  gwiazdkiTla(w, h, alfa, jasnosc * 0.8, t);
+  // Medalion: gwiazda i księżyc
+  const R = w * 0.30;
+  const halo = ctx.createRadialGradient(0, 0, 0, 0, 0, R * 1.5);
+  halo.addColorStop(0, rgba(akcent, 0.22 * jasnosc * alfa));
+  halo.addColorStop(1, rgba(akcent, 0));
+  ctx.fillStyle = halo;
+  ctx.beginPath(); ctx.arc(0, 0, R * 1.5, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = rgba(ZLOTO, 0.9 * alfa);
+  ctx.lineWidth = Math.max(1.4, w * 0.009);
+  ctx.beginPath(); ctx.arc(0, 0, R * 1.06, 0, Math.PI * 2); ctx.stroke();
+  ctx.strokeStyle = rgba(ZLOTO_CIEMNE, 0.8 * alfa);
+  ctx.lineWidth = Math.max(1, w * 0.005);
+  ctx.beginPath(); ctx.arc(0, 0, R * 0.94, 0, Math.PI * 2); ctx.stroke();
+  // Koraliki medalionu
+  for (let i = 0; i < 24; i++) {
+    const kat = i / 24 * Math.PI * 2;
+    ctx.fillStyle = rgba(ZLOTO_JASNE, 0.75 * alfa * jasnosc);
+    ctx.beginPath();
+    ctx.arc(Math.cos(kat) * R * 1.0, Math.sin(kat) * R * 1.0, Math.max(1, w * 0.008), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // Sierp obejmujący gwiazdę
+  const gradZlota = ctx.createLinearGradient(-R, -R, R, R);
+  gradZlota.addColorStop(0, rgba(ZLOTO_JASNE, alfa));
+  gradZlota.addColorStop(1, rgba(ZLOTO_CIEMNE, alfa));
+  ctx.fillStyle = gradZlota;
+  sierp(-R * 0.10, 0, R * 0.72, 1);
+  ctx.fill();
+  ctx.fillStyle = rgba([255, 248, 224], alfa);
+  gwiazda4(R * 0.34, -R * 0.18, R * 0.42, t * 0.25);
+  ctx.fill();
+  ctx.strokeStyle = rgba(ZLOTO_CIEMNE, 0.8 * alfa);
+  ctx.lineWidth = Math.max(1, w * 0.005);
+  ctx.stroke();
+  ctx.fillStyle = rgba(ZLOTO_JASNE, 0.9 * alfa);
+  gwiazda4(R * 0.10, R * 0.48, R * 0.16, -t * 0.3);
+  ctx.fill();
+  gwiazda4(-R * 0.52, -R * 0.55, R * 0.13, t * 0.2);
+  ctx.fill();
+  ctx.restore();
+  zdobieniaRamy(w, h, alfa, jasnosc, postepZapalania);
+}
+
+/* ================= Klatka ================= */
+let demoPanelH = 0;
+function resize() {
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  canvas.width = Math.round(window.innerWidth * dpr);
+  canvas.height = Math.round(window.innerHeight * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+window.addEventListener("resize", resize);
+
+function rysuj(t, dt) {
+  const W = window.innerWidth, H = window.innerHeight;
+  ctx.clearRect(0, 0, W, H);
+  if (currentState === "hidden") return;
+
+  const dostepnaH = DEMO ? H - demoPanelH : H;
+  const S = Math.min(W, dostepnaH);
+  const cx = W / 2, cy = dostepnaH / 2;
+  const wiekStanu = t - stateSince;
+  const poziom = (GLaSSISTOverlay.level ?? processAudioLevel(audioData));
+  const baza = hexRgb(stateColors[currentState] || stateColors.hidden);
+  const akcent = mieszaj(baza, ZLOTO_JASNE, 0.25);
+
+  /* Parametry per stan — prędkości pulsowania jak w oryginale. */
+  let jasnosc = 0.9;       // jasność karty i zdobień
+  let alfa = 1;            // wyłanianie / wejście
+  let skala = 1;
+  let kolysanie = 0;       // dodatkowe kołysanie wokół osi pionowej [rad]
+  let przechyl = Math.sin(t * 0.55) * 0.028; // lekki przechył w płaszczyźnie
+  let postepZapalania = null;
+
+  switch (currentState) {
+    case "listening":
+      jasnosc = 0.78 + poziom * 0.45;
+      kolysanie = Math.sin(t * 0.9) * 0.16 + poziom * 0.10 * Math.sin(t * 3.1);
+      if (poziom - poziomPoprzedni > CFG.progAkcentu) {
+        iskry(cx, cy, S, mieszaj(ZLOTO_JASNE, baza, 0.35), 9);
+        pulsy.push({ wiek: 0, sila: 0.5 + poziom * 0.5 });
+      }
+      break;
+    case "responding":
+      jasnosc = 0.82 + poziom * 0.45;
+      kolysanie = Math.sin(t * 0.7) * 0.11;
+      pulsAkum += dt * (0.6 + poziom * 2.2);
+      if (pulsAkum >= 1) {
+        pulsAkum = 0;
+        pulsy.push({ wiek: 0, sila: 0.45 + poziom * 0.65 });
+      }
+      if (poziom - poziomPoprzedni > CFG.progAkcentu * 1.3) {
+        iskry(cx, cy, S, mieszaj(ZLOTO_JASNE, baza, 0.4), 8);
+      }
+      break;
+    case "processing":
+      jasnosc = 0.72 + 0.28 * (0.5 + 0.5 * Math.sin(t * 2.0));
+      break;
+    case "connecting": {
+      jasnosc = 0.55 + 0.25 * (0.5 + 0.5 * Math.sin(t * 1.0));
+      const postep = Math.min(1, wiekStanu / CFG.czasWylaniania);
+      alfa = postep * postep;
+      skala = 0.92 + 0.08 * postep;
+      postepZapalania = (wiekStanu % 4.2) / 4.2;
+      kolysanie = Math.sin(t * 0.6) * 0.20;
+      break;
+    }
+    case "success":
+      jasnosc = 1.12;
+      kolysanie = Math.sin(t * 0.8) * 0.07;
+      break;
+    case "update":
+      jasnosc = 0.85 + 0.35 * (0.5 + 0.5 * Math.sin(t * 4.5));
+      kolysanie = Math.sin(t * 1.4) * 0.13;
+      break;
+    case "error":
+      jasnosc = 0.62 + 0.38 * (0.5 + 0.5 * Math.sin(t * 6.0)); // szybkie migotanie
+      kolysanie = Math.sin(t * 9.0) * 0.035;                    // drżenie karty
+      przechyl += Math.sin(t * 7.3) * 0.012;
+      if (t > nastepnaBlyskawica) {
+        blyskawica = 1;
+        nastepnaBlyskawica = t + 0.7 + Math.random() * 1.6;
+      }
+      break;
+  }
+  poziomPoprzedni = poziom;
+  rozblysk = Math.max(0, rozblysk - dt * 1.5);
+  blyskawica = Math.max(0, blyskawica - dt * 5);
+
+  /* Obrót: processing kręci się bez końca, reszta odsłania awers/rewers. */
+  if (currentState === "processing") {
+    katObrotu += dt * CFG.predkoscProcessing;
+    obrotTrwa = false;
+  } else if (obrotTrwa) {
+    const postep = Math.min(1, (t - obrotStart) / CFG.czasObrotu);
+    katObrotu = obrotOd + (obrotDo - obrotOd) * easeInOut(postep);
+    if (postep >= 1) obrotTrwa = false;
+  }
+  const kat = katObrotu + (obrotTrwa ? 0 : kolysanie);
+  const cos = Math.cos(kat), sin = Math.sin(kat);
+  const awers = cos >= 0;
+  const szerFaktor = Math.max(0.03, Math.abs(cos));
+
+  /* Symbol: przy processing zmienia się, gdy karta pokazuje rewers. */
+  let symbol = SYMBOL_STANU[currentState] || "ksiegic";
+  if (currentState === "processing") {
+    const idx = ((Math.round(katObrotu / (Math.PI * 2)) % 4) + 4) % 4;
+    symbol = KOLEJNOSC_PROCESSING[idx];
+  }
+
+  const hKarty = CFG.wysokoscKarty * S * skala;
+  const wKarty = hKarty * CFG.proporcja;
+  const unoszenie = Math.sin(t * 1.15) * CFG.unoszenie * S
+    + (currentState === "listening" ? -poziom * 0.008 * S : 0);
+  const kx = cx, ky = cy + unoszenie;
+
+  /* Złoty pył dookoła karty. */
+  pylAkum += dt * CFG.pylNaSekunde * (0.4 + jasnosc * 0.6);
+  while (pylAkum >= 1) {
+    pylAkum -= 1;
+    drobinaPylu(kx, ky, S, mieszaj(ZLOTO_JASNE, baza, 0.3));
+  }
+
+  /* Poświata za kartą w kolorze stanu. */
+  const poswiata = ctx.createRadialGradient(kx, ky, 0, kx, ky, hKarty * 0.78);
+  const silaPoswiaty = (0.16 + 0.22 * jasnosc) * alfa + rozblysk * 0.25;
+  poswiata.addColorStop(0, rgba(mieszaj(baza, ZLOTO_JASNE, 0.35), silaPoswiaty));
+  poswiata.addColorStop(0.6, rgba(baza, silaPoswiaty * 0.45));
+  poswiata.addColorStop(1, rgba(baza, 0));
+  ctx.fillStyle = poswiata;
+  ctx.beginPath();
+  ctx.arc(kx, ky, hKarty * 0.78, 0, Math.PI * 2);
+  ctx.fill();
+
+  /* Cień pod unoszącą się kartą. */
+  ctx.fillStyle = "rgba(0,0,0," + (0.30 * alfa) + ")";
+  ctx.beginPath();
+  ctx.ellipse(kx, ky + hKarty * 0.58, wKarty * (0.42 - unoszenie / S * 2), hKarty * 0.045, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  /* Pulsy światła wychodzące z karty (responding / akcenty). */
+  pulsy = pulsy.filter(p => (p.wiek += dt) < 1.1);
+  for (const p of pulsy) {
+    const f = p.wiek / 1.1;
+    const pw = wKarty * (1 + f * 0.70), ph = hKarty * (1 + f * 0.45);
+    ctx.strokeStyle = rgba(mieszaj(baza, ZLOTO_JASNE, 0.45), (1 - f) * 0.4 * p.sila * alfa);
+    ctx.lineWidth = Math.max(1, S * 0.004 * (1 - f * 0.6));
+    zaokraglony(kx - pw / 2, ky - ph / 2, pw, ph, wKarty * 0.09);
+    ctx.stroke();
+  }
+
+  /* Halo binów FFT: 32 złote kreski na elipsie dookoła karty. */
+  if (currentState === "listening" || currentState === "responding" || currentState === "processing") {
+    for (let i = 0; i < 32; i++) {
+      const katBinu = i / 32 * Math.PI * 2 - Math.PI / 2;
+      const wartosc = currentState === "processing"
+        ? 0.25 + 0.55 * Math.max(0, Math.sin(t * 2.6 - i * 0.55))
+        : wartoscBinu(i);
+      const rx = wKarty * 0.72, ry = hKarty * 0.60;
+      const x0 = kx + Math.cos(katBinu) * rx, y0 = ky + Math.sin(katBinu) * ry;
+      const dl = (0.012 + wartosc * 0.055) * S;
+      const x1 = kx + Math.cos(katBinu) * (rx + dl), y1 = ky + Math.sin(katBinu) * (ry + dl);
+      ctx.strokeStyle = rgba(mieszaj(ZLOTO, baza, 0.45), (0.25 + wartosc * 0.65) * alfa);
+      ctx.lineWidth = Math.max(1.2, S * 0.0045);
+      ctx.lineCap = "round";
+      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+    }
+  }
+
+  /* Sama karta: transformacja 3D (skala X = cos obrotu) + przechył. */
+  ctx.save();
+  ctx.translate(kx, ky);
+  ctx.rotate(przechyl);
+  // Krawędź karty widoczna przy obrocie (grubość)
+  if (Math.abs(sin) > 0.06) {
+    const grubosc = Math.max(2, wKarty * 0.016) * Math.abs(sin);
+    ctx.fillStyle = rgba(ZLOTO_CIEMNE, 0.9 * alfa);
+    const ex = (sin > 0 ? -1 : 1) * (wKarty * szerFaktor / 2);
+    ctx.fillRect(Math.min(ex, ex - Math.sign(sin) * grubosc), -hKarty / 2 + wKarty * 0.05,
+                 grubosc, hKarty - wKarty * 0.1);
+  }
+  ctx.scale(szerFaktor, 1);
+  if (awers) rysujAwers(wKarty, hKarty, symbol, alfa, jasnosc, akcent, t, poziom);
+  else rysujRewers(wKarty, hKarty, alfa, jasnosc, akcent, t, postepZapalania);
+  // Cieniowanie 3D: karta ciemnieje, gdy ustawia się bokiem; połysk przy obrocie
+  const ciemnosc = (1 - szerFaktor) * 0.38;
+  if (ciemnosc > 0.01) {
+    ctx.fillStyle = "rgba(5,4,14," + (ciemnosc * alfa) + ")";
+    zaokraglony(-wKarty / 2, -hKarty / 2, wKarty, hKarty, wKarty * 0.055);
+    ctx.fill();
+  }
+  const polysk = ctx.createLinearGradient(-wKarty / 2, -hKarty / 2, wKarty / 2, hKarty / 2);
+  polysk.addColorStop(0, "rgba(255,250,235," + ((0.05 + rozblysk * 0.22) * alfa) + ")");
+  polysk.addColorStop(0.45, "rgba(255,250,235,0)");
+  polysk.addColorStop(1, "rgba(0,0,0," + (0.14 * alfa) + ")");
+  ctx.fillStyle = polysk;
+  zaokraglony(-wKarty / 2, -hKarty / 2, wKarty, hKarty, wKarty * 0.055);
+  ctx.fill();
+  ctx.restore();
+
+  /* Rozbłysk odsłonięcia awersu. */
+  if (rozblysk > 0.01) {
+    const grad = ctx.createRadialGradient(kx, ky, 0, kx, ky, hKarty * 0.9);
+    grad.addColorStop(0, rgba(mieszaj(baza, [255, 250, 235], 0.55), rozblysk * 0.35));
+    grad.addColorStop(1, rgba(baza, 0));
+    ctx.fillStyle = grad;
+    ctx.beginPath(); ctx.arc(kx, ky, hKarty * 0.9, 0, Math.PI * 2); ctx.fill();
+  }
+
+  rysujCzastki(dt, t);
+}
+
+function animate() {
+  if (!isAnimating) return;
+  const t = performance.now() / 1000;
+  // Linux/WebKitGTK: po hidden jeszcze ~1,5 s przezroczystych klatek,
+  // żeby wyczyszczona klatka na pewno się zaprezentowała.
+  if (hiddenSince !== null) {
+    if (currentState !== "hidden") {
+      hiddenSince = null;
+    } else if (performance.now() - hiddenSince > 1500) {
+      hiddenSince = null;
+      isAnimating = false;
+      animationFrameId = null;
+      ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+      return;
+    }
+  }
+  animationFrameId = requestAnimationFrame(animate);
+  const dt = Math.min(0.05, Math.max(0.001, t - lastFrame));
+  lastFrame = t;
+  if (DEMO) demoTick(t);
+  rysuj(t, dt);
+}
+function startAnimation() {
+  if (isAnimating) return;
+  isAnimating = true;
+  lastFrame = performance.now() / 1000;
+  animate();
+}
+function stopAnimation() {
+  hideErrorText();
+  hideSuccessText();
+  if (!isAnimating) { ctx.clearRect(0, 0, window.innerWidth, window.innerHeight); return; }
+  if (navigator.userAgent.includes("Linux")) {
+    hiddenSince = performance.now();
+    return;
+  }
+  isAnimating = false;
+  if (animationFrameId) { cancelAnimationFrame(animationFrameId); animationFrameId = null; }
+  ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+}
+
+/* ================= Zmiana stanu (jak w oryginale) ================= */
+function changeState(newState, data) {
+  data = data || {};
+  if (currentState === newState && !data?.errorMessage && !data?.successMessage) return;
+  hideErrorText();
+  hideSuccessText();
+  if (newState === "hidden") hideResponseText();
+  audioBuffer = []; // reset bufora przy zmianie stanu
+  currentState = newState;
+  stateSince = performance.now() / 1000;
+  poziomPoprzedni = 0;
+
+  if (newState === "error" && data.errorMessage) errorMessage = data.errorMessage;
+  if ((newState === "success" || newState === "connecting" || newState === "update") && data.successMessage) {
+    successMessage = data.successMessage;
+  }
+
+  if (newState === "hidden") { stopAnimation(); if (DEMO) demoOdswiez(); return; }
+
+  // Obrót karty: connecting pokazuje rewers, reszta odsłania awers z symbolem.
+  const t = performance.now() / 1000;
+  if (newState === "connecting") {
+    katObrotu = najblizszyKat(Math.PI, katObrotu);
+    obrotTrwa = false;
+  } else if (newState !== "processing") {
+    zacznijObrot(0, t);
+  }
+
+  // Efekty wejścia per stan.
+  const W = window.innerWidth, H = DEMO ? window.innerHeight - demoPanelH : window.innerHeight;
+  const S = Math.min(W, H), cx = W / 2, cy = H / 2;
+  if (newState === "success" || newState === "update") {
+    rozblysk = 1; // karta odsłania awers z rozbłyskiem koloru stanu
+    iskry(cx, cy, S, mieszaj(hexRgb(stateColors[newState]), ZLOTO_JASNE, 0.55), 26);
+    pulsy.push({ wiek: 0, sila: 1 });
+  }
+  if (newState === "error") {
+    blyskawica = 1;
+    nastepnaBlyskawica = t + 1.2;
+    iskry(cx, cy - S * 0.18, S, mieszaj(hexRgb(stateColors.error), ZLOTO_JASNE, 0.3), 16);
+  }
+
+  if (newState === "error") showErrorText(errorMessage);
+  else if (newState === "success") showSuccessText(successMessage, "#4caf50");
+  else if (newState === "connecting") showSuccessText(successMessage, "#ffeb3b");
+  else if (newState === "update") showSuccessText(successMessage, "#00e5ff");
+
+  startAnimation();
+  if (DEMO) demoOdswiez();
+}
+
+/* ================= WebSocket (protokół oryginału) ================= */
+function initWebSocket() {
+  GLaSSISTOverlay.fitArtwork(0.7);
+  GLaSSISTOverlay.connect(packet => {
+    if (packet.type === 'state_change' && packet.state !== 'responding') hideResponseText();
+    handleWebSocketMessage(packet);
+  }, () => currentState);
+}
+function handleWebSocketMessage(data) {
+  switch (data.type) {
+    case "state_change": changeState(data.state, data); break;
+    case "audio_data": audioData = data.fft || []; break;
+    case "response_text": if (responseTextEnabled) showResponseText(data.text); break;
+    case "pong": break;
+    default: break;
+  }
+}
+
+/* ================= Demo (?demo=1): panel + symulacja głosu ================= */
+let demoPrzyciski = {};
+let demoGlos = true;
+let demoObwiednia = 0, demoCel = 0, demoNastepnaSylaba = 0;
+
+function demoTick(t) {
+  if (!demoGlos) { audioData = new Array(32).fill(0.02); return; }
+  if (t > demoNastepnaSylaba) {
+    demoNastepnaSylaba = t + 0.09 + Math.random() * 0.16;
+    demoCel = Math.random() < 0.22 ? 0.04 : 0.35 + Math.random() * 0.65;
+  }
+  demoObwiednia += (demoCel - demoObwiednia) * 0.45;
+  const fft = [];
+  let max = 0;
+  for (let i = 0; i < 32; i++) {
+    const v = demoObwiednia * Math.exp(-i / 9) * (0.55 + Math.random() * 0.7);
+    fft.push(v);
+    if (v > max) max = v;
+  }
+  audioData = max > 0 ? fft.map(v => v / max * demoObwiednia) : fft;
+}
+function demoOdswiez() {
+  for (const name in demoPrzyciski) {
+    demoPrzyciski[name].setAttribute("aria-pressed", name === currentState ? "true" : "false");
+  }
+}
+function demoInit() {
+  document.body.classList.add("demo");
+  const panel = document.createElement("div");
+  panel.id = "demoPanel";
+
+  const rzad1 = document.createElement("div");
+  rzad1.className = "row";
+  const etykieta = document.createElement("span");
+  etykieta.className = "label";
+  etykieta.textContent = "Karta tarota — demo";
+  rzad1.appendChild(etykieta);
+
+  const komunikaty = {
+    error: { errorMessage: "Błąd połączenia z asystentem" },
+    success: { successMessage: "Połączenie udane" },
+    connecting: { successMessage: "Łączenie…" },
+    update: { successMessage: "Dostępna nowa wersja" },
+  };
+  ["hidden", "listening", "processing", "responding", "connecting", "success", "error", "update"]
+    .forEach(name => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = name;
+      b.setAttribute("aria-pressed", "false");
+      b.addEventListener("click", () => {
+        changeState(name, komunikaty[name] || {});
+        if (name === "responding") showResponseText("Przykładowy tekst odpowiedzi asystenta.");
+      });
+      demoPrzyciski[name] = b;
+      rzad1.appendChild(b);
+    });
+
+  const rzad2 = document.createElement("div");
+  rzad2.className = "row";
+  const glosLabel = document.createElement("label");
+  glosLabel.className = "voice";
+  const glosBox = document.createElement("input");
+  glosBox.type = "checkbox";
+  glosBox.checked = true;
+  glosBox.addEventListener("change", () => { demoGlos = glosBox.checked; });
+  glosLabel.appendChild(glosBox);
+  glosLabel.appendChild(document.createTextNode("symulacja głosu"));
+  rzad2.appendChild(glosLabel);
+
+  ["ciemne", "jasne", "szachownica"].forEach((nazwa, idx) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = "tło: " + nazwa;
+    b.addEventListener("click", () => {
+      document.body.classList.toggle("light", idx === 1);
+      document.body.classList.toggle("checker", idx === 2);
+    });
+    rzad2.appendChild(b);
+  });
+
+  panel.appendChild(rzad1);
+  panel.appendChild(rzad2);
+  document.body.appendChild(panel);
+  demoPanelH = panel.offsetHeight + 28;
+  window.addEventListener("resize", () => { demoPanelH = panel.offsetHeight + 28; });
+  demoOdswiez();
+}
+
+/* ================= Start ================= */
+resize();
+if (DEMO) {
+  demoInit();
+  changeState("listening", {});
+} else {
+  initWebSocket();
+}
+</script>
+</body>
+</html>

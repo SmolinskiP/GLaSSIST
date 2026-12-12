@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>Atom — GLaSSIST</title>
+<link rel="stylesheet" href="theme-edge-fade.css" />
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { background:transparent; overflow:hidden; height:100%; }
+  body { -webkit-app-region: drag; font-family:'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+  #container { width:100vw; height:100vh; position:relative; background:transparent; }
+  #canvas { display:block; width:100%; height:100%; background:transparent; }
+  #errorText, #successText {
+    position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+    font-size:14px; font-weight:bold; text-align:center; pointer-events:none;
+    z-index:1000; display:none; max-width:280px; line-height:1.4;
+    background:rgba(0,0,0,.7); padding:10px 15px; border-radius:8px;
+  }
+  #errorText { color:#f44336; border:1px solid #f44336;
+    text-shadow:0 0 10px rgba(244,67,54,.8); animation:pulse-error .7s infinite alternate ease-in-out; }
+  #successText { color:#4caf50; border:1px solid #4caf50; text-shadow:0 0 10px rgba(76,175,80,.8); }
+  #responseText {
+    position:absolute; bottom:20%; left:50%; transform:translateX(-50%);
+    color:#2196f3; font-size:16px; font-weight:500; text-align:center;
+    text-shadow:0 0 10px rgba(33,150,243,.8); pointer-events:none; z-index:1000;
+    display:none; max-width:80%; line-height:1.5; background:rgba(0,0,0,.8);
+    padding:15px 20px; border-radius:12px; border:1px solid #2196f3;
+    animation:typewriter .8s ease-out;
+  }
+  @keyframes pulse-error { from{opacity:.8} to{opacity:1} }
+  @keyframes typewriter { from{opacity:0; transform:translateX(-50%) scale(.9)}
+                          to{opacity:1; transform:translateX(-50%) scale(1)} }
+  #demo { position:fixed; left:10px; bottom:10px; z-index:2000; display:none;
+    gap:6px; flex-wrap:wrap; max-width:92vw; -webkit-app-region:no-drag; }
+  #demo button { min-height:36px; padding:6px 12px; border-radius:8px; cursor:pointer;
+    border:1px solid rgba(255,255,255,.35); background:rgba(10,10,14,.85); color:#eee; font-size:13px; }
+  #demo button.on { border-color:#fff; background:rgba(60,60,80,.9); }
+</style>
+</head>
+<body>
+<div id="container">
+  <canvas id="canvas"></canvas>
+  <div id="errorText"></div>
+  <div id="successText"></div>
+  <div id="responseText"></div>
+</div>
+<div id="demo"></div>
+<script src="theme-runtime.js"></script>
+<script>
+'use strict';
+/* Motyw Atom dla GLaSSIST — zamienny frontend na protokół animation_server.py.
+   WebSocket ws://localhost:8765 (port z hasha #animation_port), komunikaty
+   state_change / audio_data (FFT, 32 biny) / response_text; klient wysyła
+   ready, ping co 30 s, klik przy hidden = activate_voice_command.
+   Kolory stanów, teksty i normalizacja poziomu identyczne jak w oryginale.
+   Podgląd bez serwera: dopisz ?demo=1 do adresu. */
+
+const CFG = {
+  orbitR: 0.40,       // wielka półoś orbity jako ułamek min(szerokość, wysokość)
+  flatten: 0.38,      // spłaszczenie elipsy (mała półoś / wielka półoś)
+  orbits: 3,          // orbity pod kątami 0°, 60°, 120°
+  perOrbit: 2,        // elektrony na orbitę
+  nucleusR: 0.052,    // promień jądra jako ułamek min(szerokość, wysokość)
+  trail: 26,          // długość smugi elektronu (liczba próbek wstecz)
+  stars: 70,          // drobne punkty w tle
+};
+
+const stateColors = {
+  hidden:'#000000', listening:'#4fc3f7', processing:'#ff9800',
+  responding:'#9c27b0', error:'#f44336', success:'#4caf50',
+  connecting:'#ffeb3b', update:'#00e5ff'
+};
+
+let currentState = 'hidden', audioData = [];
+let errorMessage = '', successMessage = '', responseTextEnabled = true;
+let isAnimating = false, animationFrameId = null, hiddenSince = null;
+
+/* --- normalizacja poziomu: identyczna jak w oryginalnym frontendzie --- */
+let audioBuffer = [], audioHistory = [];
+const AUDIO_BUFFER_SIZE = 5, HISTORY_SIZE = 100;
+let audioBaseline = 0.15, audioMax = 0.5;
+
+function normalizeAudioLevel(rawLevel) {
+  const cappedLevel = Math.min(rawLevel, audioMax);
+  const range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+  if (cappedLevel < audioBaseline) return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+function processAudioLevel(data) {
+  if (!data || data.length === 0) return 0;
+  let avgLevel = 0, count = 0;
+  const relevantRange = Math.min(data.length, 20);
+  for (let i = 0; i < relevantRange; i++) {
+    const weight = (relevantRange - i) / relevantRange;
+    avgLevel += data[i] * weight; count += weight;
+  }
+  if (count <= 0) return 0;
+  const rawLevel = avgLevel / count;
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+  if (audioHistory.length > 10) {
+    const sorted = [...audioHistory].sort((a, b) => a - b);
+    audioBaseline = audioBaseline * 0.9 + sorted[Math.floor(sorted.length * 0.15)] * 0.1;
+    audioMax = audioMax * 0.9 + sorted[Math.floor(sorted.length * 0.9)] * 0.1;
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+  audioBuffer.push(normalizeAudioLevel(rawLevel));
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+  return audioBuffer.reduce((a, b) => a + b, 0) / audioBuffer.length;
+}
+
+/* --- rysowanie --- */
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, DPR = 1;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = W * DPR; canvas.height = H * DPR;
+}
+window.addEventListener('resize', resize); resize();
+
+function hexRGB(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [n >> 16 & 255, n >> 8 & 255, n & 255];
+}
+const rgba = (hex, a) => { const c = hexRGB(hex); return `rgba(${c[0]},${c[1]},${c[2]},${a})`; };
+const clamp01 = v => Math.max(0, Math.min(1, v));
+const mixWhite = (hex, f, a) => { const c = hexRGB(hex);
+  return `rgba(${Math.round(c[0]+(255-c[0])*f)},${Math.round(c[1]+(255-c[1])*f)},${Math.round(c[2]+(255-c[2])*f)},${a})`; };
+
+/* elektrony: kąt parametryczny na elipsie, własna prędkość i faza */
+const electrons = [];
+for (let o = 0; o < CFG.orbits; o++)
+  for (let e = 0; e < CFG.perOrbit; e++)
+    electrons.push({
+      orbit: o,
+      angle: (e / CFG.perOrbit) * Math.PI * 2 + o * 1.1,
+      speed: (1.5 + o * 0.35) * (o % 2 ? -1 : 1), // sąsiednie orbity w przeciwne strony
+      jitterSeed: Math.random() * 100,
+    });
+
+/* nukleony w jądrze: stałe pozycje w obrębie kuli, lekki ruch własny */
+const nucleons = Array.from({ length: 13 }, (_, i) => {
+  const a = i * 2.39996, r = Math.sqrt((i + 0.5) / 13) * 0.78; // spirala Fibonacciego
+  return { x: Math.cos(a) * r, y: Math.sin(a) * r, ph: Math.random() * Math.PI * 2,
+           bright: i % 3 !== 2 };
+});
+
+const stars = Array.from({ length: CFG.stars }, () => ({
+  x: Math.random(), y: Math.random(), r: 0.5 + Math.random() * 1.4,
+  tw: 0.4 + Math.random() * 1.6, ph: Math.random() * Math.PI * 2,
+}));
+
+let waves = []; // fale z jądra (responding / success / update)
+let lastT = 0, stateSince = 0, smoothBins = new Array(32).fill(0);
+let levelSm = 0, prevLevel = 0, rotSm = 0, growSm = 1, speedSm = 1;
+
+function orbitPoint(cx, cy, a, b, tilt, ang) {
+  const x = Math.cos(ang) * a, y = Math.sin(ang) * b;
+  const ct = Math.cos(tilt), st = Math.sin(tilt);
+  return [cx + x * ct - y * st, cy + x * st + y * ct];
+}
+
+function draw(t, dt) {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  if (currentState === 'hidden') return;
+
+  const color = stateColors[currentState] || '#4fc3f7';
+  const audioMode = currentState === 'listening' || currentState === 'responding';
+  const level = audioMode ? (GLaSSISTOverlay.level ?? processAudioLevel(audioData))
+              : currentState === 'success' ? 0.85 : 0.3;
+  levelSm += (level - levelSm) * Math.min(1, dt * 10);
+
+  /* puls jasności per stan, jak w oryginale */
+  let pulse = currentState === 'processing' ? 0.6 + 0.4 * Math.sin(t * 2)
+            : currentState === 'error' ? 0.6 + 0.4 * Math.sin(t * 6)
+            : currentState === 'connecting' ? 0.6 + 0.4 * Math.sin(t * 1)
+            : currentState === 'update' ? 0.6 + 0.4 * Math.sin(t * 4.5)
+            : currentState === 'success' ? 1
+            : 0.7 + levelSm * 0.3;
+  if (currentState === 'error') // szybkie, nieregularne migotanie
+    pulse *= 0.72 + 0.28 * Math.sin(t * 31) * Math.sin(t * 17.3);
+  const dim = currentState === 'connecting' ? 0.55 : 1;
+
+  /* prędkość elektronów: listening/responding z głosem, error chaotyczna */
+  const speedTarget = currentState === 'listening' ? 0.55 + levelSm * 2.6
+                    : currentState === 'responding' ? 0.8 + levelSm * 1.8
+                    : currentState === 'processing' ? 1.15
+                    : currentState === 'connecting' ? 0.35
+                    : currentState === 'success' || currentState === 'update' ? 1.9
+                    : 1;
+  speedSm += (speedTarget - speedSm) * Math.min(1, dt * 5);
+
+  /* processing: całość obraca się powoli; connecting: orbity rosną od jądra */
+  if (currentState === 'processing') rotSm += dt * 0.22;
+  const growTarget = currentState === 'connecting'
+    ? Math.min(1, 0.18 + (t - stateSince) * 0.16) : 1;
+  growSm += (growTarget - growSm) * Math.min(1, dt * 1.6);
+
+  const S = Math.min(W, H);
+  const cx = W / 2 + (currentState === 'error' ? Math.sin(t * 23) * 2 * pulse : 0);
+  const cy = H / 2 + (currentState === 'error' ? Math.cos(t * 19) * 1.6 * pulse : 0);
+  const A = S * CFG.orbitR * growSm;        // wielka półoś
+  const B = A * CFG.flatten;                // mała półoś
+  const nucR = S * CFG.nucleusR * (1 + (audioMode ? levelSm * 0.22 : 0.06 * Math.sin(t * 2)));
+
+  /* wygładzone biny FFT */
+  for (let i = 0; i < 32; i++) {
+    const bin = audioData.length ? (audioData[i] || 0) : 0;
+    smoothBins[i] += (bin - smoothBins[i]) * Math.min(1, dt * 14);
+  }
+  const binVal = i => audioMode ? clamp01(smoothBins[i] * 1.7) : pulse * 0.3;
+
+  /* akcent głosu przy responding = fala z jądra */
+  const spike = Math.max(0, level - prevLevel);
+  prevLevel = level;
+  if (currentState === 'responding' && spike > 0.14)
+    waves.push({ r: nucR, a: 0.55, color });
+  if ((currentState === 'success' || currentState === 'update') &&
+      Math.random() < dt * 1.6)
+    waves.push({ r: nucR, a: 0.7, color });
+  if (waves.length > 24) waves.splice(0, waves.length - 24);
+
+  /* tło: drobne punkty */
+  for (const s of stars) {
+    const a = 0.06 + 0.14 * (0.5 + 0.5 * Math.sin(t * s.tw + s.ph));
+    ctx.fillStyle = rgba(color, a * pulse * dim);
+    ctx.beginPath(); ctx.arc(s.x * W, s.y * H, s.r, 0, Math.PI * 2); ctx.fill();
+  }
+
+  /* poświata całości */
+  const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, A * 1.35);
+  glow.addColorStop(0, rgba(color, 0.16 * pulse * dim));
+  glow.addColorStop(1, rgba(color, 0));
+  ctx.fillStyle = glow;
+  ctx.beginPath(); ctx.arc(cx, cy, A * 1.35, 0, Math.PI * 2); ctx.fill();
+
+  /* fale z jądra */
+  waves = waves.filter(w => w.a > 0.01 && w.r < A * 1.5);
+  for (const w of waves) {
+    w.r += dt * S * 0.34;
+    w.a *= Math.pow(0.32, dt);
+    ctx.strokeStyle = rgba(w.color, w.a * pulse);
+    ctx.lineWidth = Math.max(1, S * 0.004);
+    ctx.beginPath(); ctx.arc(cx, cy, w.r, 0, Math.PI * 2); ctx.stroke();
+  }
+
+  const tiltOf = o => rotSm + o * Math.PI / CFG.orbits +
+    (currentState === 'error' ? Math.sin(t * 9 + o * 2.1) * 0.05 : 0);
+
+  /* --- orbity: segmenty jaśnieją od binów FFT --- */
+  ctx.lineCap = 'round';
+  const SEG = 72;
+  for (let o = 0; o < CFG.orbits; o++) {
+    const tilt = tiltOf(o);
+    for (let k = 0; k < SEG; k++) {
+      const a0 = k / SEG * Math.PI * 2, a1 = (k + 1.15) / SEG * Math.PI * 2;
+      const bin = Math.floor((k / SEG) * 32 + o * 7) % 32;
+      const v = binVal(bin);
+      const p0 = orbitPoint(cx, cy, A, B, tilt, a0);
+      const p1 = orbitPoint(cx, cy, A, B, tilt, a1);
+      ctx.strokeStyle = rgba(color, (0.10 + 0.55 * v) * pulse * dim);
+      ctx.lineWidth = Math.max(1, S * 0.0022 * (1 + v * 1.6));
+      ctx.beginPath(); ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]); ctx.stroke();
+    }
+  }
+
+  /* --- elektrony ze smugami --- */
+  for (const el of electrons) {
+    let sp = el.speed * speedSm;
+    if (currentState === 'error') // chaotyczne przyspieszenia i zwroty
+      sp *= 1 + 2.2 * Math.sin(t * 7 + el.jitterSeed) * Math.sin(t * 3.1 + el.jitterSeed * 2);
+    el.angle += sp * dt;
+    const tilt = tiltOf(el.orbit);
+    const eR = Math.max(2.2, S * 0.011);
+
+    /* smuga: wstecz po elipsie, gasnąca i zwężająca się */
+    for (let k = CFG.trail; k >= 1; k--) {
+      const f = k / CFG.trail;
+      const p = orbitPoint(cx, cy, A, B, tilt, el.angle - Math.sign(sp || 1) * f * 0.85);
+      ctx.fillStyle = rgba(color, (1 - f) * 0.4 * pulse * dim);
+      ctx.beginPath(); ctx.arc(p[0], p[1], eR * (1 - f * 0.85), 0, Math.PI * 2); ctx.fill();
+    }
+    const p = orbitPoint(cx, cy, A, B, tilt, el.angle);
+    ctx.save();
+    ctx.shadowColor = rgba(color, 0.95);
+    ctx.shadowBlur = S * 0.03 * pulse * (0.6 + levelSm);
+    ctx.fillStyle = mixWhite(color, 0.55, clamp01(pulse * dim + 0.25));
+    ctx.beginPath(); ctx.arc(p[0], p[1], eR, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+
+  /* --- jądro: poświata, nukleony, jasny środek --- */
+  ctx.save();
+  ctx.shadowColor = rgba(color, 0.9);
+  ctx.shadowBlur = nucR * 1.5 * pulse * (0.6 + levelSm * 0.8);
+  const nucGrad = ctx.createRadialGradient(
+    cx - nucR * 0.3, cy - nucR * 0.3, nucR * 0.1, cx, cy, nucR * 1.25);
+  nucGrad.addColorStop(0, mixWhite(color, 0.75, clamp01(pulse * dim + 0.2)));
+  nucGrad.addColorStop(0.55, rgba(color, 0.85 * pulse * dim));
+  nucGrad.addColorStop(1, rgba(color, 0.25 * pulse * dim));
+  ctx.fillStyle = nucGrad;
+  ctx.beginPath(); ctx.arc(cx, cy, nucR * 1.18, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+
+  for (const n of nucleons) {
+    const wob = currentState === 'error' ? 0.16 : 0.05;
+    const nx = cx + (n.x + Math.sin(t * 2.4 + n.ph) * wob) * nucR;
+    const ny = cy + (n.y + Math.cos(t * 2.1 + n.ph) * wob) * nucR;
+    ctx.fillStyle = n.bright ? mixWhite(color, 0.45, 0.75 * pulse * dim)
+                             : rgba(color, 0.5 * pulse * dim);
+    ctx.beginPath(); ctx.arc(nx, ny, nucR * 0.30, 0, Math.PI * 2); ctx.fill();
+  }
+
+  /* success / update: rozbłysk z jądra */
+  if (currentState === 'success' || currentState === 'update') {
+    const age = (t - stateSince) % 1.8, f = age / 1.8;
+    const flash = ctx.createRadialGradient(cx, cy, 0, cx, cy, A * 1.25);
+    flash.addColorStop(0, rgba(color, (1 - f) * 0.5));
+    flash.addColorStop(1, rgba(color, 0));
+    ctx.fillStyle = flash;
+    ctx.beginPath(); ctx.arc(cx, cy, A * 1.25, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+function animate(now) {
+  if (!isAnimating) return;
+  if (hiddenSince !== null) {
+    if (currentState !== 'hidden') hiddenSince = null;
+    else if (performance.now() - hiddenSince > 1500) {
+      hiddenSince = null; isAnimating = false; animationFrameId = null;
+      draw(0, 0); return;
+    }
+  }
+  animationFrameId = requestAnimationFrame(animate);
+  const t = now * 0.001, dt = Math.min(0.05, lastT ? t - lastT : 0.016);
+  lastT = t;
+  draw(t, dt);
+}
+function startAnimation() {
+  if (isAnimating) return;
+  isAnimating = true; lastT = 0;
+  animationFrameId = requestAnimationFrame(animate);
+}
+function stopAnimation() {
+  hideErrorText(); hideSuccessText();
+  if (!isAnimating) { draw(0, 0); return; }
+  if (navigator.userAgent.includes('Linux')) { hiddenSince = performance.now(); return; }
+  isAnimating = false;
+  if (animationFrameId) cancelAnimationFrame(animationFrameId);
+  animationFrameId = null;
+  draw(0, 0);
+}
+
+/* --- teksty: jak w oryginale --- */
+const $ = id => document.getElementById(id);
+function showErrorText(m) { if (m) { $('errorText').textContent = m; $('errorText').style.display = 'block'; } }
+function hideErrorText() { $('errorText').style.display = 'none'; }
+function showSuccessText(m, color = '#4caf50') {
+  if (!m) return;
+  const el = $('successText');
+  el.textContent = m; el.style.color = color;
+  el.style.borderColor = color; el.style.textShadow = `0 0 10px ${color}88`;
+  el.style.display = 'block';
+}
+function hideSuccessText() { $('successText').style.display = 'none'; }
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  $('responseText').textContent = text;
+  $('responseText').style.display = 'block';
+}
+function hideResponseText() { $('responseText').style.display = 'none'; }
+
+function changeState(newState, data = {}) {
+  if (currentState === newState && !data?.errorMessage && !data?.successMessage) return;
+  hideErrorText(); hideSuccessText();
+  if (newState === 'hidden') hideResponseText();
+  audioBuffer = [];
+  currentState = newState;
+  stateSince = performance.now() * 0.001;
+  if (newState === 'connecting') growSm = 0.18; // elektrony wchodzą na orbity od nowa
+  if (newState === 'error' && data.errorMessage) errorMessage = data.errorMessage;
+  if (['success', 'connecting', 'update'].includes(newState) && data.successMessage)
+    successMessage = data.successMessage;
+  if (newState === 'hidden') { stopAnimation(); return; }
+  if (newState === 'error') showErrorText(errorMessage);
+  else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+  else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+  else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+  startAnimation();
+}
+
+/* --- WebSocket: protokół animation_server.py --- */
+const DEMO = new URLSearchParams(location.search).has('demo');
+function initWebSocket() {
+  GLaSSISTOverlay.fitArtwork(0.7);
+  GLaSSISTOverlay.connect(packet => {
+    if (packet.type === 'state_change' && packet.state !== 'responding') hideResponseText();
+    handleWebSocketMessage(packet);
+  }, () => currentState);
+}
+function handleWebSocketMessage(data) {
+  switch (data.type) {
+    case 'state_change': changeState(data.state, data); break;
+    case 'audio_data': audioData = data.fft || []; break;
+    case 'response_text': showResponseText(data.text); break;
+    case 'pong': break;
+  }
+}
+
+/* --- demo (?demo=1): panel stanów + symulowany głos --- */
+if (DEMO) {
+  document.body.style.background =
+    'radial-gradient(ellipse at 50% 42%, #0b1626 0%, #050a14 55%, #02040a 100%)';
+  const bar = $('demo'); bar.style.display = 'flex';
+  const msgs = { error: { errorMessage: 'Brak połączenia z serwerem' },
+                 success: { successMessage: 'Połączenie udane' },
+                 connecting: { successMessage: 'Łączenie…' },
+                 update: { successMessage: 'Dostępna nowa wersja' } };
+  ['hidden','listening','processing','responding','connecting','success','error','update']
+    .forEach(s => {
+      const b = document.createElement('button');
+      b.textContent = s;
+      b.onclick = () => {
+        bar.querySelectorAll('button').forEach(x => x.classList.remove('on'));
+        b.classList.add('on');
+        changeState(s, msgs[s] || {});
+        if (s === 'responding') showResponseText('Jasne, już sprawdzam.');
+      };
+      bar.appendChild(b);
+    });
+  setInterval(() => { // symulacja widma głosu: sylaby + pauzy
+    const t = performance.now() * 0.001;
+    const env = Math.max(0, Math.sin(t * 1.7)) * (0.55 + 0.45 * Math.sin(t * 7.3));
+    audioData = Array.from({ length: 32 }, (_, i) =>
+      Math.max(0, env * Math.exp(-i / 11) * (0.7 + 0.5 * Math.random())));
+  }, 50);
+  changeState('listening');
+}
+
+initWebSocket();
+</script>
+</body>
+</html>

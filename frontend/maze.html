@@ -1,0 +1,512 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>Maze — GLaSSIST</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { background:transparent; overflow:hidden; height:100%; }
+  body { -webkit-app-region: drag; font-family:'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+  #container { width:100vw; height:100vh; position:relative; background:transparent; }
+  #canvas { display:block; width:100%; height:100%; background:transparent; }
+
+  #errorText, #successText {
+    position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+    font-size:14px; font-weight:bold; text-align:center; pointer-events:none;
+    z-index:1000; display:none; max-width:280px; line-height:1.4;
+    background:rgba(0,0,0,.7); padding:10px 15px; border-radius:8px;
+  }
+  #errorText { color:#f44336; border:1px solid #f44336;
+    text-shadow:0 0 10px rgba(244,67,54,.8); animation:pulse-error .7s infinite alternate ease-in-out; }
+  #successText { color:#4caf50; border:1px solid #4caf50; text-shadow:0 0 10px rgba(76,175,80,.8); }
+  #responseText {
+    position:absolute; bottom:20%; left:50%; transform:translateX(-50%);
+    color:#2196f3; font-size:16px; font-weight:500; text-align:center;
+    text-shadow:0 0 10px rgba(33,150,243,.8); pointer-events:none; z-index:1000;
+    display:none; max-width:80%; line-height:1.5; background:rgba(0,0,0,.8);
+    padding:15px 20px; border-radius:12px; border:1px solid #2196f3;
+    animation:typewriter .8s ease-out;
+  }
+  @keyframes pulse-error { from{opacity:.8} to{opacity:1} }
+  @keyframes typewriter { from{opacity:0; transform:translateX(-50%) scale(0.9)}
+                          to{opacity:1; transform:translateX(-50%) scale(1)} }
+
+  #demo { position:fixed; left:10px; bottom:10px; z-index:2000; display:none;
+    gap:6px; flex-wrap:wrap; max-width:92vw; -webkit-app-region:no-drag; }
+  #demo button { min-height:36px; padding:6px 12px; border-radius:8px; cursor:pointer;
+    border:1px solid rgba(255,255,255,.35); background:rgba(10,10,14,.85); color:#eee; font-size:13px; }
+  #demo button.on { border-color:#fff; background:rgba(60,60,80,.9); }
+</style>
+</head>
+<body>
+<div id="container">
+  <canvas id="canvas"></canvas>
+  <div id="errorText"></div>
+  <div id="successText"></div>
+  <div id="responseText"></div>
+</div>
+<div id="demo"></div>
+
+<script src="theme-runtime.js"></script>
+<script>
+'use strict';
+/* Motyw Westworld dla GLaSSIST — zamienny frontend na protokół animation_server.py.
+   WebSocket ws://localhost:8765 (port z hasha #animation_port), komunikaty
+   state_change / audio_data (FFT, 32 biny) / response_text; klient wysyła
+   ready, ping co 30 s, klik przy hidden = activate_voice_command.
+   Kolory stanów, teksty i normalizacja poziomu identyczne jak w oryginale.
+   Labirynt z koncentrycznych pierścieni; ścieżka światła szuka środka:
+   listening — głos pcha ją do środka, cisza cofa; processing — obiega trasę
+   w pętli; responding — fale idą od środka na zewnątrz; error — glitch.
+   Podgląd bez serwera: dopisz ?demo=1 do adresu. */
+
+const CFG = {
+  mazeR: 0.38,        // promień labiryntu jako ułamek min(szerokość, wysokość)
+  voicePush: 0.55,    // jak szybko głos pcha ścieżkę do środka [1/s]
+  quietDecay: 0.055,  // cofanie ścieżki w ciszy [1/s]
+  searchLoop: 3.4,    // czas jednego obiegu trasy przy processing [s]
+};
+
+const stateColors = {
+  hidden:'#000000', listening:'#4fc3f7', processing:'#ff9800',
+  responding:'#9c27b0', error:'#f44336', success:'#4caf50',
+  connecting:'#ffeb3b', update:'#00e5ff'
+};
+
+let currentState = 'hidden', audioData = [];
+let errorMessage = '', successMessage = '', responseTextEnabled = true;
+let isAnimating = false, animationFrameId = null, hiddenSince = null;
+
+/* --- normalizacja poziomu: identyczna jak w oryginalnym frontendzie --- */
+let audioBuffer = [], audioHistory = [];
+const AUDIO_BUFFER_SIZE = 5, HISTORY_SIZE = 100;
+let audioBaseline = 0.15, audioMax = 0.5;
+
+function normalizeAudioLevel(rawLevel) {
+  const cappedLevel = Math.min(rawLevel, audioMax);
+  const range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+  if (cappedLevel < audioBaseline) return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+function processAudioLevel(data) {
+  if (!data || data.length === 0) return 0;
+  let avgLevel = 0, count = 0;
+  const relevantRange = Math.min(data.length, 20);
+  for (let i = 0; i < relevantRange; i++) {
+    const weight = (relevantRange - i) / relevantRange;
+    avgLevel += data[i] * weight; count += weight;
+  }
+  if (count <= 0) return 0;
+  const rawLevel = avgLevel / count;
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+  if (audioHistory.length > 10) {
+    const sorted = [...audioHistory].sort((a, b) => a - b);
+    audioBaseline = audioBaseline * 0.9 + sorted[Math.floor(sorted.length * 0.15)] * 0.1;
+    audioMax = audioMax * 0.9 + sorted[Math.floor(sorted.length * 0.9)] * 0.1;
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+  audioBuffer.push(normalizeAudioLevel(rawLevel));
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+  return audioBuffer.reduce((a, b) => a + b, 0) / audioBuffer.length;
+}
+
+/* --- geometria labiryntu ---
+   Pierścienie od zewnątrz; przerwy (przejścia) w stopniach, kąt canvasa:
+   0 = prawo, 90 = dół. Wejście od dołu. Trasa prowadzi przez przerwy
+   naprzemiennie w obie strony, jak w labiryncie z serialu; część przerw
+   to ślepe przejścia. Ścianki promieniowe stoją tylko poza trasą. */
+const D = Math.PI / 180;
+const RINGS = [ // {r: promień/R, gaps: [kąty przerw]}
+  { r: 1.00, gaps: [90, 300] },
+  { r: 0.86, gaps: [210, 20] },
+  { r: 0.72, gaps: [30, 250] },
+  { r: 0.58, gaps: [240, 130] },
+  { r: 0.44, gaps: [60, 300] },
+  { r: 0.30, gaps: [300, 150] },
+  { r: 0.16, gaps: [90] },
+];
+const SPOKES = [ // ścianki między pierścieniami: [promień wewn., promień zewn., kąt]
+  [0.86, 1.00, 270], [0.86, 1.00, 350],
+  [0.72, 0.86, 110], [0.72, 0.86, 170],
+  [0.58, 0.72, 100], [0.58, 0.72, 190], [0.58, 0.72, 280],
+  [0.44, 0.58, 140], [0.44, 0.58, 230],
+  [0.30, 0.44, 150], [0.30, 0.44, 240],
+  [0.16, 0.30, 180], [0.16, 0.30, 270],
+];
+/* Trasa do środka jako ciąg punktów (r/R, kąt) — łuki korytarzy i przejścia. */
+const ROUTE = (() => {
+  const pts = [];
+  const polar = (r, deg) => pts.push([r * Math.cos(deg * D), r * Math.sin(deg * D)]);
+  const arc = (r, from, to) => {
+    const steps = Math.max(2, Math.round(Math.abs(to - from) / 3));
+    for (let i = 1; i <= steps; i++) polar(r, from + (to - from) * i / steps);
+  };
+  const radial = (rFrom, rTo, deg) => { polar((rFrom + rTo) / 2, deg); polar(rTo, deg); };
+  polar(1.13, 90);            // przed wejściem
+  radial(1.13, 0.93, 90);     // przez zewnętrzny pierścień
+  arc(0.93, 90, 210);
+  radial(0.93, 0.79, 210);
+  arc(0.79, 210, 390);
+  radial(0.79, 0.65, 30);
+  arc(0.65, 30, -120);
+  radial(0.65, 0.51, -120);
+  arc(0.51, -120, 60);
+  radial(0.51, 0.37, 60);
+  arc(0.37, 60, -60);
+  radial(0.37, 0.23, -60);
+  arc(0.23, -60, 90);
+  radial(0.23, 0.0, 90);      // do środka, do postaci
+  // długości skumulowane (w jednostkach R) do parametryzacji ułamkiem trasy
+  const cum = [0];
+  for (let i = 1; i < pts.length; i++)
+    cum.push(cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+  return { pts, cum, total: cum[cum.length - 1] };
+})();
+function routePoint(frac) { // punkt na trasie, frac 0..1, współrzędne w jednostkach R
+  const target = Math.max(0, Math.min(1, frac)) * ROUTE.total;
+  let lo = 0, hi = ROUTE.cum.length - 1;
+  while (lo < hi - 1) { const mid = (lo + hi) >> 1; if (ROUTE.cum[mid] <= target) lo = mid; else hi = mid; }
+  const seg = ROUTE.cum[hi] - ROUTE.cum[lo] || 1;
+  const f = (target - ROUTE.cum[lo]) / seg;
+  return [ROUTE.pts[lo][0] + (ROUTE.pts[hi][0] - ROUTE.pts[lo][0]) * f,
+          ROUTE.pts[lo][1] + (ROUTE.pts[hi][1] - ROUTE.pts[lo][1]) * f];
+}
+
+/* --- rysowanie --- */
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, DPR = 1;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = W * DPR; canvas.height = H * DPR;
+}
+window.addEventListener('resize', resize); resize();
+
+function hexRGB(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [n >> 16 & 255, n >> 8 & 255, n & 255];
+}
+const rgba = (hex, a) => { const c = hexRGB(hex); return `rgba(${c[0]},${c[1]},${c[2]},${a})`; };
+function mixWhite(hex, f, a) { // kolor stanu rozjaśniony ku bieli labiryntu
+  const c = hexRGB(hex);
+  return `rgba(${Math.round(c[0] + (242 - c[0]) * f)},${Math.round(c[1] + (242 - c[1]) * f)},${Math.round(c[2] + (238 - c[2]) * f)},${a})`;
+}
+
+let progress = 0.04, prevLevel = 0, flash = 0, stateSince = 0;
+let smoothBins = new Array(32).fill(0);
+
+function draw(t, dt) {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  if (currentState === 'hidden') return;
+
+  const color = stateColors[currentState] || '#4fc3f7';
+  const audioMode = currentState === 'listening' || currentState === 'responding';
+  const level = audioMode ? (GLaSSISTOverlay.level ?? processAudioLevel(audioData))
+              : currentState === 'success' ? 0.8 : 0.35;
+  const pulse = currentState === 'processing' ? 0.6 + 0.4 * Math.sin(t * 2)
+              : currentState === 'error' ? 0.6 + 0.4 * Math.sin(t * 6)
+              : currentState === 'connecting' ? 0.6 + 0.4 * Math.sin(t * 1)
+              : currentState === 'update' ? 0.6 + 0.4 * Math.sin(t * 4.5)
+              : 0.7 + level * 0.3;
+  const age = t - stateSince;
+  const enter = Math.min(1, age / 0.25); // miękkie wejście po wake wordzie
+
+  // akcent głosu: rozbłysk pierścieni i popchnięcie ścieżki
+  const spike = Math.max(0, level - prevLevel);
+  prevLevel = level;
+  flash = Math.max(flash * Math.exp(-dt * 6), Math.min(1, spike * 2.2));
+
+  /* postęp ścieżki do środka per stan */
+  let trailFrom = 0;
+  if (currentState === 'listening') {
+    progress += level > 0.22 ? (level - 0.18) * CFG.voicePush * dt + spike * 0.10
+                             : -CFG.quietDecay * dt;
+    progress = Math.max(0.04, Math.min(1, progress));
+  } else if (currentState === 'processing') {
+    progress = (age / CFG.searchLoop) % 1;          // szuka środka w pętli
+    trailFrom = Math.max(0, progress - 0.30);       // świeci tylko ogon
+  } else if (currentState === 'responding' || currentState === 'success') {
+    progress += (1 - progress) * Math.min(1, dt * 3.2);
+  } else if (currentState === 'connecting') {
+    progress = 0.10 + 0.05 * Math.sin(t * 1.4);
+  } else if (currentState === 'update') {
+    progress = (age / 2.0) % 1;
+    trailFrom = Math.max(0, progress - 0.45);
+  } else if (currentState === 'error') {
+    progress += (0.30 - progress) * Math.min(1, dt * 2);
+  }
+
+  const cx = W / 2, cy = H / 2, R = Math.min(W, H) * CFG.mazeR;
+  const lineW = Math.max(2, R * 0.014);
+  const drawFrac = currentState === 'connecting' ? Math.min(1, age / 1.6) : 1;
+  const glitch = currentState === 'error' ? pulse : 0;
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.globalAlpha = enter;
+  const scaleIn = 0.94 + 0.06 * enter;
+  ctx.scale(scaleIn, scaleIn);
+
+  // poświata pod labiryntem, rośnie gdy ścieżka zbliża się do środka
+  const glow = ctx.createRadialGradient(0, 0, R * 0.1, 0, 0, R * 1.5);
+  glow.addColorStop(0, rgba(color, (0.10 + 0.16 * progress) * pulse));
+  glow.addColorStop(1, rgba(color, 0));
+  ctx.fillStyle = glow;
+  ctx.beginPath(); ctx.arc(0, 0, R * 1.5, 0, Math.PI * 2); ctx.fill();
+
+  // widmo do jasności pierścieni (listening/responding)
+  for (let i = 0; i < 32; i++) {
+    const bin = audioData.length ? (audioData[i] || 0) : 0;
+    smoothBins[i] += (bin - smoothBins[i]) * Math.min(1, dt * 14);
+  }
+
+  ctx.lineCap = 'round';
+
+  /* pierścienie z przerwami; ciemny podkład pod jasną linią, żeby labirynt
+     był czytelny i na jasnej tapecie */
+  RINGS.forEach((ring, ri) => {
+    const rPx = ring.r * R;
+    const gapHalf = Math.min(0.5, 0.030 / ring.r); // połowa przerwy [rad]
+    const gaps = ring.gaps.map(g => g * D).sort((a, b) => a - b);
+    // jasność: baza + widmo (pierścień = pasmo) + fala od środka przy responding
+    let bright = 0.55 + 0.30 * pulse + flash * 0.35;
+    if (audioMode) bright += Math.min(0.45, smoothBins[Math.min(31, ri * 4)] * 0.55);
+    if (currentState === 'responding') {
+      const wave = 1 - ((t * 0.85 - ring.r * 0.9) % 1 + 1) % 1;
+      bright += Math.pow(wave, 3) * (0.25 + level * 0.55);
+    }
+    if (currentState === 'success') bright += 0.25;
+    const offX = glitch && Math.random() < 0.35 ? (Math.random() - 0.5) * R * 0.03 * glitch : 0;
+    const flicker = glitch ? 0.65 + 0.35 * Math.random() : 1;
+
+    for (let pass = 0; pass < 2; pass++) {
+      ctx.strokeStyle = pass === 0 ? `rgba(0,0,0,${0.38 * flicker})`
+                                   : mixWhite(color, 0.62, Math.min(1, bright) * flicker);
+      ctx.lineWidth = pass === 0 ? lineW + 2.4 : lineW;
+      for (let gi = 0; gi < gaps.length; gi++) {
+        const a0 = gaps[gi] + gapHalf;
+        const a1 = (gi + 1 < gaps.length ? gaps[gi + 1] : gaps[0] + Math.PI * 2) - gapHalf;
+        if (a1 <= a0) continue;
+        ctx.beginPath();
+        ctx.arc(offX, 0, rPx, a0, a0 + (a1 - a0) * drawFrac);
+        ctx.stroke();
+      }
+    }
+  });
+
+  // ścianki promieniowe
+  ctx.lineWidth = lineW * 0.85;
+  for (const [rIn, rOut, deg] of SPOKES) {
+    const a = deg * D, c = Math.cos(a), s = Math.sin(a);
+    ctx.strokeStyle = 'rgba(0,0,0,.35)';
+    ctx.lineWidth = lineW * 0.85 + 2;
+    ctx.beginPath(); ctx.moveTo(c * rIn * R, s * rIn * R); ctx.lineTo(c * rOut * R, s * rOut * R); ctx.stroke();
+    ctx.strokeStyle = mixWhite(color, 0.62, 0.42 + 0.25 * pulse);
+    ctx.lineWidth = lineW * 0.85;
+    ctx.beginPath(); ctx.moveTo(c * rIn * R, s * rIn * R); ctx.lineTo(c * rOut * R, s * rOut * R); ctx.stroke();
+  }
+
+  // drobne kreski na obwodzie, jak grawer wokół labiryntu
+  ctx.lineWidth = Math.max(1, lineW * 0.55);
+  for (let deg = 0; deg < 360; deg += 10) {
+    if (Math.abs(deg - 90) < 10) continue; // wejście
+    const a = deg * D, c = Math.cos(a), s = Math.sin(a);
+    const len = deg % 90 === 0 ? 0.055 : 0.032;
+    ctx.strokeStyle = mixWhite(color, 0.7, (0.28 + 0.22 * pulse) * drawFrac);
+    ctx.beginPath();
+    ctx.moveTo(c * R * 1.045, s * R * 1.045);
+    ctx.lineTo(c * R * (1.045 + len), s * R * (1.045 + len));
+    ctx.stroke();
+  }
+
+  /* ścieżka światła: ogon od trailFrom do progress, głowa na końcu */
+  const drawTrail = (from, to, style, width) => {
+    if (to <= from) return;
+    ctx.strokeStyle = style; ctx.lineWidth = width;
+    ctx.beginPath();
+    const steps = Math.max(2, Math.round((to - from) * 220));
+    for (let i = 0; i <= steps; i++) {
+      const p = routePoint(from + (to - from) * i / steps);
+      if (i === 0) ctx.moveTo(p[0] * R, p[1] * R); else ctx.lineTo(p[0] * R, p[1] * R);
+    }
+    ctx.stroke();
+  };
+  const head = routePoint(progress);
+  ctx.shadowColor = rgba(color, 0.95);
+  ctx.shadowBlur = R * 0.045 * (0.5 + pulse);
+  drawTrail(trailFrom, progress, rgba(color, 0.30 + 0.35 * pulse), lineW * 2.6);
+  drawTrail(trailFrom, progress, mixWhite(color, 0.35, 0.95), lineW * 1.25);
+  ctx.shadowBlur = 0;
+  // głowa ścieżki
+  const headR = Math.max(2.5, R * 0.016) * (1 + level * 0.5 + flash * 0.6);
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath(); ctx.arc(head[0] * R, head[1] * R, headR, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = rgba(color, 0.9); ctx.lineWidth = 1.4;
+  ctx.beginPath(); ctx.arc(head[0] * R, head[1] * R, headR * 1.9, 0, Math.PI * 2); ctx.stroke();
+
+  /* postać w środku labiryntu */
+  const centerGlow = Math.pow(progress, 2) * (currentState === 'responding' ? 0.6 + level * 0.7 : 1);
+  if (centerGlow > 0.03) {
+    const halo = ctx.createRadialGradient(0, 0, 0, 0, 0, R * 0.30);
+    halo.addColorStop(0, rgba(color, 0.55 * centerGlow * pulse));
+    halo.addColorStop(1, rgba(color, 0));
+    ctx.fillStyle = halo;
+    ctx.beginPath(); ctx.arc(0, 0, R * 0.30, 0, Math.PI * 2); ctx.fill();
+  }
+  const figA = 0.45 + 0.55 * Math.min(1, centerGlow + (currentState === 'success' ? 0.5 : 0));
+  ctx.strokeStyle = mixWhite(color, 0.75, figA);
+  ctx.fillStyle = mixWhite(color, 0.75, figA);
+  ctx.lineWidth = Math.max(1.8, R * 0.011);
+  ctx.shadowColor = rgba(color, 0.9);
+  ctx.shadowBlur = R * 0.05 * centerGlow;
+  ctx.beginPath(); ctx.arc(0, -R * 0.058, R * 0.027, 0, Math.PI * 2); ctx.fill(); // głowa
+  ctx.beginPath();
+  ctx.moveTo(0, -R * 0.030); ctx.lineTo(0, R * 0.038);                            // tułów
+  ctx.moveTo(0, -R * 0.014); ctx.lineTo(-R * 0.056, -R * 0.076);                  // ręce w górę
+  ctx.moveTo(0, -R * 0.014); ctx.lineTo(R * 0.056, -R * 0.076);
+  ctx.moveTo(0, R * 0.038); ctx.lineTo(-R * 0.046, R * 0.098);                    // nogi
+  ctx.moveTo(0, R * 0.038); ctx.lineTo(R * 0.046, R * 0.098);
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+
+  // success/update: pierścień rozchodzi się od środka na zewnątrz
+  if (currentState === 'success' || currentState === 'update') {
+    const f = (age % 1.6) / 1.6;
+    ctx.strokeStyle = rgba(color, (1 - f) * 0.75);
+    ctx.lineWidth = Math.max(2, lineW * 1.6 * (1 - f) + 1);
+    ctx.beginPath(); ctx.arc(0, 0, R * (0.16 + 0.9 * f), 0, Math.PI * 2); ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function animate(now) {
+  if (!isAnimating) return;
+  if (hiddenSince !== null) {
+    if (currentState !== 'hidden') hiddenSince = null;
+    else if (performance.now() - hiddenSince > 1500) {
+      hiddenSince = null; isAnimating = false; animationFrameId = null;
+      draw(0, 0); return;
+    }
+  }
+  animationFrameId = requestAnimationFrame(animate);
+  const t = now * 0.001, dt = Math.min(0.05, lastT ? t - lastT : 0.016);
+  lastT = t;
+  draw(t, dt);
+}
+let lastT = 0;
+function startAnimation() {
+  if (isAnimating) return;
+  isAnimating = true; lastT = 0;
+  animationFrameId = requestAnimationFrame(animate);
+}
+function stopAnimation() {
+  hideErrorText(); hideSuccessText();
+  if (!isAnimating) { draw(0, 0); return; }
+  if (navigator.userAgent.includes('Linux')) { hiddenSince = performance.now(); return; }
+  isAnimating = false;
+  if (animationFrameId) cancelAnimationFrame(animationFrameId);
+  animationFrameId = null;
+  draw(0, 0);
+}
+
+/* --- teksty: jak w oryginale --- */
+const $ = id => document.getElementById(id);
+function showErrorText(m) { if (m) { $('errorText').textContent = m; $('errorText').style.display = 'block'; } }
+function hideErrorText() { $('errorText').style.display = 'none'; }
+function showSuccessText(m, color = '#4caf50') {
+  if (!m) return;
+  const el = $('successText');
+  el.textContent = m; el.style.color = color;
+  el.style.borderColor = color; el.style.textShadow = `0 0 10px ${color}88`;
+  el.style.display = 'block';
+}
+function hideSuccessText() { $('successText').style.display = 'none'; }
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  $('responseText').textContent = text;
+  $('responseText').style.display = 'block';
+}
+function hideResponseText() { $('responseText').style.display = 'none'; }
+
+function changeState(newState, data = {}) {
+  if (currentState === newState && !data?.errorMessage && !data?.successMessage) return;
+  hideErrorText(); hideSuccessText();
+  if (newState === 'hidden') hideResponseText();
+  audioBuffer = [];
+  currentState = newState;
+  stateSince = performance.now() * 0.001;
+  if (newState === 'error' && data.errorMessage) errorMessage = data.errorMessage;
+  if (['success', 'connecting', 'update'].includes(newState) && data.successMessage)
+    successMessage = data.successMessage;
+  if (newState === 'hidden') { stopAnimation(); return; }
+  if (newState === 'error') showErrorText(errorMessage);
+  else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+  else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+  else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+  startAnimation();
+}
+
+/* --- WebSocket: protokół animation_server.py --- */
+const DEMO = new URLSearchParams(location.search).has('demo');
+function initWebSocket() {
+  GLaSSISTOverlay.fitArtwork(0.7);
+  GLaSSISTOverlay.connect(packet => {
+    if (packet.type === 'state_change' && packet.state !== 'responding') hideResponseText();
+    if (packet.type === 'state_change') changeState(packet.state, packet);
+    if (packet.type === 'audio_data') audioData = packet.fft;
+    if (packet.type === 'response_text' &&
+        (typeof responseTextEnabled === 'undefined' || responseTextEnabled)) {
+      showResponseText(packet.text);
+    }
+  }, () => currentState);
+}
+function handleMessage(data) {
+  switch (data.type) {
+    case 'state_change': changeState(data.state, data); break;
+    case 'audio_data': audioData = data.fft || []; break;
+    case 'response_text': showResponseText(data.text); break;
+    case 'pong': break;
+  }
+}
+
+/* --- demo (?demo=1): panel stanów + symulowany głos --- */
+if (DEMO) {
+  document.body.style.background = '#101014';
+  const bar = $('demo'); bar.style.display = 'flex';
+  const msgs = { error: { errorMessage: 'Brak połączenia z serwerem' },
+                 success: { successMessage: 'Połączenie udane' },
+                 connecting: { successMessage: 'Łączenie…' },
+                 update: { successMessage: 'Dostępna nowa wersja' } };
+  ['hidden','listening','processing','responding','connecting','success','error','update']
+    .forEach(s => {
+      const b = document.createElement('button');
+      b.textContent = s;
+      b.onclick = () => {
+        bar.querySelectorAll('button').forEach(x => x.classList.remove('on'));
+        b.classList.add('on');
+        changeState(s, msgs[s] || {});
+        if (s === 'responding') showResponseText('Jasne, już sprawdzam.');
+      };
+      bar.appendChild(b);
+    });
+  setInterval(() => { // symulacja widma głosu: sylaby + pauzy
+    const t = performance.now() * 0.001;
+    const env = Math.max(0, Math.sin(t * 1.7)) * (0.55 + 0.45 * Math.sin(t * 7.3));
+    audioData = Array.from({ length: 32 }, (_, i) =>
+      Math.max(0, env * Math.exp(-i / 11) * (0.7 + 0.5 * Math.random())));
+  }, 50);
+  changeState('listening');
+}
+
+initWebSocket();
+</script>
+</body>
+</html>

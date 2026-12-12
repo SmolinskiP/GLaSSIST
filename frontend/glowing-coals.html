@@ -1,0 +1,895 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>Glowing Coals — GLaSSIST</title>
+<link rel="stylesheet" href="theme-edge-fade.css" />
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { background: transparent; overflow: hidden; }
+  body { -webkit-app-region: drag; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+  /* Tylko tryb demo (?demo=1): ciemne tło pod podgląd.
+     Bez parametru tło jest w pełni przezroczyste, jak w oryginalnej nakładce. */
+  body.demo { background: radial-gradient(circle at 50% 58%, #1d120a 0%, #0d0705 55%, #030202 100%); }
+  #container { width: 100vw; height: 100vh; position: relative; background: transparent; }
+  #canvas { display: block; width: 100%; height: 100%; background: transparent; }
+
+  /* Teksty — identyczne id i style jak w oryginalnym frontendzie GLaSSIST */
+  #errorText {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    color: #f44336; font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(244, 67, 54, 0.8); pointer-events: none; z-index: 1000;
+    display: none; max-width: 280px; line-height: 1.4;
+    background: rgba(0, 0, 0, 0.7); padding: 10px 15px; border-radius: 8px;
+    border: 1px solid #f44336; animation: pulse-error 0.7s infinite alternate ease-in-out;
+  }
+  #successText {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    color: #4caf50; font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(76, 175, 80, 0.8); pointer-events: none; z-index: 1000;
+    display: none; max-width: 280px; line-height: 1.4;
+    background: rgba(0, 0, 0, 0.7); padding: 10px 15px; border-radius: 8px;
+    border: 1px solid #4caf50;
+  }
+  #responseText {
+    position: absolute; bottom: 20%; left: 50%; transform: translateX(-50%);
+    color: #2196f3; font-size: 16px; font-weight: 500; text-align: center;
+    text-shadow: 0 0 10px rgba(33, 150, 243, 0.8); pointer-events: none; z-index: 1000;
+    display: none; max-width: 80%; line-height: 1.5;
+    background: rgba(0, 0, 0, 0.8); padding: 15px 20px; border-radius: 12px;
+    border: 1px solid #2196f3; animation: typewriter 0.8s ease-out;
+  }
+  @keyframes pulse-error {
+    from { opacity: 0.8; text-shadow: 0 0 10px rgba(244, 67, 54, 0.8); }
+    to   { opacity: 1.0; text-shadow: 0 0 20px rgba(244, 67, 54, 1.0); }
+  }
+  @keyframes typewriter {
+    from { opacity: 0; transform: translateX(-50%) scale(0.9); }
+    to   { opacity: 1; transform: translateX(-50%) scale(1); }
+  }
+
+  /* Panel testowy — istnieje tylko w trybie ?demo=1 */
+  #demoPanel {
+    position: absolute; left: 50%; bottom: max(10px, env(safe-area-inset-bottom, 0px));
+    transform: translateX(-50%); z-index: 2000; display: none; flex-wrap: wrap;
+    gap: 6px; justify-content: center; align-items: center; max-width: 96vw;
+    padding: 8px 10px; border-radius: 12px; background: rgba(16, 10, 6, 0.85);
+    border: 1px solid rgba(255,255,255,0.14); -webkit-app-region: no-drag;
+  }
+  #demoPanel button {
+    min-height: 36px; padding: 6px 12px; border-radius: 8px; cursor: pointer;
+    border: 1px solid rgba(255,255,255,0.2); background: rgba(255,255,255,0.06);
+    color: #f5e9dc; font: 13px 'Segoe UI', Tahoma, sans-serif;
+  }
+  #demoPanel button.active { background: rgba(255, 140, 40, 0.30); border-color: #ff8c28; }
+  #demoPanel label { color: #e6d3bd; font-size: 13px; display: flex; align-items: center; gap: 6px; min-height: 36px; }
+  #demoPanel input[type="range"] { width: 110px; min-height: 36px; }
+</style>
+</head>
+<body>
+<div id="container">
+  <canvas id="canvas"></canvas>
+  <div id="errorText"></div>
+  <div id="successText"></div>
+  <div id="responseText"></div>
+  <div id="demoPanel"></div>
+</div>
+
+<script src="theme-runtime.js"></script>
+<script>
+'use strict';
+/* =====================================================================
+   Żarzące się węgle — zamienny frontend nakładki GLaSSIST (drop-in zamiast
+   frontend/index.html). Ten sam protokół WebSocket, te same teksty,
+   kolory stanów i logika poziomu audio co oryginał. Zero zasobów,
+   jeden canvas 2D. Testy wyglądu: dopisz ?demo=1 do adresu.
+
+   Scena: kopiec ciemnych węgli z żarzącymi się szczelinami, popiół,
+   pierścień kamieni paleniska, unoszące się iskry, dym i smugi ciepła.
+   Głos rozżarza węgle, jakby ktoś w nie dmuchał (szybki wzrost żaru,
+   powolne stygnięcie), akcenty sypią iskrami, a kolor żaru przechodzi
+   w kolor bieżącego stanu.
+   ===================================================================== */
+
+// ---------- Strojenie (CFG) ----------
+const CFG = {
+  moundRadius: 0.92,       // promień sceny (ułamek połowy mniejszego wymiaru)
+  coalStepX: 0.155,        // rozstaw węgli w kopcu (współrzędne sceny -1..1)
+  coalStepY: 0.14,
+  heatBase: 0.22,          // żar spoczynkowy przy listening (bez głosu)
+  heatVoice: 0.95,         // przyrost żaru z głosem — „dmuchanie” w węgle
+  heatAttack: 3.2,         // szybkość rozżarzania (1/s)
+  heatDecay: 0.55,         // szybkość stygnięcia (1/s) — wolniejsza niż wzrost
+  binHeat: 0.35,           // wkład własnego bina FFT węgla w jego żar
+  sparkRate: 30,           // iskry na sekundę przy pełnym żarze
+  accentJump: 0.16,        // skok poziomu uznawany za akcent (syp iskier)
+  accentSparks: 16,        // iskier na jeden akcent
+  accentCooldownMs: 150,   // minimalny odstęp między akcentami
+  smokeRate: 3,            // smugi dymu na sekundę przy pełnym żarze
+  smokeRateError: 16,      // dym przy error — węgle gasną
+  igniteSeconds: 3.2,      // connecting: czas zapalania kopca od jednej iskry
+  glowAlpha: 0.38,         // siła poświaty paleniska pod kopcem
+
+  // Kolory stanów — dokładnie jak w oryginale
+  colors: {
+    hidden:     '#000000',
+    listening:  '#4fc3f7',
+    processing: '#ff9800',
+    responding: '#9c27b0',
+    error:      '#f44336',
+    success:    '#4caf50',
+    connecting: '#ffeb3b',
+    update:     '#00e5ff'
+  },
+  // Jak mocno kolor żaru przechodzi w kolor stanu (0 = czysty żar)
+  stateTint: {
+    hidden: 0, listening: 0.30, processing: 0.15, responding: 0.45,
+    error: 0.55, success: 0.25, connecting: 0.25, update: 0.35
+  }
+};
+
+// ---------- Stan aplikacji (jak w oryginale) ----------
+let currentState = 'hidden';
+let audioData = [];
+let isAnimating = false;
+let animationFrameId = null;
+let errorMessage = '';
+let successMessage = '';
+let responseTextEnabled = true;
+let currentResponseText = '';
+let responseTextTimeout = null;
+let hiddenSince = null;
+
+const DEMO = new URLSearchParams(window.location.search).get('demo') === '1';
+
+// ---------- Poziom audio — logika 1:1 z oryginału ----------
+let audioBuffer = [];
+const AUDIO_BUFFER_SIZE = 5;
+let audioBaseline = 0.15;
+let audioMax = 0.5;
+let audioHistory = [];
+const HISTORY_SIZE = 100;
+
+function normalizeAudioLevel(rawLevel) {
+  const cappedLevel = Math.min(rawLevel, audioMax);
+  const range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+  if (cappedLevel < audioBaseline) {
+    return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  }
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+
+function processAudioLevel(data) {
+  if (!data || data.length === 0) return 0;
+  let avgLevel = 0, count = 0;
+  const relevantRange = Math.min(data.length, 20);
+  for (let i = 0; i < relevantRange; i++) {
+    const weight = (relevantRange - i) / relevantRange;
+    avgLevel += data[i] * weight;
+    count += weight;
+  }
+  if (count <= 0) return 0;
+  const rawLevel = avgLevel / count;
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+  if (audioHistory.length > 10) {
+    const sortedHistory = [...audioHistory].sort((a, b) => a - b);
+    const baselineIndex = Math.floor(sortedHistory.length * 0.15);
+    const maxIndex = Math.floor(sortedHistory.length * 0.9);
+    audioBaseline = audioBaseline * 0.9 + sortedHistory[baselineIndex] * 0.1;
+    audioMax = audioMax * 0.9 + sortedHistory[maxIndex] * 0.1;
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+  const normalizedLevel = normalizeAudioLevel(rawLevel);
+  audioBuffer.push(normalizedLevel);
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+  let smoothedLevel = 0;
+  for (let i = 0; i < audioBuffer.length; i++) smoothedLevel += audioBuffer[i];
+  smoothedLevel /= audioBuffer.length;
+  return smoothedLevel;
+}
+
+// ---------- Teksty (jak w oryginale) ----------
+function showErrorText(message) {
+  const el = document.getElementById('errorText');
+  if (el && message) { el.textContent = message; el.style.display = 'block'; }
+}
+function hideErrorText() { document.getElementById('errorText').style.display = 'none'; }
+function showSuccessText(message, color) {
+  const el = document.getElementById('successText');
+  if (el && message) {
+    el.textContent = message;
+    el.style.color = color || '#4caf50';
+    el.style.textShadow = '0 0 10px ' + (color || '#4caf50') + '88';
+    el.style.borderColor = color || '#4caf50';
+    el.style.display = 'block';
+  }
+}
+function hideSuccessText() { document.getElementById('successText').style.display = 'none'; }
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  const el = document.getElementById('responseText');
+  if (responseTextTimeout) clearTimeout(responseTextTimeout);
+  el.textContent = text;
+  el.style.display = 'block';
+  currentResponseText = text;
+}
+function hideResponseText() {
+  const el = document.getElementById('responseText');
+  el.style.display = 'none';
+  currentResponseText = '';
+  if (responseTextTimeout) { clearTimeout(responseTextTimeout); responseTextTimeout = null; }
+}
+
+// ---------- Scena ----------
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, DPR = 1;
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = Math.round(W * DPR);
+  canvas.height = Math.round(H * DPR);
+}
+window.addEventListener('resize', resize);
+resize();
+
+function hexToRgb(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [n >> 16 & 255, n >> 8 & 255, n & 255];
+}
+function rgba(hex, a) {
+  const c = hexToRgb(hex);
+  return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + a + ')';
+}
+function rgbStr(c, a) {
+  return 'rgba(' + Math.round(c[0]) + ',' + Math.round(c[1]) + ',' +
+         Math.round(c[2]) + ',' + a + ')';
+}
+function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+// Rampa żaru: od ciemnej czerwieni przez pomarańcz do biało-żółtego
+const HEAT_STOPS = [
+  [0.00, [30, 6, 3]],
+  [0.28, [128, 20, 0]],
+  [0.52, [224, 66, 6]],
+  [0.76, [255, 140, 26]],
+  [0.96, [255, 205, 105]],
+  [1.20, [255, 246, 214]]
+];
+function heatColor(h) {
+  h = clamp(h, 0, 1.2);
+  for (let i = 1; i < HEAT_STOPS.length; i++) {
+    if (h <= HEAT_STOPS[i][0]) {
+      const a = HEAT_STOPS[i - 1], b = HEAT_STOPS[i];
+      const t = (h - a[0]) / (b[0] - a[0]);
+      return [0, 1, 2].map(k => a[1][k] + (b[1][k] - a[1][k]) * t);
+    }
+  }
+  return HEAT_STOPS[HEAT_STOPS.length - 1][1];
+}
+// Kolor żaru przesunięty w stronę koloru stanu
+function glowColor(h, stateRgb, tint) {
+  const c = heatColor(h);
+  if (tint <= 0) return c;
+  return [0, 1, 2].map(k => c[k] + (stateRgb[k] - c[k]) * tint);
+}
+
+// ---------- Kopiec węgli ----------
+// Współrzędne sceny: -1..1, środek (0,0), podstawa kopca ok. y=0.42.
+const BASE_Y = 0.42;
+const IGNITE_POINT = { x: 0.06, y: 0.30 }; // connecting: pierwsza iskra
+
+function makeCoal(x, y) {
+  const heightFrac = clamp((BASE_Y - y) / 0.95, 0, 1); // 0 podstawa, 1 szczyt
+  const r = (0.085 + Math.random() * 0.045) * (1 - heightFrac * 0.30);
+  // nieregularny wielokąt bryły
+  const verts = [];
+  const n = 7 + Math.floor(Math.random() * 3);
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
+    const rr = r * (0.72 + Math.random() * 0.42);
+    verts.push([Math.cos(a) * rr, Math.sin(a) * rr * 0.82]);
+  }
+  // szczeliny żaru: 2–3 łamane od środka ku krawędzi
+  const cracks = [];
+  const crackCount = 2 + Math.floor(Math.random() * 2);
+  for (let c = 0; c < crackCount; c++) {
+    const pts = [];
+    let a = Math.random() * Math.PI * 2;
+    let px = (Math.random() - 0.5) * r * 0.4;
+    let py = (Math.random() - 0.5) * r * 0.3;
+    const segs = 3 + Math.floor(Math.random() * 3);
+    for (let s = 0; s <= segs; s++) {
+      pts.push([px, py]);
+      a += (Math.random() - 0.5) * 0.9;
+      px += Math.cos(a) * r * 0.34;
+      py += Math.sin(a) * r * 0.28;
+    }
+    cracks.push(pts);
+  }
+  return {
+    x, y, r, verts, cracks,
+    shade: 0.75 + Math.random() * 0.6,          // jasność bryły
+    ash: Math.random() * 0.55,                  // ilość popiołu na wierzchu
+    heat: 0.05 + Math.random() * 0.1,           // bieżący żar tego węgla
+    phase: Math.random() * Math.PI * 2,
+    bin: clamp(Math.floor((x + 0.85) / 1.7 * 24), 0, 23), // lewa = niskie tony
+    igniteDist: Math.hypot(x - IGNITE_POINT.x, y - IGNITE_POINT.y)
+  };
+}
+
+const coals = [];
+for (let gy = -0.52; gy <= BASE_Y; gy += CFG.coalStepY) {
+  const rowOffset = (Math.round((gy + 0.52) / CFG.coalStepY) % 2) * CFG.coalStepX * 0.5;
+  for (let gx = -0.80 + rowOffset; gx <= 0.80; gx += CFG.coalStepX) {
+    const x = gx + (Math.random() - 0.5) * 0.07;
+    const y = gy + (Math.random() - 0.5) * 0.05;
+    // elipsa kopca: środek (0, BASE_Y), promienie 0.86 × 1.0
+    const inside = (x / 0.86) * (x / 0.86) +
+                   ((y - BASE_Y) / 1.0) * ((y - BASE_Y) / 1.0) < 1;
+    if (inside && Math.random() < 0.94) coals.push(makeCoal(x, y));
+  }
+}
+coals.sort((a, b) => a.y - b.y); // tylne (wyżej) rysujemy najpierw
+const maxIgniteDist = Math.max.apply(null, coals.map(c => c.igniteDist));
+
+// Żarzące punkty w szczelinach między węglami (łoże żaru)
+const bedEmbers = [];
+for (let i = 0; i < 130; i++) {
+  const a = Math.random() * Math.PI * 2;
+  const rr = Math.sqrt(Math.random());
+  const x = Math.cos(a) * rr * 0.80;
+  const y = BASE_Y - Math.abs(Math.sin(a)) * rr * 0.72 - Math.random() * 0.05;
+  bedEmbers.push({ x, y, r: 0.006 + Math.random() * 0.016,
+                   phase: Math.random() * Math.PI * 2 });
+}
+// Ziarna popiołu na ziemi wokół paleniska
+const ashSpecks = [];
+for (let i = 0; i < 220; i++) {
+  const a = Math.random() * Math.PI * 2;
+  const rr = Math.sqrt(Math.random());
+  ashSpecks.push({
+    x: Math.cos(a) * rr * 0.92,
+    y: BASE_Y + 0.05 + Math.sin(a) * rr * 0.20,
+    r: 0.004 + Math.random() * 0.012,
+    light: 0.25 + Math.random() * 0.6
+  });
+}
+// Kamienie pierścienia paleniska (przód i boki)
+const stones = [];
+for (let i = 0; i < 15; i++) {
+  const a = Math.PI * (0.06 + 0.88 * (i / 14)); // dolny łuk elipsy
+  stones.push({
+    x: Math.cos(a) * 0.90,
+    y: BASE_Y + 0.06 + Math.sin(a) * 0.21,
+    r: 0.055 + Math.random() * 0.035,
+    shade: 0.7 + Math.random() * 0.55,
+    rot: Math.random() * Math.PI
+  });
+}
+stones.sort((a, b) => a.y - b.y);
+
+// Iskry i dym
+const sparks = [];
+const smoke = [];
+function spawnSparks(count, heat) {
+  for (let k = 0; k < count; k++) {
+    const c = coals[Math.floor(Math.random() * coals.length)];
+    sparks.push({
+      x: c.x + (Math.random() - 0.5) * c.r,
+      y: c.y - c.r * 0.4,
+      vx: (Math.random() - 0.5) * 0.14,
+      vy: -(0.35 + Math.random() * 0.65) * (0.5 + heat),
+      life: 1,
+      decay: 0.55 + Math.random() * 0.8,
+      r: 0.004 + Math.random() * 0.008,
+      phase: Math.random() * Math.PI * 2
+    });
+  }
+  if (sparks.length > 260) sparks.splice(0, sparks.length - 260);
+}
+function spawnSmoke(count, dark) {
+  for (let k = 0; k < count; k++) {
+    smoke.push({
+      x: (Math.random() - 0.5) * 0.85,
+      y: -0.18 - Math.random() * 0.30,
+      vx: (Math.random() - 0.5) * 0.05 + 0.03,
+      vy: -(0.10 + Math.random() * 0.12),
+      r: 0.07 + Math.random() * 0.09,
+      life: 1,
+      decay: 0.16 + Math.random() * 0.14,
+      dark: dark ? 1 : 0,
+      phase: Math.random() * Math.PI * 2
+    });
+  }
+  if (smoke.length > 80) smoke.splice(0, smoke.length - 80);
+}
+
+let sceneAlpha = 0;
+let stateEnteredAt = 0;
+let lastFrameAt = 0;
+let prevLevel = 0;
+let lastAccentAt = 0;
+let flash = 0;          // rozbłysk success/update
+let heatGlobal = 0.1;   // wygładzony żar całego kopca
+let sparkAcc = 0, smokeAcc = 0;
+
+// Docelowy żar kopca zależnie od stanu (przed rozbiciem na węgle)
+function targetHeat(state, voice, t, stateAge) {
+  switch (state) {
+    case 'listening':  return CFG.heatBase + voice * CFG.heatVoice;
+    case 'responding': return 0.30 + voice * 0.85 +
+                              Math.sin(t * 3.1) * 0.05 * (0.4 + voice);
+    case 'processing': return 0.48 + Math.sin(t * 1.7) * 0.14; // wolny puls
+    case 'connecting': return 0.12 + 0.55 * clamp(stateAge / CFG.igniteSeconds, 0, 1);
+    case 'success':    return 0.78;
+    case 'update':     return 0.62 + Math.sin(t * 7.0) * 0.20; // szybki puls
+    case 'error':      return 0.16 + Math.sin(t * 23.0) * 0.05 +
+                              Math.sin(t * 41.0) * 0.035;      // szybkie migotanie
+    default:           return 0;
+  }
+}
+
+function draw() {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  if (currentState === 'hidden') return;
+
+  const now = performance.now() * 0.001;
+  const dt = clamp(now - (lastFrameAt || now), 0.001, 0.05);
+  lastFrameAt = now;
+  const stateAge = now - stateEnteredAt;
+
+  sceneAlpha = Math.min(1, sceneAlpha + dt * 3.2);
+  flash = Math.max(0, flash - dt * 0.85);
+
+  const voiceRaw = (currentState === 'listening' || currentState === 'responding')
+    ? (GLaSSISTOverlay.level ?? processAudioLevel(audioData)) : 0;
+  const voice = clamp(voiceRaw, 0, 1);
+
+  // Akcent głosu: syp iskier, jakby podmuch poderwał żar
+  if ((currentState === 'listening' || currentState === 'responding') &&
+      voice - prevLevel > CFG.accentJump &&
+      performance.now() - lastAccentAt > CFG.accentCooldownMs) {
+    lastAccentAt = performance.now();
+    spawnSparks(CFG.accentSparks, voice);
+  }
+  prevLevel = voice;
+
+  // Żar globalny: szybki wzrost, powolne stygnięcie
+  const target = targetHeat(currentState, voice, now, stateAge);
+  const rate = target > heatGlobal ? CFG.heatAttack : CFG.heatDecay;
+  heatGlobal += (target - heatGlobal) * Math.min(1, rate * dt);
+
+  const color = CFG.colors[currentState];
+  const stateRgb = hexToRgb(color);
+  let tint = CFG.stateTint[currentState] || 0;
+  if (currentState === 'success' || currentState === 'update') {
+    tint = Math.min(0.85, tint + flash * 0.65); // cały kopiec w kolorze stanu
+  }
+
+  const R = Math.min(W, H) / 2 * CFG.moundRadius;
+  const cx = W / 2, cy = H / 2 + R * 0.06;
+  const unit = R / 250; // skala grubości linii (scena ~500 px)
+
+  ctx.save();
+  ctx.globalAlpha = sceneAlpha;
+
+  // --- Poświata paleniska na ziemi ---
+  const glowC = glowColor(0.55 + heatGlobal * 0.45, stateRgb, tint);
+  const groundGlow = ctx.createRadialGradient(
+    cx, cy + BASE_Y * R, 0, cx, cy + BASE_Y * R, R * 1.12);
+  groundGlow.addColorStop(0, rgbStr(glowC, CFG.glowAlpha * (0.25 + heatGlobal)));
+  groundGlow.addColorStop(0.55, rgbStr(glowC, CFG.glowAlpha * 0.35 * heatGlobal));
+  groundGlow.addColorStop(1, rgbStr(glowC, 0));
+  ctx.fillStyle = groundGlow;
+  ctx.beginPath();
+  ctx.ellipse(cx, cy + BASE_Y * R, R * 1.12, R * 0.42, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // --- Łoże popiołu ---
+  ctx.fillStyle = 'rgba(38, 32, 28, 0.92)';
+  ctx.beginPath();
+  ctx.ellipse(cx, cy + (BASE_Y + 0.05) * R, R * 0.94, R * 0.24, 0, 0, Math.PI * 2);
+  ctx.fill();
+  for (const s of ashSpecks) {
+    const g = Math.round(90 + s.light * 90);
+    ctx.fillStyle = 'rgba(' + g + ',' + (g - 6) + ',' + (g - 14) + ',0.55)';
+    ctx.beginPath();
+    ctx.arc(cx + s.x * R, cy + s.y * R, Math.max(0.6, s.r * R), 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // --- Żar w szczelinach między węglami (pod bryłami) ---
+  ctx.globalCompositeOperation = 'lighter';
+  for (const e of bedEmbers) {
+    const flick = 0.75 + 0.25 * Math.sin(now * 2.6 + e.phase);
+    const h = heatGlobal * flick * (0.7 + 0.5 * (1 - (BASE_Y - e.y)));
+    if (h < 0.06) continue;
+    const c = glowColor(h, stateRgb, tint);
+    const x = cx + e.x * R, y = cy + e.y * R, r = e.r * R * (0.7 + h * 0.7);
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r * 3.2);
+    g.addColorStop(0, rgbStr(c, 0.85));
+    g.addColorStop(0.4, rgbStr(c, 0.32));
+    g.addColorStop(1, rgbStr(c, 0));
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(x, y, r * 3.2, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalCompositeOperation = 'source-over';
+
+  // --- Węgle ---
+  const igniteP = currentState === 'connecting'
+    ? clamp(stateAge / CFG.igniteSeconds, 0, 1) : 1;
+  for (const coal of coals) {
+    // docelowy żar tego węgla
+    let ct = heatGlobal * (0.72 + 0.38 * (1 - clamp((BASE_Y - coal.y) / 0.95, 0, 1)));
+    if (currentState === 'listening' || currentState === 'responding') {
+      const binVal = audioData.length > coal.bin ? audioData[coal.bin] : 0;
+      ct += binVal * CFG.binHeat * voice;
+    }
+    if (currentState === 'processing') {
+      // żar wędruje po kopcu falą z lewej na prawą
+      ct += 0.38 * Math.max(0, Math.sin(now * 2.3 - coal.x * 4.2 - coal.y * 1.5));
+    }
+    if (currentState === 'connecting') {
+      // zapalanie od jednej iskry: front żaru rozchodzi się po kopcu
+      const front = igniteP * (maxIgniteDist + 0.15);
+      const lit = clamp((front - coal.igniteDist) / 0.22, 0, 1);
+      ct = 0.03 + ct * lit;
+    }
+    if (currentState === 'error') {
+      ct *= 0.75 + 0.45 * Math.sin(now * 19 + coal.phase * 7); // migotanie gaśnięcia
+    }
+    ct = clamp(ct + Math.sin(now * 1.9 + coal.phase) * 0.035, 0.02, 1.25);
+    const crate = ct > coal.heat ? CFG.heatAttack : CFG.heatDecay;
+    coal.heat += (ct - coal.heat) * Math.min(1, crate * dt);
+
+    const x = cx + coal.x * R, y = cy + coal.y * R;
+    // bryła: ciemna, lekko rozświetlona od żaru od spodu
+    const warm = clamp(coal.heat, 0, 1);
+    const base = Math.round((16 + 26 * warm) * coal.shade);
+    ctx.fillStyle = 'rgb(' + Math.round(base * 1.25) + ',' +
+                    Math.round(base * 0.82) + ',' + Math.round(base * 0.62) + ')';
+    ctx.beginPath();
+    coal.verts.forEach((v, i) => {
+      const px = x + v[0] * R, py = y + v[1] * R;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    });
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,0.55)';
+    ctx.lineWidth = Math.max(1, 1.4 * unit);
+    ctx.stroke();
+    // popiół na wierzchu bryły — znika, gdy węgiel się rozżarza
+    const ashA = coal.ash * clamp(1 - coal.heat * 1.15, 0, 1) * 0.75;
+    if (ashA > 0.03) {
+      ctx.fillStyle = 'rgba(168, 158, 148,' + ashA + ')';
+      ctx.beginPath();
+      ctx.ellipse(x, y - coal.r * R * 0.34, coal.r * R * 0.62,
+                  coal.r * R * 0.30, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // szczeliny żaru: szeroka poświata + jasny rdzeń
+    if (coal.heat > 0.07) {
+      const c = glowColor(coal.heat, stateRgb, tint);
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      for (const crack of coal.cracks) {
+        ctx.beginPath();
+        crack.forEach((p, i) => {
+          const px = x + p[0] * R, py = y + p[1] * R;
+          if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        });
+        ctx.strokeStyle = rgbStr(c, 0.30 * clamp(coal.heat, 0, 1));
+        ctx.lineWidth = Math.max(1.5, coal.r * R * 0.30);
+        ctx.stroke();
+        ctx.strokeStyle = rgbStr(c, 0.95);
+        ctx.lineWidth = Math.max(1, coal.r * R * 0.085 * (0.6 + coal.heat));
+        ctx.stroke();
+      }
+      ctx.globalCompositeOperation = 'source-over';
+    }
+  }
+
+  // connecting: pierwsza iskra, od której zapala się kopiec
+  if (currentState === 'connecting' && igniteP < 0.35) {
+    const x = cx + IGNITE_POINT.x * R, y = cy + IGNITE_POINT.y * R;
+    const pulse = 0.7 + 0.3 * Math.sin(now * 9);
+    const r = R * 0.055 * pulse * (1 - igniteP);
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r * 3);
+    g.addColorStop(0, 'rgba(255,246,214,0.95)');
+    g.addColorStop(0.35, rgba(color, 0.55));
+    g.addColorStop(1, rgba(color, 0));
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(x, y, r * 3, 0, Math.PI * 2); ctx.fill();
+    ctx.globalCompositeOperation = 'source-over';
+  }
+
+  // --- Kamienie paleniska (przód) ---
+  for (const s of stones) {
+    const x = cx + s.x * R, y = cy + s.y * R;
+    const gBase = Math.round(52 * s.shade);
+    ctx.fillStyle = 'rgb(' + (gBase + 8) + ',' + gBase + ',' + (gBase - 6) + ')';
+    ctx.beginPath();
+    ctx.ellipse(x, y, s.r * R, s.r * R * 0.72, s.rot, 0, Math.PI * 2);
+    ctx.fill();
+    // ciepłe światło żaru na stronie kamienia zwróconej do kopca
+    const warmA = 0.35 * heatGlobal * clamp(1 - Math.abs(s.x), 0.2, 1);
+    if (warmA > 0.02) {
+      ctx.fillStyle = rgbStr(glowC, warmA);
+      ctx.beginPath();
+      ctx.ellipse(x - Math.sign(s.x) * s.r * R * 0.35, y - s.r * R * 0.18,
+                  s.r * R * 0.55, s.r * R * 0.38, s.rot, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.strokeStyle = 'rgba(0,0,0,0.5)';
+    ctx.lineWidth = Math.max(1, 1.2 * unit);
+    ctx.beginPath();
+    ctx.ellipse(x, y, s.r * R, s.r * R * 0.72, s.rot, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // --- Smugi ciepła nad kopcem ---
+  if (heatGlobal > 0.18) {
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 7; i++) {
+      const bx = cx + (i - 3) * R * 0.17;
+      const topY = cy - R * (0.62 + heatGlobal * 0.35);
+      const baseY2 = cy - R * 0.42;
+      ctx.beginPath();
+      const steps = 14;
+      for (let sIdx = 0; sIdx <= steps; sIdx++) {
+        const f = sIdx / steps;
+        const px = bx + Math.sin(now * (2.2 + heatGlobal * 2.5) + i * 1.7 + f * 5.5)
+                   * R * 0.035 * f;
+        const py = baseY2 + (topY - baseY2) * f;
+        if (sIdx === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }
+      ctx.strokeStyle = rgbStr(glowC, 0.10 * heatGlobal);
+      ctx.lineWidth = Math.max(1, 2.4 * unit);
+      ctx.stroke();
+    }
+  }
+
+  // --- Iskry ---
+  sparkAcc += dt * CFG.sparkRate * heatGlobal *
+              (currentState === 'listening' ? 0.5 + voice : 0.55);
+  if (sparkAcc >= 1) {
+    spawnSparks(Math.floor(sparkAcc), heatGlobal);
+    sparkAcc -= Math.floor(sparkAcc);
+  }
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.lineCap = 'round';
+  for (let i = sparks.length - 1; i >= 0; i--) {
+    const p = sparks[i];
+    p.life -= p.decay * dt;
+    if (p.life <= 0) { sparks.splice(i, 1); continue; }
+    p.x += (p.vx + Math.sin(now * 3.4 + p.phase) * 0.05) * dt;
+    p.y += p.vy * dt;
+    p.vy *= (1 - 0.35 * dt); // hamowanie w powietrzu
+    const c = glowColor(0.55 + p.life * 0.6, stateRgb, tint * 0.7);
+    const x = cx + p.x * R, y = cy + p.y * R;
+    ctx.strokeStyle = rgbStr(c, clamp(p.life, 0, 1) * 0.9);
+    ctx.lineWidth = Math.max(1, p.r * R * 1.6);
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x - p.vx * R * 0.05, y - p.vy * R * 0.05); // smuga wzdłuż ruchu
+    ctx.stroke();
+  }
+  ctx.globalCompositeOperation = 'source-over';
+
+  // --- Dym ---
+  const smokeRate = currentState === 'error' ? CFG.smokeRateError
+                                             : CFG.smokeRate * heatGlobal;
+  smokeAcc += dt * smokeRate;
+  if (smokeAcc >= 1) {
+    spawnSmoke(Math.floor(smokeAcc), currentState === 'error');
+    smokeAcc -= Math.floor(smokeAcc);
+  }
+  for (let i = smoke.length - 1; i >= 0; i--) {
+    const p = smoke[i];
+    p.life -= p.decay * dt;
+    if (p.life <= 0) { smoke.splice(i, 1); continue; }
+    p.x += (p.vx + Math.sin(now * 0.9 + p.phase) * 0.03) * dt;
+    p.y += p.vy * dt;
+    p.r += dt * 0.055;
+    const x = cx + p.x * R, y = cy + p.y * R, r = p.r * R;
+    const gray = p.dark ? 42 : 120;
+    const a = 0.13 * Math.sin(Math.PI * clamp(p.life, 0, 1));
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, 'rgba(' + gray + ',' + gray + ',' + gray + ',' + a + ')');
+    g.addColorStop(1, 'rgba(' + gray + ',' + gray + ',' + gray + ',0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+// ---------- Pętla animacji (start/stop jak w oryginale) ----------
+function animate() {
+  if (!isAnimating) return;
+  // Linux/WebKitGTK: po 'hidden' jeszcze ~1,5 s przezroczystych klatek,
+  // żeby wyczyszczona klatka zdążyła się zaprezentować.
+  if (hiddenSince !== null) {
+    if (currentState !== 'hidden') {
+      hiddenSince = null;
+    } else if (performance.now() - hiddenSince > 1500) {
+      hiddenSince = null;
+      isAnimating = false;
+      animationFrameId = null;
+      draw();
+      return;
+    }
+  }
+  animationFrameId = requestAnimationFrame(animate);
+  draw();
+}
+
+function startAnimation() {
+  if (isAnimating) return;
+  isAnimating = true;
+  lastFrameAt = performance.now() * 0.001;
+  animate();
+}
+
+function stopAnimation() {
+  if (!isAnimating) return;
+  hideErrorText();
+  hideSuccessText();
+  if (navigator.userAgent.includes('Linux')) {
+    hiddenSince = performance.now();
+    return;
+  }
+  isAnimating = false;
+  if (animationFrameId) { cancelAnimationFrame(animationFrameId); animationFrameId = null; }
+  draw(); // jedna przezroczysta klatka
+}
+
+// ---------- Zmiana stanu ----------
+function changeState(newState, data) {
+  data = data || {};
+  if (!CFG.colors[newState]) newState = 'hidden';
+
+  // Komunikaty aktualizuj także przy tym samym stanie
+  if (newState === 'error' && data.errorMessage) errorMessage = data.errorMessage;
+  if ((newState === 'success' || newState === 'connecting' || newState === 'update') && data.successMessage) {
+    successMessage = data.successMessage;
+  }
+  if (currentState === newState) {
+    if (newState === 'error') showErrorText(errorMessage);
+    else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+    else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+    else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+    return;
+  }
+
+  hideErrorText();
+  hideSuccessText();
+  if (newState === 'hidden') hideResponseText();
+  audioBuffer = []; // reset bufora wygładzania jak w oryginale
+
+  const wasHidden = currentState === 'hidden';
+  currentState = newState;
+  stateEnteredAt = performance.now() * 0.001;
+  if (wasHidden) { sceneAlpha = 0; heatGlobal = 0.08; }
+  if (newState === 'connecting') {
+    heatGlobal = 0.05;
+    coals.forEach(c => { c.heat = 0.03; });
+  }
+  if (newState === 'success') { flash = 1; spawnSparks(30, 0.9); }
+  if (newState === 'update') { flash = 1; spawnSparks(20, 0.8); }
+  if (newState === 'error') spawnSmoke(10, true);
+
+  if (newState === 'hidden') { stopAnimation(); return; }
+
+  if (newState === 'error') showErrorText(errorMessage);
+  else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+  else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+  else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+
+  startAnimation();
+  if (DEMO) markDemoActive();
+}
+
+// ---------- WebSocket (protokół GLaSSIST) ----------
+function initWebSocket() {
+  GLaSSISTOverlay.fitArtwork(0.7);
+  GLaSSISTOverlay.connect(packet => {
+    if (packet.type === 'state_change' && packet.state !== 'responding') hideResponseText();
+    handleWebSocketMessage(packet);
+  }, () => currentState);
+}
+
+function handleWebSocketMessage(data) {
+  switch (data.type) {
+    case 'state_change': changeState(data.state, data); break;
+    case 'audio_data': audioData = data.fft || []; break;
+    case 'response_text': if (responseTextEnabled) showResponseText(data.text); break;
+    case 'pong': break;
+    default: console.log('Unknown message:', data);
+  }
+}
+
+
+
+// ---------- Tryb demo (?demo=1): panel testowy, bez WebSocketa ----------
+let markDemoActive = function () {};
+function initDemo() {
+  document.body.classList.add('demo');
+  const panel = document.getElementById('demoPanel');
+  panel.style.display = 'flex';
+  const demoMessages = {
+    error: { errorMessage: 'Nie udało się połączyć z asystentem' },
+    success: { successMessage: 'Połączenie udane' },
+    connecting: { successMessage: 'Łączenie…' },
+    update: { successMessage: 'Dostępna nowa wersja' }
+  };
+  const buttons = {};
+  ['hidden', 'listening', 'processing', 'responding', 'connecting', 'success', 'error', 'update']
+    .forEach(state => {
+      const b = document.createElement('button');
+      b.textContent = state;
+      b.addEventListener('click', () => {
+        changeState(state, demoMessages[state] || {});
+        if (state === 'responding') showResponseText('To jest przykładowa odpowiedź asystenta.');
+      });
+      buttons[state] = b;
+      panel.appendChild(b);
+    });
+  markDemoActive = function () {
+    Object.keys(buttons).forEach(s => buttons[s].classList.toggle('active', s === currentState));
+  };
+
+  const label = document.createElement('label');
+  label.textContent = 'głos';
+  const slider = document.createElement('input');
+  slider.type = 'range'; slider.min = '0'; slider.max = '1'; slider.step = '0.01'; slider.value = '0.45';
+  label.appendChild(slider);
+  panel.appendChild(label);
+
+  const autoLabel = document.createElement('label');
+  const auto = document.createElement('input');
+  auto.type = 'checkbox'; auto.checked = true;
+  autoLabel.appendChild(auto);
+  autoLabel.appendChild(document.createTextNode('symulacja'));
+  panel.appendChild(autoLabel);
+
+  // Sztuczne widmo FFT (32 biny) o poziomie ze suwaka / symulacji mowy
+  setInterval(() => {
+    let lvl = parseFloat(slider.value);
+    if (auto.checked) {
+      const t = performance.now() * 0.001;
+      lvl = Math.max(0, Math.min(1,
+        0.45 + 0.35 * Math.sin(t * 2.7) * Math.sin(t * 0.9 + 1.3) +
+        (Math.random() - 0.5) * 0.25));
+      slider.value = lvl.toFixed(2);
+    }
+    const fft = [];
+    for (let i = 0; i < 32; i++) {
+      const shape = Math.exp(-i / 9);
+      fft.push(Math.max(0, Math.min(1, lvl * shape * (0.75 + Math.random() * 0.5))));
+    }
+    audioData = fft;
+  }, 50);
+
+  changeState('listening', {});
+  markDemoActive();
+}
+
+window.addEventListener('load', function () {
+  if (DEMO) {
+    initDemo();
+  } else {
+    initWebSocket();
+  }
+});
+</script>
+</body>
+</html>

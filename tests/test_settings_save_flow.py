@@ -2,13 +2,15 @@
 import asyncio
 from contextlib import nullcontext
 import json
+import os
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import flet as ft
 import pytest
 
 from flet_settings import FletSettingsApp
+import animation_preview
 from room_settings import RoomSettings
 from utils import _read_from_env_file
 
@@ -36,6 +38,47 @@ def test_invalid_rooms_show_visible_dialog_and_do_not_write():
     assert 'select a microphone and speaker' in dialog.content.value
 
 
+def test_preview_uses_unsaved_animation_controls():
+    app = make_app()
+    app.animation_preview_button = Mock(disabled=False)
+    app.animation_theme_dropdown = SimpleNamespace(value='ember')
+    app.animation_size_slider = SimpleNamespace(value=65)
+
+    with patch('flet_settings.subprocess.run') as run, patch.object(app, '_save_env_file') as save:
+        asyncio.run(app._show_animation_preview(None))
+
+    assert run.call_args.args[0][-4:] == ['--preview-animation', 'ember', '--preview-size', '65']
+    assert run.call_args.kwargs['check'] is True
+    assert run.call_args.kwargs['env']['GLASSIST_PREVIEW_PROCESS'] == '1'
+    assert app.animation_preview_button.disabled is False
+    save.assert_not_called()
+
+
+def test_windows_preview_configures_transparency_before_showing_the_window():
+    server = Mock(port=12345, server=None)
+    window = MagicMock()
+    before_show = window.events.before_show
+
+    def create_window(title, url, **options):
+        assert os.environ["WEBVIEW2_DEFAULT_BACKGROUND_COLOR"] == "00000000"
+        assert options["transparent"] is True
+        assert url.endswith("ember.html#animation_port=12345&animation_size=65")
+        return window
+
+    with patch.dict(os.environ, {"WEBVIEW2_DEFAULT_BACKGROUND_COLOR": "FF000000"}), \
+         patch("animation_preview.platform.system", return_value="Windows"), \
+         patch("animation_preview.AnimationServer", return_value=server), \
+         patch("animation_preview.webview.create_window", side_effect=create_window), \
+         patch("animation_preview._play_sequence") as play, \
+         patch("animation_preview.webview.start", side_effect=lambda callback, **_: callback()) as start:
+        animation_preview.play_animation_preview("ember", 65)
+
+    before_show.__iadd__.assert_called_once_with(animation_preview._configure_windows_preview)
+    assert start.call_args.kwargs["gui"] == "edgechromium"
+    play.assert_called_once_with(window, server, None)
+    server.stop.assert_called_once()
+
+
 @pytest.mark.parametrize('disk_failure', [False, True])
 def test_save_button_writes_rooms_or_reports_disk_error(tmp_path, disk_failure):
     app = make_app()
@@ -50,7 +93,7 @@ def test_save_button_writes_rooms_or_reports_disk_error(tmp_path, disk_failure):
         'sample_rate_dropdown': '16000', 'output_sample_rate_dropdown': '-1',
         'frame_duration_dropdown': '30', 'media_player_entities_field': '',
         'timer_sound_field': '', 'device_name_field': 'GLaSSIST', 'esphome_port_field': '6053',
-        'language_dropdown': 'pl',
+        'language_dropdown': 'pl', 'animation_theme_dropdown': 'hud',
     }
     for name, value in text_fields.items():
         setattr(app, name, SimpleNamespace(value=value))
@@ -63,7 +106,7 @@ def test_save_button_writes_rooms_or_reports_disk_error(tmp_path, disk_failure):
     app.mic_on_demand_switch = ft.Switch(value=True)
     for name, value in {'silence_slider': 0.8, 'vad_slider': 3, 'wake_threshold_slider': 0.5,
                         'vad_threshold_slider': 0.3, 'target_volume_slider': 0.3,
-                        'conversation_timeout_slider': 300}.items():
+                        'conversation_timeout_slider': 300, 'animation_size_slider': 65}.items():
         setattr(app, name, SimpleNamespace(value=value))
     app.save_detections_switch.value = True
     app.selected_models_column = ft.Column()
@@ -92,6 +135,9 @@ def test_save_button_writes_rooms_or_reports_disk_error(tmp_path, disk_failure):
     assert reopened['HA_WAKE_WORD_INTERRUPT'] is True
     assert json.loads(values['HA_ROOMS']) == [room]
     assert values['HA_LANGUAGE'] == 'pl'
+    assert values['HA_ANIMATION_THEME'] == reopened['HA_ANIMATION_THEME'] == 'hud'
+    assert values['HA_ANIMATION_SIZE'] == '65'
+    assert reopened['HA_ANIMATION_SIZE'] == 65
     assert values['HA_WAKE_WORD_SAVE_DETECTIONS'] == 'true'
     assert values['HA_MIC_ON_DEMAND'] == 'true'
     dialog = app.page.open.call_args.args[0]

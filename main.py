@@ -25,6 +25,7 @@ import i18n
 from client import HomeAssistantClient
 from audio import AudioManager
 from animation_server import DEFAULT_ANIMATION_PORT
+from animation_preview import configure_classic_size, overlay_page, play_animation_preview
 from wake_word_detector import WakeWordDetector, validate_wake_word_config
 import platform
 from platform_utils import check_linux_dependencies, hide_window_from_taskbar, get_icon_path, is_flatpak, set_overlay_window_visible
@@ -496,8 +497,10 @@ class HAAssistApp:
     
     def setup_webview(self):
         """Setup webview window."""
-        frontend_path = os.path.join(os.path.dirname(__file__), 'frontend')
-        index_path = os.path.join(frontend_path, 'index.html')
+        theme = utils.get_animation_theme()
+        size = utils.get_animation_size()
+        port = getattr(self.animation_server, "port", DEFAULT_ANIMATION_PORT)
+        index_path, url = overlay_page(theme, size, port)
         
         if not os.path.exists(index_path):
             logger.error(f"Frontend file not found: {index_path}")
@@ -507,11 +510,9 @@ class HAAssistApp:
         window_width = utils.get_env("WINDOW_WIDTH", 400, int)
         window_height = utils.get_env("WINDOW_HEIGHT", 400, int)
         
-        port = getattr(self.animation_server, "port", DEFAULT_ANIMATION_PORT)
-        # Use a fragment so pywebview serves the same local file and assets.
         self.window = webview.create_window(
             'GLaSSIST',
-            f"{index_path}#animation_port={port}",
+            url,
             width=window_width,
             height=window_height,
             resizable=False,
@@ -526,6 +527,7 @@ class HAAssistApp:
         
         if self.is_windows:
             self.window.events.before_show += guard_webview2_cleanup
+        configure_classic_size(self.window, theme, size)
 
         logger.info(f"Webview window configured ({window_width}x{window_height}, hidden from taskbar)")
         return True
@@ -1474,6 +1476,9 @@ def main():
     parser = argparse.ArgumentParser(description='GLaSSIST - Voice Assistant for Home Assistant')
     parser.add_argument('--settings', action='store_true',
                         help='Open settings window automatically after starting the application')
+    parser.add_argument('--preview-animation', choices=utils.ANIMATION_THEMES,
+                        help=argparse.SUPPRESS)
+    parser.add_argument('--preview-size', type=int, default=100, help=argparse.SUPPRESS)
     args = parser.parse_args()
 
     # Set UTF-8 encoding for console output on Windows
@@ -1485,6 +1490,11 @@ def main():
         except:
             # Fallback for older Python versions
             os.environ["PYTHONIOENCODING"] = "utf-8"
+
+    if args.preview_animation:
+        size = max(utils.ANIMATION_SIZE_MIN, min(utils.ANIMATION_SIZE_MAX, args.preview_size))
+        play_animation_preview(args.preview_animation, size)
+        return
 
     print("=== GLaSSIST DESKTOP ===")
     print("Starting application...")

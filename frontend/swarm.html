@@ -1,0 +1,846 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>Swarm — GLaSSIST</title>
+<link rel="stylesheet" href="theme-edge-fade.css" />
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { background: transparent; overflow: hidden; }
+  body { -webkit-app-region: drag; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+  /* Tylko tryb demo (?demo=1): ciemne tło pod podgląd.
+     Bez parametru tło jest w pełni przezroczyste, jak w oryginalnej nakładce. */
+  body.demo { background: radial-gradient(circle at 50% 42%, #1c1830 0%, #0d0b1c 55%, #040309 100%); }
+  #container { width: 100vw; height: 100vh; position: relative; background: transparent; }
+  #canvas { display: block; width: 100%; height: 100%; background: transparent; }
+
+  /* Teksty — identyczne id i style jak w oryginalnym frontendzie GLaSSIST */
+  #errorText {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    color: #f44336; font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(244, 67, 56, 0.8); pointer-events: none; z-index: 1000;
+    display: none; max-width: 280px; line-height: 1.4;
+    background: rgba(0, 0, 0, 0.7); padding: 10px 15px; border-radius: 8px;
+    border: 1px solid #f44336; animation: pulse-error 0.7s infinite alternate ease-in-out;
+  }
+  #successText {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    color: #4caf50; font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(76, 175, 80, 0.8); pointer-events: none; z-index: 1000;
+    display: none; max-width: 280px; line-height: 1.4;
+    background: rgba(0, 0, 0, 0.7); padding: 10px 15px; border-radius: 8px;
+    border: 1px solid #4caf50;
+  }
+  #responseText {
+    position: absolute; bottom: 20%; left: 50%; transform: translateX(-50%);
+    color: #2196f3; font-size: 16px; font-weight: 500; text-align: center;
+    text-shadow: 0 0 10px rgba(33, 150, 243, 0.8); pointer-events: none; z-index: 1000;
+    display: none; max-width: 80%; line-height: 1.5;
+    background: rgba(0, 0, 0, 0.8); padding: 15px 20px; border-radius: 12px;
+    border: 1px solid #2196f3; animation: typewriter 0.8s ease-out;
+  }
+  @keyframes pulse-error {
+    from { opacity: 0.8; text-shadow: 0 0 10px rgba(244, 67, 56, 0.8); }
+    to   { opacity: 1.0; text-shadow: 0 0 20px rgba(244, 67, 56, 1.0); }
+  }
+  @keyframes typewriter {
+    from { opacity: 0; transform: translateX(-50%) scale(0.9); }
+    to   { opacity: 1; transform: translateX(-50%) scale(1); }
+  }
+
+  /* Panel testowy — istnieje tylko w trybie ?demo=1 */
+  #demoPanel {
+    position: absolute; left: 50%; bottom: max(10px, env(safe-area-inset-bottom, 0px));
+    transform: translateX(-50%); z-index: 2000; display: none; flex-wrap: wrap;
+    gap: 6px; justify-content: center; align-items: center; max-width: 96vw;
+    padding: 8px 10px; border-radius: 12px; background: rgba(8, 12, 24, 0.82);
+    border: 1px solid rgba(255,255,255,0.14); -webkit-app-region: no-drag;
+  }
+  #demoPanel button {
+    min-height: 36px; padding: 6px 12px; border-radius: 8px; cursor: pointer;
+    border: 1px solid rgba(255,255,255,0.2); background: rgba(255,255,255,0.06);
+    color: #e8eefc; font: 13px 'Segoe UI', Tahoma, sans-serif;
+  }
+  #demoPanel button.active { background: rgba(79, 195, 247, 0.28); border-color: #4fc3f7; }
+  #demoPanel label { color: #c6d2ee; font-size: 13px; display: flex; align-items: center; gap: 6px; min-height: 36px; }
+  #demoPanel input[type="range"] { width: 110px; min-height: 36px; }
+</style>
+</head>
+<body>
+<div id="container">
+  <canvas id="canvas"></canvas>
+  <div id="errorText"></div>
+  <div id="successText"></div>
+  <div id="responseText"></div>
+  <div id="demoPanel"></div>
+</div>
+
+<script src="theme-runtime.js"></script>
+<script>
+'use strict';
+/* =====================================================================
+   Rój — zamienny frontend nakładki GLaSSIST (drop-in zamiast
+   frontend/index.html). Ten sam protokół WebSocket, te same teksty,
+   kolory stanów i logika poziomu audio co oryginał. Zero zasobów,
+   jeden canvas 2D. Testy wyglądu: dopisz ?demo=1 do adresu.
+
+   Scena: setki ptaków-cząsteczek (boids: separacja, wyrównanie,
+   spójność) formują falujące wstęgi jak szpaki o zmierzchu, ze
+   smugami ruchu i trzepoczącymi skrzydłami. Bazowy kolor to ciepły
+   zmierzchowy bursztyn, który przechodzi w kolor stanu — tym
+   mocniej, im głośniej mówisz. Każdy ptak ma swój bin FFT: błyska
+   i trzepocze w rytmie widma, a akcent głosu posyła falę przez rój.
+   ===================================================================== */
+
+// ---------- Strojenie (CFG) ----------
+const CFG = {
+  birds: 720,              // liczba ptaków w roju
+  sceneRadius: 0.94,       // promień sceny (ułamek połowy krótszego boku)
+  perception: 0.085,       // promień sąsiedztwa boids (jednostki sceny, 1 = promień)
+  separationDist: 0.030,   // poniżej tej odległości ptaki się odpychają
+  alignK: 1.9,             // siła wyrównania prędkości z sąsiadami
+  cohesionK: 0.9,          // siła spójności (przyciąganie do środka grupy)
+  cohesionVoice: 1.2,      // przyrost spójności z głosem (rój się zagęszcza)
+  separationK: 0.55,       // siła separacji
+  attractorK: 1.5,        // przyciąganie do wędrujących punktów wstęgi
+  flowK: 0.55,             // siła pola przepływu (zawijanie wstęg)
+  minSpeed: 0.16,          // minimalna prędkość ptaka (promienie/s)
+  maxSpeed: 0.44,          // maksymalna prędkość bazowa (promienie/s)
+  speedVoice: 1.15,        // przyrost prędkości z głosem (listening/responding)
+  ringRadius: 0.56,        // promień pierścienia przy processing
+  ballRadius: 0.38,        // promień kuli przy success/update
+  birdSize: 0.017,         // rozmiar ptaka (ułamek promienia sceny)
+  trailSeconds: 0.10,      // długość smugi ruchu (sekundy lotu)
+  accentJump: 0.16,        // skok poziomu uznawany za akcent (fala przez rój)
+  accentCooldownMs: 150,   // minimalny odstęp między falami
+  waveSpeed: 1.15,         // prędkość fali akcentu (promienie/s)
+  glowAlpha: 0.13,         // siła poświaty w kolorze stanu za rojem
+  baseColor: '#ffd9a3',    // zmierzchowy bursztyn ptaków bez zabarwienia stanem
+
+  // Kolory stanów — dokładnie jak w oryginale
+  colors: {
+    hidden:     '#000000',
+    listening:  '#4fc3f7',
+    processing: '#ff9800',
+    responding: '#9c27b0',
+    error:      '#f44336',
+    success:    '#4caf50',
+    connecting: '#ffeb3b',
+    update:     '#00e5ff'
+  },
+  // Bazowe zabarwienie kolorem stanu per stan (0 = czysty bursztyn, 1 = kolor stanu)
+  stateTint: {
+    listening: 0.42, processing: 0.62, responding: 0.55, connecting: 0.35,
+    success: 0.85, update: 0.85, error: 0.92
+  }
+};
+
+// ---------- Stan aplikacji (jak w oryginale) ----------
+let currentState = 'hidden';
+let audioData = [];
+let isAnimating = false;
+let animationFrameId = null;
+let errorMessage = '';
+let successMessage = '';
+let responseTextEnabled = true;
+let currentResponseText = '';
+let responseTextTimeout = null;
+let hiddenSince = null;
+
+const DEMO = new URLSearchParams(window.location.search).get('demo') === '1';
+
+// ---------- Poziom audio — logika 1:1 z oryginału ----------
+let audioBuffer = [];
+const AUDIO_BUFFER_SIZE = 5;
+let audioBaseline = 0.15;
+let audioMax = 0.5;
+let audioHistory = [];
+const HISTORY_SIZE = 100;
+
+function normalizeAudioLevel(rawLevel) {
+  const cappedLevel = Math.min(rawLevel, audioMax);
+  const range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+  if (cappedLevel < audioBaseline) {
+    return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  }
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+
+function processAudioLevel(data) {
+  if (!data || data.length === 0) return 0;
+  let avgLevel = 0, count = 0;
+  const relevantRange = Math.min(data.length, 20);
+  for (let i = 0; i < relevantRange; i++) {
+    const weight = (relevantRange - i) / relevantRange;
+    avgLevel += data[i] * weight;
+    count += weight;
+  }
+  if (count <= 0) return 0;
+  const rawLevel = avgLevel / count;
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+  if (audioHistory.length > 10) {
+    const sortedHistory = [...audioHistory].sort((a, b) => a - b);
+    const baselineIndex = Math.floor(sortedHistory.length * 0.15);
+    const maxIndex = Math.floor(sortedHistory.length * 0.9);
+    audioBaseline = audioBaseline * 0.9 + sortedHistory[baselineIndex] * 0.1;
+    audioMax = audioMax * 0.9 + sortedHistory[maxIndex] * 0.1;
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+  const normalizedLevel = normalizeAudioLevel(rawLevel);
+  audioBuffer.push(normalizedLevel);
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+  let smoothedLevel = 0;
+  for (let i = 0; i < audioBuffer.length; i++) smoothedLevel += audioBuffer[i];
+  smoothedLevel /= audioBuffer.length;
+  return smoothedLevel;
+}
+
+// ---------- Teksty (jak w oryginale) ----------
+function showErrorText(message) {
+  const el = document.getElementById('errorText');
+  if (el && message) { el.textContent = message; el.style.display = 'block'; }
+}
+function hideErrorText() { document.getElementById('errorText').style.display = 'none'; }
+function showSuccessText(message, color) {
+  const el = document.getElementById('successText');
+  if (el && message) {
+    el.textContent = message;
+    el.style.color = color || '#4caf50';
+    el.style.textShadow = '0 0 10px ' + (color || '#4caf50') + '88';
+    el.style.borderColor = color || '#4caf50';
+    el.style.display = 'block';
+  }
+}
+function hideSuccessText() { document.getElementById('successText').style.display = 'none'; }
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  const el = document.getElementById('responseText');
+  if (responseTextTimeout) clearTimeout(responseTextTimeout);
+  el.textContent = text;
+  el.style.display = 'block';
+  currentResponseText = text;
+}
+function hideResponseText() {
+  const el = document.getElementById('responseText');
+  el.style.display = 'none';
+  currentResponseText = '';
+  if (responseTextTimeout) { clearTimeout(responseTextTimeout); responseTextTimeout = null; }
+}
+
+// ---------- Scena ----------
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, DPR = 1;
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = Math.round(W * DPR);
+  canvas.height = Math.round(H * DPR);
+}
+window.addEventListener('resize', resize);
+resize();
+
+function hexToRgb(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [n >> 16 & 255, n >> 8 & 255, n & 255];
+}
+function rgba(hex, a) {
+  const c = hexToRgb(hex);
+  return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + a + ')';
+}
+const BASE_RGB = hexToRgb(CFG.baseColor);
+function tintRgb(stateHex, k) {
+  const c = hexToRgb(stateHex);
+  return [
+    Math.round(BASE_RGB[0] + (c[0] - BASE_RGB[0]) * k),
+    Math.round(BASE_RGB[1] + (c[1] - BASE_RGB[1]) * k),
+    Math.round(BASE_RGB[2] + (c[2] - BASE_RGB[2]) * k)
+  ];
+}
+
+// ---------- Ptaki ----------
+// Pozycje i prędkości w jednostkach sceny: środek (0,0), promień sceny = 1.
+const birds = [];
+function scatterBirds() {
+  // Rozproszenie po pierścieniu przy krawędzi — punkt startu zbierania się roju
+  for (const b of birds) {
+    const a = Math.random() * Math.PI * 2;
+    const r = 0.72 + Math.random() * 0.26;
+    b.x = Math.cos(a) * r;
+    b.y = Math.sin(a) * r;
+    const va = a + Math.PI / 2 + (Math.random() - 0.5) * 1.2; // głównie stycznie
+    const sp = CFG.minSpeed + Math.random() * 0.14;
+    b.vx = Math.cos(va) * sp;
+    b.vy = Math.sin(va) * sp;
+    b.glint = 0;
+  }
+}
+for (let i = 0; i < CFG.birds; i++) {
+  birds.push({
+    x: 0, y: 0, vx: 0, vy: 0,
+    depth: 0.55 + Math.random() * 0.75,          // głębia: rozmiar, jasność, prędkość
+    bin: Math.floor(Math.random() * 32),          // własny bin FFT
+    phase: Math.random() * Math.PI * 2,           // faza trzepotania
+    flapRate: 9 + Math.random() * 7,              // częstość trzepotania [rad/s]
+    group: i % 3,                                 // do którego punktu wstęgi ciąży
+    ballR: Math.cbrt(Math.random()) * CFG.ballRadius, // miejsce w kuli (success/update)
+    glint: 0                                      // błysk po fali akcentu (gaśnie)
+  });
+}
+scatterBirds();
+
+// Wagi kształtów roju — płynnie przechodzą między stanami.
+// ribbon: wstęgi za wędrującymi punktami; ring: pierścień (processing);
+// ball: kula (success/update); scatter: rozproszenie (error);
+// gather: zbieranie się ze środka (connecting).
+const shape = { ribbon: 1, ring: 0, ball: 0, scatter: 0, gather: 0 };
+const SHAPE_BY_STATE = {
+  listening:  { ribbon: 1, ring: 0, ball: 0, scatter: 0, gather: 0 },
+  responding: { ribbon: 1, ring: 0, ball: 0, scatter: 0, gather: 0 },
+  processing: { ribbon: 0, ring: 1, ball: 0, scatter: 0, gather: 0 },
+  success:    { ribbon: 0, ring: 0, ball: 1, scatter: 0, gather: 0 },
+  update:     { ribbon: 0, ring: 0, ball: 1, scatter: 0, gather: 0 },
+  error:      { ribbon: 0, ring: 0, ball: 0, scatter: 1, gather: 0 },
+  connecting: { ribbon: 0.55, ring: 0, ball: 0, scatter: 0, gather: 0.8 }
+};
+
+let sceneAlpha = 0;
+let stateEnteredAt = 0;
+let prevLevel = 0;
+let lastAccentAt = 0;
+let flash = 0;
+let pulseScale = 1;        // responding: kształt roju pulsuje z głosem
+const waves = [];          // fale akcentu: {x, y, r} w jednostkach sceny
+let centroidX = 0, centroidY = 0;
+
+// Punkty wstęgi: trzy wędrujące atraktory na złożonych orbitach —
+// rój ciągnie się za nimi i zawija we wstęgi jak szpaki.
+function attractors(t, scale) {
+  return [
+    [Math.sin(t * 0.31) * 0.52 * scale, Math.sin(t * 0.47 + 1.3) * 0.34 * scale],
+    [Math.sin(t * 0.23 + 2.6) * 0.58 * scale, Math.cos(t * 0.39 + 0.4) * 0.38 * scale],
+    [Math.cos(t * 0.27 + 4.4) * 0.46 * scale, Math.sin(t * 0.53 + 3.1) * 0.30 * scale]
+  ];
+}
+
+// Pole przepływu: wiry z sumy sinusów — zawija wstęgi w fale i zakręty
+function flowAt(x, y, t) {
+  const a = Math.sin(x * 2.3 + t * 0.42) + Math.cos(y * 2.9 - t * 0.33)
+          + Math.sin((x + y) * 1.7 + t * 0.21);
+  return [Math.cos(a * 1.35), Math.sin(a * 1.35)];
+}
+
+// Siatka przestrzenna do szybkiego szukania sąsiadów (boids)
+const CELL = CFG.perception;
+const grid = new Map();
+function rebuildGrid() {
+  grid.clear();
+  for (let i = 0; i < birds.length; i++) {
+    const b = birds[i];
+    const key = Math.floor((b.x + 1.2) / CELL) * 64 + Math.floor((b.y + 1.2) / CELL);
+    let cell = grid.get(key);
+    if (!cell) { cell = []; grid.set(key, cell); }
+    cell.push(i);
+  }
+}
+
+function stepFlock(dt, t, voice, brightness) {
+  // Płynne przejście wag kształtu do celu dla bieżącego stanu
+  const target = SHAPE_BY_STATE[currentState] || SHAPE_BY_STATE.listening;
+  const blendRate = currentState === 'error' ? 5.0 : 1.7;
+  const blend = 1 - Math.exp(-blendRate * dt);
+  for (const k in shape) shape[k] += (target[k] - shape[k]) * blend;
+
+  // responding: kształt pulsuje z głosem; listening: lekko się kurczy przy głośnym
+  const pulseTarget = currentState === 'responding' ? 0.85 + voice * 0.35
+                    : currentState === 'listening' ? 1.02 - voice * 0.10 : 1;
+  pulseScale += (pulseTarget - pulseScale) * (1 - Math.exp(-6 * dt));
+
+  const attrs = attractors(t, pulseScale);
+  const gatherRamp = currentState === 'connecting'
+    ? Math.min(1, (t - stateEnteredAt) / 2.6) : 1; // connecting: zbieranie narasta
+  const cohesionK = CFG.cohesionK * (1 + voice * CFG.cohesionVoice);
+  const speedMul = (0.72 + voice * CFG.speedVoice) * (0.75 + brightness * 0.35);
+  const maxSpeed = CFG.maxSpeed * speedMul;
+  const minSpeed = CFG.minSpeed * (0.8 + voice * 0.5);
+  const perc2 = CFG.perception * CFG.perception;
+  const sep2 = CFG.separationDist * CFG.separationDist;
+
+  rebuildGrid();
+  let sumX = 0, sumY = 0;
+
+  for (let i = 0; i < birds.length; i++) {
+    const b = birds[i];
+    sumX += b.x; sumY += b.y;
+
+    // --- Boids: sąsiedzi z siatki 3x3 ---
+    let n = 0, avgVx = 0, avgVy = 0, avgX = 0, avgY = 0, sepX = 0, sepY = 0;
+    const gx = Math.floor((b.x + 1.2) / CELL), gy = Math.floor((b.y + 1.2) / CELL);
+    for (let cx = gx - 1; cx <= gx + 1; cx++) {
+      for (let cy = gy - 1; cy <= gy + 1; cy++) {
+        const cell = grid.get(cx * 64 + cy);
+        if (!cell) continue;
+        for (let j = 0; j < cell.length; j++) {
+          if (cell[j] === i) continue;
+          const o = birds[cell[j]];
+          const dx = b.x - o.x, dy = b.y - o.y;
+          const d2 = dx * dx + dy * dy;
+          if (d2 > perc2 || d2 === 0) continue;
+          n++;
+          avgVx += o.vx; avgVy += o.vy; avgX += o.x; avgY += o.y;
+          if (d2 < sep2) { sepX += dx / d2; sepY += dy / d2; }
+        }
+      }
+    }
+
+    let ax = 0, ay = 0;
+    if (n > 0) {
+      avgVx /= n; avgVy /= n; avgX /= n; avgY /= n;
+      const boidWeight = 1 - shape.ball * 0.8 - shape.scatter * 0.7;
+      ax += (avgVx - b.vx) * CFG.alignK * boidWeight;
+      ay += (avgVy - b.vy) * CFG.alignK * boidWeight;
+      ax += (avgX - b.x) * cohesionK * boidWeight;
+      ay += (avgY - b.y) * cohesionK * boidWeight;
+      const sepLen = Math.hypot(sepX, sepY);
+      if (sepLen > 0) {
+        const sepForce = Math.min(sepLen, 40) * CFG.separationK * 0.02 * (1 - shape.ball * 0.6);
+        ax += (sepX / sepLen) * sepForce;
+        ay += (sepY / sepLen) * sepForce;
+      }
+    }
+
+    const r = Math.hypot(b.x, b.y) || 0.0001;
+    const ux = b.x / r, uy = b.y / r;       // kierunek od środka
+    const tx = -uy, ty = ux;                 // styczna (obrót przeciwnie do wskazówek)
+
+    // --- Wstęgi: atraktor grupy + pole przepływu ---
+    if (shape.ribbon > 0.01) {
+      const a = attrs[b.group];
+      ax += (a[0] - b.x) * CFG.attractorK * shape.ribbon;
+      ay += (a[1] - b.y) * CFG.attractorK * shape.ribbon;
+      const f = flowAt(b.x, b.y, t);
+      ax += f[0] * CFG.flowK * shape.ribbon - b.x * 0.35 * shape.ribbon;
+      ay += f[1] * CFG.flowK * shape.ribbon - b.y * 0.35 * shape.ribbon;
+    }
+
+    // --- Pierścień (processing): sprężyna promieniowa + ruch styczny ---
+    if (shape.ring > 0.01) {
+      const ringR = CFG.ringRadius * (1 + Math.sin(t * 2.0) * 0.045); // wolny puls
+      ax += ux * (ringR - r) * 4.5 * shape.ring + tx * 0.85 * shape.ring;
+      ay += uy * (ringR - r) * 4.5 * shape.ring + ty * 0.85 * shape.ring;
+    }
+
+    // --- Kula (success/update): sprężyna na własną powłokę + powolny obrót ---
+    if (shape.ball > 0.01) {
+      ax += ux * (b.ballR - r) * 7.0 * shape.ball + tx * 0.38 * shape.ball;
+      ay += uy * (b.ballR - r) * 7.0 * shape.ball + ty * 0.38 * shape.ball;
+      ax -= b.vx * 1.1 * shape.ball;  // tłumienie, żeby kula się ustabilizowała
+      ay -= b.vy * 1.1 * shape.ball;
+    }
+
+    // --- Rozproszenie (error): ucieczka od środka + chaos ---
+    if (shape.scatter > 0.01) {
+      ax += (ux * 0.9 + (Math.random() - 0.5) * 5) * shape.scatter;
+      ay += (uy * 0.9 + (Math.random() - 0.5) * 5) * shape.scatter;
+    }
+
+    // --- Zbieranie (connecting): słaba sprężyna do środka, narastająca ---
+    if (shape.gather > 0.01) {
+      ax += -b.x * 0.38 * shape.gather * gatherRamp + tx * 0.22 * shape.gather;
+      ay += -b.y * 0.38 * shape.gather * gatherRamp + ty * 0.22 * shape.gather;
+    }
+
+    // --- Fale akcentu: impuls i błysk na froncie fali ---
+    for (const w of waves) {
+      const dx = b.x - w.x, dy = b.y - w.y;
+      const d = Math.hypot(dx, dy) || 0.0001;
+      const front = Math.abs(d - w.r);
+      if (front < 0.09) {
+        const strength = (1 - front / 0.09);
+        ax += (dx / d) * strength * 1.6;
+        ay += (dy / d) * strength * 1.6;
+        b.glint = Math.max(b.glint, strength);
+      }
+    }
+
+    // --- Miękka granica sceny ---
+    if (r > 0.86) {
+      ax -= ux * (r - 0.86) * 20;
+      ay -= uy * (r - 0.86) * 20;
+    }
+
+    // Całkowanie prędkości z ograniczeniem szybkości
+    b.vx += ax * dt;
+    b.vy += ay * dt;
+    const sp = Math.hypot(b.vx, b.vy) || 0.0001;
+    const limitMax = maxSpeed * (0.75 + b.depth * 0.35);
+    const limitMin = minSpeed * (currentState === 'success' || currentState === 'update' ? 0.35 : 1);
+    if (sp > limitMax) { b.vx *= limitMax / sp; b.vy *= limitMax / sp; }
+    else if (sp < limitMin) { b.vx *= limitMin / sp; b.vy *= limitMin / sp; }
+
+    b.x += b.vx * dt;
+    b.y += b.vy * dt;
+    b.glint = Math.max(0, b.glint - dt * 2.4);
+  }
+
+  centroidX = sumX / birds.length;
+  centroidY = sumY / birds.length;
+
+  // Fale rosną i znikają po wyjściu poza scenę
+  for (let i = waves.length - 1; i >= 0; i--) {
+    waves[i].r += CFG.waveSpeed * dt;
+    if (waves[i].r > 1.6) waves.splice(i, 1);
+  }
+}
+
+let lastFrameAt = performance.now();
+
+function draw() {
+  const now = performance.now();
+  const dt = Math.min(0.05, (now - lastFrameAt) / 1000);
+  lastFrameAt = now;
+  const t = now * 0.001;
+
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  if (currentState === 'hidden') return;
+
+  // Poziom audio i parametry per stan — jak w oryginale
+  const level = (GLaSSISTOverlay.level ?? processAudioLevel(audioData));
+  let brightness, voice = 0;
+  switch (currentState) {
+    case 'listening':  voice = level; brightness = 0.55 + level * 0.45; break;
+    case 'responding': voice = level; brightness = 0.55 + level * 0.45; break;
+    case 'processing': brightness = 0.6 + 0.4 * Math.sin(t * 2.0); break;
+    case 'error':      brightness = 0.6 + 0.4 * Math.sin(t * 6.0); break;
+    case 'connecting': brightness = 0.6 + 0.4 * Math.sin(t * 1.0); break;
+    case 'success':    brightness = 0.7 + 0.8 * 0.3; break;
+    case 'update':     brightness = 0.6 + 0.4 * Math.sin(t * 4.5); break;
+    default:           brightness = 0.7;
+  }
+  const dim = currentState === 'connecting' ? 0.55 : 1;
+
+  // Akcent głosu: fala przez rój (listening/responding)
+  if ((currentState === 'listening' || currentState === 'responding') &&
+      level - prevLevel > CFG.accentJump && now - lastAccentAt > CFG.accentCooldownMs) {
+    waves.push({ x: centroidX, y: centroidY, r: 0.02 });
+    if (waves.length > 4) waves.shift();
+    lastAccentAt = now;
+  }
+  prevLevel = level;
+  flash = Math.max(0, flash - dt * 1.6);
+  sceneAlpha = Math.min(1, sceneAlpha + dt * 2.6);
+
+  stepFlock(dt, t, voice, brightness);
+
+  const cx0 = W / 2, cy0 = H / 2;
+  const half = Math.min(W, H) / 2;
+  const unit = half / 250;
+  const R = half * CFG.sceneRadius;
+  const color = CFG.colors[currentState] || CFG.colors.listening;
+
+  // error: scena drży
+  const shake = currentState === 'error' ? Math.sin(t * 31) * 2.2 * unit : 0;
+  const cx = cx0 + shake, cy = cy0 + shake * 0.6;
+
+  ctx.save();
+  ctx.globalAlpha = sceneAlpha;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  // Poświata w kolorze stanu za rojem, podąża za środkiem ciężkości
+  const glowX = cx + centroidX * R * 0.7, glowY = cy + centroidY * R * 0.7;
+  const glowR = half * 1.05;
+  const glow = ctx.createRadialGradient(glowX, glowY, 0, glowX, glowY, glowR);
+  glow.addColorStop(0, rgba(color, CFG.glowAlpha * brightness * dim + flash * 0.22));
+  glow.addColorStop(1, rgba(color, 0));
+  ctx.fillStyle = glow;
+  ctx.fillRect(glowX - glowR, glowY - glowR, glowR * 2, glowR * 2);
+
+  // Ptaki rysujemy partiami o wspólnym (skwantyzowanym) kolorze, alfie
+  // i grubości linii — setki ptaków, kilkadziesiąt wywołań stroke.
+  const baseTint = CFG.stateTint[currentState] !== undefined ? CFG.stateTint[currentState] : 0.5;
+  const streaks = new Map();  // smugi ruchu
+  const bodies = new Map();   // skrzydła + tułów
+  const palette = [];         // 16 stopni zabarwienia kolorem stanu
+  for (let i = 0; i <= 15; i++) {
+    const rgb = tintRgb(color, i / 15);
+    palette.push('rgb(' + rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ')');
+  }
+  const styleCache = new Map();
+  const addSeg = (map, key, style, x1, y1, x2, y2) => {
+    let bucket = map.get(key);
+    if (!bucket) { bucket = { style: style, segs: [] }; map.set(key, bucket); }
+    bucket.segs.push(x1, y1, x2, y2);
+  };
+
+  for (const b of birds) {
+    const px = cx + b.x * R, py = cy + b.y * R;
+    const sp = Math.hypot(b.vx, b.vy) || 0.0001;
+    const ux = b.vx / sp, uy = b.vy / sp;      // kierunek lotu
+    const nx = -uy, ny = ux;                    // prostopadła (skrzydła)
+
+    // Zabarwienie: baza stanu + głos + błysk fali + własny bin FFT
+    const binVal = audioData.length > b.bin ? audioData[b.bin] : 0;
+    const binGlow = (currentState === 'listening' || currentState === 'responding')
+      ? binVal * 0.30 : binVal * 0.08;
+    const tint = Math.max(0, Math.min(1,
+      baseTint + voice * 0.38 + b.glint * 0.55 + binGlow + flash * 0.5));
+    const alpha = Math.max(0.06, Math.min(1,
+      (0.34 + b.depth * 0.42) * brightness * dim + b.glint * 0.45 + flash * 0.3));
+    const size = CFG.birdSize * R * b.depth * (1 + b.glint * 0.35);
+
+    const tintIdx = Math.round(tint * 15);
+    const alphaIdx = Math.round(alpha * 7);
+    const widthIdx = Math.max(0, Math.min(7, Math.round(size * 0.55)));
+    const key = (tintIdx << 6) | (alphaIdx << 3) | widthIdx;
+    let style = styleCache.get(key);
+    if (!style) {
+      style = { color: palette[tintIdx], alpha: alphaIdx / 7, width: Math.max(0.7, widthIdx) };
+      styleCache.set(key, style);
+    }
+
+    // Smuga ruchu: od pozycji sprzed trailSeconds do bieżącej
+    addSeg(streaks, key, style,
+      px - b.vx * CFG.trailSeconds * R, py - b.vy * CFG.trailSeconds * R, px, py);
+
+    // Skrzydła: dwa odcinki od tułowia, trzepoczą z binem FFT
+    const flap = Math.sin(t * b.flapRate * (1 + binVal * 0.9) + b.phase);
+    const wingSpan = size * (0.85 + 0.45 * flap);
+    const wingBack = size * (0.55 - 0.30 * flap);
+    const tipLx = px + nx * wingSpan - ux * wingBack;
+    const tipLy = py + ny * wingSpan - uy * wingBack;
+    const tipRx = px - nx * wingSpan - ux * wingBack;
+    const tipRy = py - ny * wingSpan - uy * wingBack;
+    addSeg(bodies, key, style, tipLx, tipLy, px, py);
+    addSeg(bodies, key, style, px, py, tipRx, tipRy);
+    // Tułów: krótki odcinek wzdłuż lotu
+    addSeg(bodies, key, style,
+      px - ux * size * 0.8, py - uy * size * 0.8,
+      px + ux * size * 0.9, py + uy * size * 0.9);
+  }
+
+  const drawBuckets = (map, alphaMul, widthMul) => {
+    for (const bucket of map.values()) {
+      ctx.strokeStyle = bucket.style.color;
+      ctx.globalAlpha = sceneAlpha * bucket.style.alpha * alphaMul;
+      ctx.lineWidth = bucket.style.width * widthMul;
+      ctx.beginPath();
+      const s = bucket.segs;
+      for (let i = 0; i < s.length; i += 4) {
+        ctx.moveTo(s[i], s[i + 1]);
+        ctx.lineTo(s[i + 2], s[i + 3]);
+      }
+      ctx.stroke();
+    }
+  };
+  drawBuckets(streaks, 0.32, 1.5);   // smugi: jaśniejsze tło ruchu, półprzezroczyste
+  drawBuckets(bodies, 1, 1);
+
+  // Rozbłysk kuli przy success/update: miękki krąg w kolorze stanu
+  if (flash > 0.02) {
+    const fr = CFG.ballRadius * R * (1.6 - flash * 0.6);
+    const fg = ctx.createRadialGradient(cx, cy, 0, cx, cy, fr);
+    fg.addColorStop(0, rgba(color, flash * 0.35));
+    fg.addColorStop(1, rgba(color, 0));
+    ctx.globalAlpha = sceneAlpha;
+    ctx.fillStyle = fg;
+    ctx.fillRect(cx - fr, cy - fr, fr * 2, fr * 2);
+  }
+
+  ctx.restore();
+}
+
+// ---------- Pętla animacji (start/stop jak w oryginale) ----------
+function animate() {
+  if (!isAnimating) return;
+  // Linux/WebKitGTK: po 'hidden' jeszcze ~1,5 s przezroczystych klatek,
+  // żeby wyczyszczona klatka zdążyła się zaprezentować.
+  if (hiddenSince !== null) {
+    if (currentState !== 'hidden') {
+      hiddenSince = null;
+    } else if (performance.now() - hiddenSince > 1500) {
+      hiddenSince = null;
+      isAnimating = false;
+      animationFrameId = null;
+      draw();
+      return;
+    }
+  }
+  animationFrameId = requestAnimationFrame(animate);
+  draw();
+}
+
+function startAnimation() {
+  if (isAnimating) return;
+  isAnimating = true;
+  lastFrameAt = performance.now();
+  animate();
+}
+
+function stopAnimation() {
+  if (!isAnimating) return;
+  hideErrorText();
+  hideSuccessText();
+  if (navigator.userAgent.includes('Linux')) {
+    hiddenSince = performance.now();
+    return;
+  }
+  isAnimating = false;
+  if (animationFrameId) { cancelAnimationFrame(animationFrameId); animationFrameId = null; }
+  draw(); // jedna przezroczysta klatka
+}
+
+// ---------- Zmiana stanu ----------
+function changeState(newState, data) {
+  data = data || {};
+  if (!CFG.colors[newState]) newState = 'hidden';
+
+  // Komunikaty aktualizuj także przy tym samym stanie
+  if (newState === 'error' && data.errorMessage) errorMessage = data.errorMessage;
+  if ((newState === 'success' || newState === 'connecting' || newState === 'update') && data.successMessage) {
+    successMessage = data.successMessage;
+  }
+  if (currentState === newState) {
+    if (newState === 'error') showErrorText(errorMessage);
+    else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+    else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+    else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+    return;
+  }
+
+  hideErrorText();
+  hideSuccessText();
+  if (newState === 'hidden') hideResponseText();
+  audioBuffer = []; // reset bufora wygładzania jak w oryginale
+
+  const wasHidden = currentState === 'hidden';
+  currentState = newState;
+  stateEnteredAt = performance.now() * 0.001;
+  if (wasHidden && newState !== 'hidden') {
+    sceneAlpha = 0;
+    scatterBirds(); // rój wlatuje z rozproszenia przy krawędzi
+  }
+  if (newState === 'success' || newState === 'update') flash = 1;
+  if (newState === 'error') {
+    // Impuls rozproszenia od środka ciężkości roju
+    for (const b of birds) {
+      const dx = b.x - centroidX, dy = b.y - centroidY;
+      const d = Math.hypot(dx, dy) || 0.0001;
+      b.vx += (dx / d) * 0.38;
+      b.vy += (dy / d) * 0.38;
+    }
+  }
+
+  if (DEMO) markDemoActive();
+  if (newState === 'hidden') { stopAnimation(); return; }
+
+  if (newState === 'error') showErrorText(errorMessage);
+  else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+  else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+  else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+
+  startAnimation();
+}
+
+// ---------- WebSocket (protokół GLaSSIST) ----------
+function initWebSocket() {
+  GLaSSISTOverlay.fitArtwork(0.7);
+  GLaSSISTOverlay.connect(packet => {
+    if (packet.type === 'state_change' && packet.state !== 'responding') hideResponseText();
+    handleWebSocketMessage(packet);
+  }, () => currentState);
+}
+
+function handleWebSocketMessage(data) {
+  switch (data.type) {
+    case 'state_change': changeState(data.state, data); break;
+    case 'audio_data': audioData = data.fft || []; break;
+    case 'response_text': if (responseTextEnabled) showResponseText(data.text); break;
+    case 'pong': break;
+    default: console.log('Unknown message:', data);
+  }
+}
+
+
+
+// ---------- Tryb demo (?demo=1): panel testowy, bez WebSocketa ----------
+let markDemoActive = function () {};
+function initDemo() {
+  document.body.classList.add('demo');
+  const panel = document.getElementById('demoPanel');
+  panel.style.display = 'flex';
+  const demoMessages = {
+    error: { errorMessage: 'Nie udało się połączyć z asystentem' },
+    success: { successMessage: 'Połączenie udane' },
+    connecting: { successMessage: 'Łączenie…' },
+    update: { successMessage: 'Dostępna nowa wersja' }
+  };
+  const buttons = {};
+  ['hidden', 'listening', 'processing', 'responding', 'connecting', 'success', 'error', 'update']
+    .forEach(state => {
+      const b = document.createElement('button');
+      b.textContent = state;
+      b.addEventListener('click', () => {
+        changeState(state, demoMessages[state] || {});
+        if (state === 'responding') showResponseText('To jest przykładowa odpowiedź asystenta.');
+      });
+      buttons[state] = b;
+      panel.appendChild(b);
+    });
+  markDemoActive = function () {
+    Object.keys(buttons).forEach(s => buttons[s].classList.toggle('active', s === currentState));
+  };
+
+  const label = document.createElement('label');
+  label.textContent = 'głos';
+  const slider = document.createElement('input');
+  slider.type = 'range'; slider.min = '0'; slider.max = '1'; slider.step = '0.01'; slider.value = '0.45';
+  label.appendChild(slider);
+  panel.appendChild(label);
+
+  const autoLabel = document.createElement('label');
+  const auto = document.createElement('input');
+  auto.type = 'checkbox'; auto.checked = true;
+  autoLabel.appendChild(auto);
+  autoLabel.appendChild(document.createTextNode('symulacja'));
+  panel.appendChild(autoLabel);
+
+  // Sztuczne widmo FFT (32 biny) o poziomie ze suwaka / symulacji mowy
+  setInterval(() => {
+    let lvl = parseFloat(slider.value);
+    if (auto.checked) {
+      const t = performance.now() * 0.001;
+      lvl = Math.max(0, Math.min(1,
+        0.45 + 0.35 * Math.sin(t * 2.7) * Math.sin(t * 0.9 + 1.3) +
+        (Math.random() - 0.5) * 0.25));
+      slider.value = lvl.toFixed(2);
+    }
+    const fft = [];
+    for (let i = 0; i < 32; i++) {
+      const shape = Math.exp(-i / 9);
+      fft.push(Math.max(0, Math.min(1, lvl * shape * (0.75 + Math.random() * 0.5))));
+    }
+    audioData = fft;
+  }, 50);
+
+  changeState('listening', {});
+  markDemoActive();
+}
+
+window.addEventListener('load', function () {
+  if (DEMO) {
+    initDemo();
+  } else {
+    initWebSocket();
+  }
+});
+</script>
+</body>
+</html>

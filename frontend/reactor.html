@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>Reactor — GLaSSIST</title>
+<link rel="stylesheet" href="theme-edge-fade.css" />
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { background:transparent; overflow:hidden; height:100%; }
+  body { -webkit-app-region: drag; font-family:'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+  #container { width:100vw; height:100vh; position:relative; background:transparent; }
+  #canvas { display:block; width:100%; height:100%; background:transparent; }
+
+  #errorText, #successText {
+    position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+    font-size:14px; font-weight:bold; text-align:center; pointer-events:none;
+    z-index:1000; display:none; max-width:280px; line-height:1.4;
+    background:rgba(0,0,0,.7); padding:10px 15px; border-radius:8px;
+  }
+  #errorText { color:#f44336; border:1px solid #f44336;
+    text-shadow:0 0 10px rgba(244,67,54,.8); animation:pulse-error .7s infinite alternate ease-in-out; }
+  #successText { color:#4caf50; border:1px solid #4caf50; text-shadow:0 0 10px rgba(76,175,80,.8); }
+  #responseText {
+    position:absolute; bottom:20%; left:50%; transform:translateX(-50%);
+    color:#2196f3; font-size:16px; font-weight:500; text-align:center;
+    text-shadow:0 0 10px rgba(33,150,243,.8); pointer-events:none; z-index:1000;
+    display:none; max-width:80%; line-height:1.5; background:rgba(0,0,0,.8);
+    padding:15px 20px; border-radius:12px; border:1px solid #2196f3;
+    animation:typewriter .8s ease-out;
+  }
+  @keyframes pulse-error { from{opacity:.8} to{opacity:1} }
+  @keyframes typewriter { from{opacity:0; transform:translateX(-50%) scale(.9)}
+                          to{opacity:1; transform:translateX(-50%) scale(1)} }
+
+  #demo { position:fixed; left:10px; bottom:10px; z-index:2000; display:none;
+    gap:6px; flex-wrap:wrap; max-width:92vw; -webkit-app-region:no-drag; }
+  #demo button { min-height:36px; padding:6px 12px; border-radius:8px; cursor:pointer;
+    border:1px solid rgba(255,255,255,.35); background:rgba(10,10,14,.85); color:#eee; font-size:13px; }
+  #demo button.on { border-color:#fff; background:rgba(60,60,80,.9); }
+</style>
+</head>
+<body>
+<div id="container">
+  <canvas id="canvas"></canvas>
+  <div id="errorText"></div>
+  <div id="successText"></div>
+  <div id="responseText"></div>
+</div>
+<div id="demo"></div>
+
+<script src="theme-runtime.js"></script>
+<script>
+'use strict';
+/* Motyw Iron Man (reaktor łukowy) dla GLaSSIST — zamienny frontend na
+   protokół animation_server.py. WebSocket ws://localhost:8765 (port z hasha
+   #animation_port), komunikaty state_change / audio_data (FFT, 32 biny) /
+   response_text; klient wysyła ready, ping co 30 s, klik przy hidden =
+   activate_voice_command. Kolory stanów, teksty i normalizacja poziomu
+   identyczne jak w oryginale. Podgląd bez serwera: dopisz ?demo=1. */
+
+const CFG = {
+  reactorR: 0.34,     // promień obudowy jako ułamek min(szerokość, wysokość)
+  segments: 10,       // segmenty cewek wokół rdzenia
+  powerUp: 0.35,      // czas zapłonu segmentów po wejściu w stan [s]
+};
+
+const stateColors = {
+  hidden:'#000000', listening:'#4fc3f7', processing:'#ff9800',
+  responding:'#9c27b0', error:'#f44336', success:'#4caf50',
+  connecting:'#ffeb3b', update:'#00e5ff'
+};
+
+let currentState = 'hidden', audioData = [];
+let errorMessage = '', successMessage = '', responseTextEnabled = true;
+let isAnimating = false, animationFrameId = null, hiddenSince = null;
+
+/* --- normalizacja poziomu: identyczna jak w oryginalnym frontendzie --- */
+let audioBuffer = [], audioHistory = [];
+const AUDIO_BUFFER_SIZE = 5, HISTORY_SIZE = 100;
+let audioBaseline = 0.15, audioMax = 0.5;
+
+function normalizeAudioLevel(rawLevel) {
+  const cappedLevel = Math.min(rawLevel, audioMax);
+  const range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+  if (cappedLevel < audioBaseline) return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+function processAudioLevel(data) {
+  if (!data || data.length === 0) return 0;
+  let avgLevel = 0, count = 0;
+  const relevantRange = Math.min(data.length, 20);
+  for (let i = 0; i < relevantRange; i++) {
+    const weight = (relevantRange - i) / relevantRange;
+    avgLevel += data[i] * weight; count += weight;
+  }
+  if (count <= 0) return 0;
+  const rawLevel = avgLevel / count;
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+  if (audioHistory.length > 10) {
+    const sorted = [...audioHistory].sort((a, b) => a - b);
+    audioBaseline = audioBaseline * 0.9 + sorted[Math.floor(sorted.length * 0.15)] * 0.1;
+    audioMax = audioMax * 0.9 + sorted[Math.floor(sorted.length * 0.9)] * 0.1;
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+  audioBuffer.push(normalizeAudioLevel(rawLevel));
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+  return audioBuffer.reduce((a, b) => a + b, 0) / audioBuffer.length;
+}
+
+/* --- rysowanie --- */
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, DPR = 1;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = W * DPR; canvas.height = H * DPR;
+}
+window.addEventListener('resize', resize); resize();
+
+function hexRGB(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [n >> 16 & 255, n >> 8 & 255, n & 255];
+}
+const rgba = (hex, a) => { const c = hexRGB(hex); return `rgba(${c[0]},${c[1]},${c[2]},${a})`; };
+// kolor stanu rozjaśniony ku bieli (gorący środek segmentu/rdzenia)
+function hot(hex, a, f) {
+  const c = hexRGB(hex).map(v => Math.round(v + (255 - v) * f));
+  return `rgba(${c[0]},${c[1]},${c[2]},${a})`;
+}
+
+let stateSince = 0, lastT = 0, prevLevel = 0, flash = 0;
+let smoothSeg = new Array(CFG.segments).fill(0);
+let casingAngle = 0; // obudowa obraca się powoli w processing
+let sparks = [];     // iskry: akcenty głosu i zwarcie przy error
+
+function spawnSparks(n, R, speed) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const r = R * (0.55 + Math.random() * 0.4);
+    const v = R * speed * (0.5 + Math.random());
+    sparks.push({
+      x: Math.cos(a) * r, y: Math.sin(a) * r,
+      vx: Math.cos(a) * v + (Math.random() - 0.5) * R * 0.4,
+      vy: Math.sin(a) * v + (Math.random() - 0.5) * R * 0.4,
+      life: 0.25 + Math.random() * 0.45, age: 0
+    });
+  }
+  if (sparks.length > 220) sparks.splice(0, sparks.length - 220);
+}
+
+function segPath(rIn, rOut, a0, a1) {
+  ctx.beginPath();
+  ctx.arc(0, 0, rOut, a0, a1);
+  ctx.arc(0, 0, rIn, a1, a0, true);
+  ctx.closePath();
+}
+
+function draw(t, dt) {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  if (currentState === 'hidden') return;
+
+  const color = stateColors[currentState] || '#4fc3f7';
+  const audioMode = currentState === 'listening' || currentState === 'responding';
+  const level = audioMode ? (GLaSSISTOverlay.level ?? processAudioLevel(audioData))
+              : currentState === 'success' ? 0.8 : 0.35;
+  const pulse = currentState === 'processing' ? 0.6 + 0.4 * Math.sin(t * 2)
+              : currentState === 'error' ? 0.6 + 0.4 * Math.sin(t * 6)
+              : currentState === 'connecting' ? 0.6 + 0.4 * Math.sin(t * 1)
+              : currentState === 'update' ? 0.6 + 0.4 * Math.sin(t * 4.5)
+              : 0.7 + level * 0.3;
+
+  // akcent głosu -> krótki rozbłysk rdzenia i iskry
+  const spike = Math.max(0, level - prevLevel);
+  flash = Math.max(flash * Math.exp(-dt * 7), spike * 1.6);
+  prevLevel = level;
+
+  const age = t - stateSince;
+  const cx = W / 2, cy = H / 2, R = Math.min(W, H) * CFG.reactorR;
+  if (audioMode && spike > 0.07) spawnSparks(Math.round(4 + spike * 40), R, 0.9);
+  if (currentState === 'error' && Math.random() < 0.55) spawnSparks(3, R, 1.5);
+  if (currentState === 'processing') casingAngle += dt * 0.18;
+  const rCase = R, rSegOut = R * 0.80, rSegIn = R * 0.47, rCore = R * 0.40;
+
+  // poświata reaktora na otoczenie
+  const glowR = R * (1.55 + 0.25 * level + flash * 0.3);
+  const glow = ctx.createRadialGradient(cx, cy, R * 0.3, cx, cy, glowR);
+  glow.addColorStop(0, rgba(color, 0.34 * pulse));
+  glow.addColorStop(0.55, rgba(color, 0.12 * pulse));
+  glow.addColorStop(1, rgba(color, 0));
+  ctx.fillStyle = glow;
+  ctx.beginPath(); ctx.arc(cx, cy, glowR, 0, Math.PI * 2); ctx.fill();
+
+  ctx.save();
+  ctx.translate(cx, cy);
+
+  /* obudowa: ciemny metalowy pierścień z nacięciami i śrubami
+     (w processing obraca się powoli wokół segmentów) */
+  ctx.save();
+  ctx.rotate(casingAngle);
+  const casing = ctx.createRadialGradient(0, 0, rSegOut, 0, 0, rCase);
+  casing.addColorStop(0, '#3a3f47'); casing.addColorStop(0.55, '#22262d');
+  casing.addColorStop(0.85, '#14171c'); casing.addColorStop(1, '#2c313a');
+  ctx.fillStyle = casing;
+  ctx.beginPath();
+  ctx.arc(0, 0, rCase, 0, Math.PI * 2);
+  ctx.arc(0, 0, rSegOut + R * 0.015, 0, Math.PI * 2, true);
+  ctx.fill();
+  // krawędzie obudowy łapią światło reaktora
+  ctx.strokeStyle = rgba(color, 0.55 * pulse); ctx.lineWidth = Math.max(1.2, R * 0.008);
+  ctx.beginPath(); ctx.arc(0, 0, rSegOut + R * 0.015, 0, Math.PI * 2); ctx.stroke();
+  ctx.strokeStyle = 'rgba(200,210,225,.35)';
+  ctx.beginPath(); ctx.arc(0, 0, rCase - 0.8, 0, Math.PI * 2); ctx.stroke();
+  // nacięcia wentylacyjne + śruby co segment
+  const step = Math.PI * 2 / CFG.segments;
+  for (let i = 0; i < CFG.segments; i++) {
+    const a = -Math.PI / 2 + i * step;
+    ctx.save(); ctx.rotate(a);
+    ctx.fillStyle = 'rgba(0,0,0,.55)';
+    ctx.beginPath();
+    ctx.roundRect(R * 0.845, -R * 0.016, R * 0.075, R * 0.032, R * 0.014);
+    ctx.fill();
+    ctx.fillStyle = rgba(color, 0.30 * pulse);
+    ctx.beginPath();
+    ctx.roundRect(R * 0.845, R * 0.010, R * 0.075, R * 0.006, R * 0.003);
+    ctx.fill();
+    // śruba na granicy segmentów
+    ctx.rotate(step / 2);
+    const sx = R * 0.905;
+    const screw = ctx.createRadialGradient(sx - R*0.008, -R*0.008, 0, sx, 0, R * 0.030);
+    screw.addColorStop(0, '#8b939f'); screw.addColorStop(1, '#262b33');
+    ctx.fillStyle = screw;
+    ctx.beginPath(); ctx.arc(sx, 0, R * 0.028, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,.7)'; ctx.lineWidth = Math.max(1, R * 0.007);
+    ctx.beginPath();
+    ctx.moveTo(sx - R * 0.018, 0); ctx.lineTo(sx + R * 0.018, 0); ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore(); // koniec obracanej obudowy
+
+  /* wnęka pod segmentami */
+  ctx.fillStyle = '#07090c';
+  ctx.beginPath(); ctx.arc(0, 0, rSegOut + R * 0.015, 0, Math.PI * 2); ctx.fill();
+
+  /* segmenty cewek: jasność z binów FFT / chase / zapłon */
+  const gap = step * 0.16;
+  for (let i = 0; i < CFG.segments; i++) {
+    // widmo: segment i bierze średnią z przypisanych mu binów
+    let binAvg = 0;
+    if (audioData.length) {
+      const from = Math.floor(i * audioData.length / CFG.segments);
+      const to = Math.max(from + 1, Math.floor((i + 1) * audioData.length / CFG.segments));
+      for (let b = from; b < to; b++) binAvg += audioData[b] || 0;
+      binAvg /= (to - from);
+    }
+    let target;
+    if (audioMode) {
+      target = 0.30 + Math.min(0.85, binAvg * 1.7) * (0.45 + level * 0.75);
+    } else if (currentState === 'processing' || currentState === 'update') {
+      const speed = currentState === 'update' ? 3.2 : 1.6; // obroty/s pogoni
+      const head = ((t * speed) % 1) * CFG.segments;
+      let d = Math.abs(i - head); d = Math.min(d, CFG.segments - d);
+      target = 0.22 + Math.max(0, 1 - d / 2.6) * 0.95 * pulse;
+    } else if (currentState === 'connecting') {
+      // segmenty zapalają się po kolei, w kółko, aż do połączenia
+      const lit = ((age * 2.2) % (CFG.segments + 3));
+      target = i < lit ? 0.55 : 0.12; // przygaszone, dopiero się rozgrzewa
+    } else if (currentState === 'error') {
+      // niestabilne zasilanie: losowe przygasania segmentów
+      const flick = Math.sin(t * 31 + i * 17.3) * Math.sin(t * 13.7 + i * 5.1);
+      target = (flick > 0.55 ? 0.10 : 0.75) * pulse;
+    } else { // success: pełna moc
+      target = 1.0;
+    }
+    // zapłon po wejściu w stan: segmenty wstają jeden po drugim
+    const ignite = Math.min(1, Math.max(0, (age - i * CFG.powerUp / CFG.segments) * 9));
+    target *= ignite;
+    smoothSeg[i] += (target - smoothSeg[i]) * Math.min(1, dt * 16);
+    const b = Math.max(0, Math.min(1.15, smoothSeg[i]));
+
+    const a0 = -Math.PI / 2 + i * step + gap / 2;
+    const a1 = -Math.PI / 2 + (i + 1) * step - gap / 2;
+    // korpus segmentu (zgaszony metal)
+    segPath(rSegIn, rSegOut, a0, a1);
+    ctx.fillStyle = '#181d24'; ctx.fill();
+    if (b > 0.02) {
+      ctx.save();
+      ctx.shadowColor = rgba(color, 0.9);
+      ctx.shadowBlur = R * 0.09 * b;
+      segPath(rSegIn + R * 0.012, rSegOut - R * 0.012, a0 + 0.012, a1 - 0.012);
+      const segGrad = ctx.createRadialGradient(0, 0, rSegIn, 0, 0, rSegOut);
+      segGrad.addColorStop(0, hot(color, Math.min(1, b), 0.75));
+      segGrad.addColorStop(0.55, hot(color, Math.min(1, b * 0.95), 0.35));
+      segGrad.addColorStop(1, rgba(color, Math.min(1, b * 0.8)));
+      ctx.fillStyle = segGrad; ctx.fill();
+      ctx.restore();
+      // cienkie linie uzwojenia na segmencie
+      ctx.strokeStyle = `rgba(10,14,20,${0.35 * b})`;
+      ctx.lineWidth = Math.max(1, R * 0.006);
+      for (const f of [0.35, 0.55, 0.75]) {
+        ctx.beginPath();
+        ctx.arc(0, 0, rSegIn + (rSegOut - rSegIn) * f, a0 + 0.02, a1 - 0.02);
+        ctx.stroke();
+      }
+    }
+  }
+
+  /* pierścień wewnętrzny między segmentami a rdzeniem */
+  ctx.strokeStyle = '#39404b'; ctx.lineWidth = R * 0.035;
+  ctx.beginPath(); ctx.arc(0, 0, rCore + R * 0.028, 0, Math.PI * 2); ctx.stroke();
+  ctx.strokeStyle = rgba(color, 0.75 * pulse); ctx.lineWidth = Math.max(1.2, R * 0.009);
+  ctx.beginPath(); ctx.arc(0, 0, rCore + R * 0.048, 0, Math.PI * 2); ctx.stroke();
+
+  /* rdzeń: biały środek w kolorze stanu, rośnie z głosem */
+  const corePulse = currentState === 'error'
+    ? pulse * (Math.sin(t * 27) > 0.7 ? 0.35 : 1) : pulse;
+  const coreR = rCore * (0.92 + 0.10 * level + flash * 0.08);
+  ctx.save();
+  ctx.shadowColor = rgba(color, 0.95);
+  ctx.shadowBlur = R * 0.22 * corePulse;
+  const core = ctx.createRadialGradient(0, 0, 0, 0, 0, coreR);
+  core.addColorStop(0, `rgba(255,255,255,${Math.min(1, corePulse + flash * 0.4)})`);
+  core.addColorStop(0.45, hot(color, Math.min(1, 0.95 * corePulse + flash * 0.3), 0.55));
+  core.addColorStop(0.85, rgba(color, 0.85 * corePulse));
+  core.addColorStop(1, rgba(color, 0.25 * corePulse));
+  ctx.fillStyle = core;
+  ctx.beginPath(); ctx.arc(0, 0, coreR, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+
+  /* responding: fale światła wychodzące z rdzenia w rytm głosu */
+  if (currentState === 'responding') {
+    for (let i = 0; i < 2; i++) {
+      const f = (t * 0.85 + i * 0.5) % 1;
+      ctx.strokeStyle = rgba(color, (1 - f) * 0.40 * (0.35 + level));
+      ctx.lineWidth = Math.max(1.5, R * 0.022 * (1 - f) + 0.5);
+      ctx.beginPath();
+      ctx.arc(0, 0, R * (0.45 + f * 0.85), 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+
+  /* iskry: akcenty głosu i zwarcie przy error */
+  if (sparks.length) {
+    ctx.lineCap = 'round';
+    sparks = sparks.filter(s => (s.age += dt) < s.life);
+    for (const s of sparks) {
+      s.x += s.vx * dt; s.y += s.vy * dt;
+      s.vy += R * 1.6 * dt; // opadają jak prawdziwe iskry
+      s.vx *= Math.exp(-dt * 2.2); s.vy *= Math.exp(-dt * 0.6);
+      const f = 1 - s.age / s.life;
+      ctx.strokeStyle = hot(color, f * 0.95, 0.65);
+      ctx.lineWidth = Math.max(1, R * 0.008 * f);
+      ctx.beginPath();
+      ctx.moveTo(s.x, s.y);
+      ctx.lineTo(s.x - s.vx * 0.03, s.y - s.vy * 0.03);
+      ctx.stroke();
+    }
+  }
+
+  /* success/update: fala energii wychodząca z reaktora */
+  if (currentState === 'success' || currentState === 'update') {
+    const f = (age % 1.4) / 1.4;
+    ctx.strokeStyle = rgba(color, (1 - f) * 0.65);
+    ctx.lineWidth = Math.max(1.5, R * 0.03 * (1 - f));
+    ctx.beginPath(); ctx.arc(0, 0, R * (1.02 + f * 0.55), 0, Math.PI * 2); ctx.stroke();
+  }
+
+  /* processing: cienki pierścień danych obracający się wokół obudowy */
+  if (currentState === 'processing' || currentState === 'update') {
+    const rot = t * (currentState === 'update' ? 2.4 : 1.1);
+    ctx.strokeStyle = rgba(color, 0.8 * pulse);
+    ctx.lineWidth = Math.max(1.5, R * 0.012);
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 3; i++) {
+      const a = rot + i * Math.PI * 2 / 3;
+      ctx.beginPath(); ctx.arc(0, 0, R * 1.09, a, a + 0.7); ctx.stroke();
+    }
+  }
+
+  ctx.restore();
+}
+
+function animate(now) {
+  if (!isAnimating) return;
+  if (hiddenSince !== null) {
+    if (currentState !== 'hidden') hiddenSince = null;
+    else if (performance.now() - hiddenSince > 1500) {
+      hiddenSince = null; isAnimating = false; animationFrameId = null;
+      draw(0, 0); return;
+    }
+  }
+  animationFrameId = requestAnimationFrame(animate);
+  const t = now * 0.001, dt = Math.min(0.05, lastT ? t - lastT : 0.016);
+  lastT = t;
+  draw(t, dt);
+}
+function startAnimation() {
+  if (isAnimating) return;
+  isAnimating = true; lastT = 0;
+  animationFrameId = requestAnimationFrame(animate);
+}
+function stopAnimation() {
+  hideErrorText(); hideSuccessText();
+  if (!isAnimating) { draw(0, 0); return; }
+  if (navigator.userAgent.includes('Linux')) { hiddenSince = performance.now(); return; }
+  isAnimating = false;
+  if (animationFrameId) cancelAnimationFrame(animationFrameId);
+  animationFrameId = null;
+  draw(0, 0);
+}
+
+/* --- teksty: jak w oryginale --- */
+const $ = id => document.getElementById(id);
+function showErrorText(m) { if (m) { $('errorText').textContent = m; $('errorText').style.display = 'block'; } }
+function hideErrorText() { $('errorText').style.display = 'none'; }
+function showSuccessText(m, color = '#4caf50') {
+  if (!m) return;
+  const el = $('successText');
+  el.textContent = m; el.style.color = color;
+  el.style.borderColor = color; el.style.textShadow = `0 0 10px ${color}88`;
+  el.style.display = 'block';
+}
+function hideSuccessText() { $('successText').style.display = 'none'; }
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  $('responseText').textContent = text;
+  $('responseText').style.display = 'block';
+}
+function hideResponseText() { $('responseText').style.display = 'none'; }
+
+function changeState(newState, data = {}) {
+  if (currentState === newState && !data?.errorMessage && !data?.successMessage) return;
+  hideErrorText(); hideSuccessText();
+  if (newState === 'hidden') hideResponseText();
+  audioBuffer = [];
+  currentState = newState;
+  stateSince = performance.now() * 0.001;
+  if (newState === 'error' && data.errorMessage) errorMessage = data.errorMessage;
+  if (['success', 'connecting', 'update'].includes(newState) && data.successMessage)
+    successMessage = data.successMessage;
+  if (newState === 'success' || newState === 'update') flash = 1; // pełny rozbłysk
+  if (newState === 'hidden') { stopAnimation(); return; }
+  if (newState === 'error') showErrorText(errorMessage);
+  else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+  else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+  else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+  startAnimation();
+}
+
+/* --- WebSocket: protokół animation_server.py --- */
+const DEMO = new URLSearchParams(location.search).has('demo');
+function initWebSocket() {
+  GLaSSISTOverlay.fitArtwork(0.7);
+  GLaSSISTOverlay.connect(packet => {
+    if (packet.type === 'state_change' && packet.state !== 'responding') hideResponseText();
+    if (packet.type === 'state_change') changeState(packet.state, packet);
+    if (packet.type === 'audio_data') audioData = packet.fft;
+    if (packet.type === 'response_text' &&
+        (typeof responseTextEnabled === 'undefined' || responseTextEnabled)) {
+      showResponseText(packet.text);
+    }
+  }, () => currentState);
+}
+function handleMessage(data) {
+  switch (data.type) {
+    case 'state_change': changeState(data.state, data); break;
+    case 'audio_data': audioData = data.fft || []; break;
+    case 'response_text': showResponseText(data.text); break;
+    case 'pong': break;
+  }
+}
+
+/* --- demo (?demo=1): panel stanów + symulowany głos --- */
+if (DEMO) {
+  document.body.style.background = '#101014';
+  const bar = $('demo'); bar.style.display = 'flex';
+  const msgs = { error: { errorMessage: 'Brak połączenia z serwerem' },
+                 success: { successMessage: 'Połączenie udane' },
+                 connecting: { successMessage: 'Łączenie…' },
+                 update: { successMessage: 'Dostępna nowa wersja' } };
+  ['hidden','listening','processing','responding','connecting','success','error','update']
+    .forEach(s => {
+      const b = document.createElement('button');
+      b.textContent = s;
+      b.onclick = () => {
+        bar.querySelectorAll('button').forEach(x => x.classList.remove('on'));
+        b.classList.add('on');
+        changeState(s, msgs[s] || {});
+        if (s === 'responding') showResponseText('Jasne, już sprawdzam.');
+      };
+      bar.appendChild(b);
+    });
+  setInterval(() => { // symulacja widma głosu: sylaby + pauzy
+    const t = performance.now() * 0.001;
+    const env = Math.max(0, Math.sin(t * 1.7)) * (0.55 + 0.45 * Math.sin(t * 7.3));
+    audioData = Array.from({ length: 32 }, (_, i) =>
+      Math.max(0, env * Math.exp(-i / 11) * (0.7 + 0.5 * Math.random())));
+  }, 50);
+  changeState('listening');
+}
+
+initWebSocket();
+</script>
+</body>
+</html>

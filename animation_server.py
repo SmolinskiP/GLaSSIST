@@ -15,8 +15,10 @@ logger = utils.setup_logger()
 DEFAULT_ANIMATION_PORT = 8765
 
 class AnimationServer:
-    def __init__(self, port: int = DEFAULT_ANIMATION_PORT):
+    def __init__(self, port: int = DEFAULT_ANIMATION_PORT, *, host: str = "localhost"):
         self.port = port
+        self.host = host
+        self.started = threading.Event()
         self.clients: set = set()
         self.server = None
         self.loop = None
@@ -41,7 +43,8 @@ class AnimationServer:
         
         try:
             self.loop.run_until_complete(self._start_websocket_server())
-            logger.info(f"Animation server running at ws://localhost:{self.port}")
+            self.started.set()
+            logger.info(f"Animation server running at ws://{self.host}:{self.port}")
             self.loop.run_forever()
         except Exception as e:
             logger.exception(f"Animation server error: {e}")
@@ -51,11 +54,13 @@ class AnimationServer:
     async def _start_websocket_server(self):
         self.server = await websockets.serve(
             self._handle_client, 
-            "localhost", 
+            self.host,
             self.port,
             ping_interval=None,
             ping_timeout=None
         )
+        if self.port == 0:
+            self.port = self.server.sockets[0].getsockname()[1]
     
     async def _handle_client(self, websocket):
         logger.info(f"New animation client connected: {websocket.remote_address}")
@@ -212,6 +217,9 @@ class AnimationServer:
     def send_audio_data(self, audio_chunk: bytes, sample_rate: int = 16000):
         try:
             audio_array = np.frombuffer(audio_chunk, dtype=np.int16)
+            if not audio_array.size:
+                return
+            rms = np.sqrt(np.mean(np.square(audio_array, dtype=np.float64))) / 32768
             
             # FFT analysis
             fft = np.fft.fft(audio_array)
@@ -237,6 +245,7 @@ class AnimationServer:
             message = {
                 "type": "audio_data",
                 "fft": fft_normalized,
+                "rms": float(rms),
                 "timestamp": utils.get_timestamp()
             }
             

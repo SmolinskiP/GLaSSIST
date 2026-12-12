@@ -1,0 +1,926 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>Fireworks — GLaSSIST</title>
+<link rel="stylesheet" href="theme-edge-fade.css" />
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { background: transparent; overflow: hidden; }
+  body { -webkit-app-region: drag; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+  /* Tylko tryb demo (?demo=1): ciemne tło pod podgląd.
+     Bez parametru tło jest w pełni przezroczyste, jak w oryginalnej nakładce. */
+  body.demo { background: radial-gradient(circle at 50% 42%, #0a1226 0%, #050914 55%, #01030a 100%); }
+  #container { width: 100vw; height: 100vh; position: relative; background: transparent; }
+  #canvas { display: block; width: 100%; height: 100%; background: transparent; }
+
+  /* Teksty — identyczne id i style jak w oryginalnym frontendzie GLaSSIST */
+  #errorText {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    color: #f44336; font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(244, 67, 54, 0.8); pointer-events: none; z-index: 1000;
+    display: none; max-width: 280px; line-height: 1.4;
+    background: rgba(0, 0, 0, 0.7); padding: 10px 15px; border-radius: 8px;
+    border: 1px solid #f44336; animation: pulse-error 0.7s infinite alternate ease-in-out;
+  }
+  #successText {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    color: #4caf50; font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(76, 175, 80, 0.8); pointer-events: none; z-index: 1000;
+    display: none; max-width: 280px; line-height: 1.4;
+    background: rgba(0, 0, 0, 0.7); padding: 10px 15px; border-radius: 8px;
+    border: 1px solid #4caf50;
+  }
+  #responseText {
+    position: absolute; bottom: 20%; left: 50%; transform: translateX(-50%);
+    color: #2196f3; font-size: 16px; font-weight: 500; text-align: center;
+    text-shadow: 0 0 10px rgba(33, 150, 243, 0.8); pointer-events: none; z-index: 1000;
+    display: none; max-width: 80%; line-height: 1.5;
+    background: rgba(0, 0, 0, 0.8); padding: 15px 20px; border-radius: 12px;
+    border: 1px solid #2196f3; animation: typewriter 0.8s ease-out;
+  }
+  @keyframes pulse-error {
+    from { opacity: 0.8; text-shadow: 0 0 10px rgba(244, 67, 54, 0.8); }
+    to   { opacity: 1.0; text-shadow: 0 0 20px rgba(244, 67, 54, 1.0); }
+  }
+  @keyframes typewriter {
+    from { opacity: 0; transform: translateX(-50%) scale(0.9); }
+    to   { opacity: 1; transform: translateX(-50%) scale(1); }
+  }
+
+  /* Panel testowy — istnieje tylko w trybie ?demo=1 */
+  #demoPanel {
+    position: absolute; left: 50%;
+    bottom: calc(10px + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)));
+    transform: translateX(-50%); z-index: 2000; display: none; flex-wrap: wrap;
+    gap: 6px; justify-content: center; align-items: center; max-width: 96vw;
+    padding: 8px 10px; border-radius: 12px; background: rgba(8, 12, 24, 0.82);
+    border: 1px solid rgba(255,255,255,0.14); -webkit-app-region: no-drag;
+  }
+  #demoPanel button {
+    min-height: 36px; padding: 6px 12px; border-radius: 8px; cursor: pointer;
+    border: 1px solid rgba(255,255,255,0.2); background: rgba(255,255,255,0.06);
+    color: #e8eefc; font: 13px 'Segoe UI', Tahoma, sans-serif;
+  }
+  #demoPanel button.active { background: rgba(79, 195, 247, 0.28); border-color: #4fc3f7; }
+  #demoPanel label { color: #c6d2ee; font-size: 13px; display: flex; align-items: center; gap: 6px; min-height: 36px; }
+  #demoPanel input[type="range"] { width: 110px; min-height: 36px; }
+  #demoPanel .hint { width: 100%; text-align: center; color: rgba(198,210,238,0.55); font-size: 12px; }
+</style>
+</head>
+<body>
+<div id="container">
+  <canvas id="canvas"></canvas>
+  <div id="errorText"></div>
+  <div id="successText"></div>
+  <div id="responseText"></div>
+  <div id="demoPanel"></div>
+</div>
+
+<script src="theme-runtime.js"></script>
+<script>
+'use strict';
+/* =====================================================================
+   Fajerwerki — zamienny frontend nakładki GLaSSIST (drop-in zamiast
+   frontend/index.html). Ten sam protokół WebSocket, te same teksty,
+   kolory stanów i logika poziomu audio co oryginał. Zero zasobów,
+   jeden canvas 2D. Testy wyglądu: dopisz ?demo=1 do adresu.
+
+   Scena: okrągłe nocne niebo nad sylwetką miasteczka — gwiazdy, sierp
+   księżyca, rakiety startujące zza dachów i wybuchające w piwonie,
+   wierzby, pierścienie, pistile i stroboskopy. Akcent głosu odpala
+   rakietę, głośność steruje tempem salw i rozmiarem wybuchów, a barwa
+   dominującego binu FFT przesuwa odcień iskier. Processing to równy rytm
+   pojedynczych bursztynowych wybuchów, connecting jedna powolna rakieta,
+   success i update to wielka salwa, error to niskie, chaotyczne czerwone
+   wybuchy i niewypały, które syczą i spadają.
+   ===================================================================== */
+
+// ---------- Strojenie (CFG) ----------
+const CFG = {
+  discRadius: 0.94,        // promień nieba (ułamek połowy sceny)
+  gravity: 0.34,           // grawitacja iskier (promienie/s^2)
+  drag: 0.55,              // opór powietrza iskier (1/s, wykładniczy)
+  maxParticles: 1500,      // limit iskier naraz
+  maxRockets: 14,          // limit rakiet w locie
+  launchListening: 0.30,   // rakiet/s w ciszy (listening)
+  launchListeningVoice: 1.7, // przyrost tempa z głosem
+  launchResponding: 0.45,
+  launchRespondingVoice: 2.3,
+  accentJump: 0.16,        // skok poziomu uznawany za akcent (rakieta)
+  accentCooldownMs: 200,   // minimalny odstęp między akcentami
+  glowAlpha: 0.15,         // siła poświaty w kolorze stanu za niebem
+
+  // Kolory stanów — dokładnie jak w oryginale
+  colors: {
+    hidden:     '#000000',
+    listening:  '#4fc3f7',
+    processing: '#ff9800',
+    responding: '#9c27b0',
+    error:      '#f44336',
+    success:    '#4caf50',
+    connecting: '#ffeb3b',
+    update:     '#00e5ff'
+  },
+  // Odcienie iskier (HSL hue) per stan — barwa dominuje, złoto zawsze w zestawie
+  hues: {
+    listening:  [199, 186, 222, 45, 160],
+    responding: [291, 320, 262, 45, 340],
+    processing: [36, 28, 45, 20],
+    connecting: [54, 45, 210],
+    success:    [122, 140, 45, 90],
+    error:      [4, 16, 28],
+    update:     [187, 199, 160, 45]
+  }
+};
+
+// ---------- Stan aplikacji (jak w oryginale) ----------
+let currentState = 'hidden';
+let audioData = [];
+let isAnimating = false;
+let animationFrameId = null;
+let errorMessage = '';
+let successMessage = '';
+let responseTextEnabled = true;
+let currentResponseText = '';
+let responseTextTimeout = null;
+let hiddenSince = null;
+
+const DEMO = new URLSearchParams(window.location.search).get('demo') === '1';
+
+// ---------- Poziom audio — logika 1:1 z oryginału ----------
+let audioBuffer = [];
+const AUDIO_BUFFER_SIZE = 5;
+let audioBaseline = 0.15;
+let audioMax = 0.5;
+let audioHistory = [];
+const HISTORY_SIZE = 100;
+
+function normalizeAudioLevel(rawLevel) {
+  const cappedLevel = Math.min(rawLevel, audioMax);
+  const range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+  if (cappedLevel < audioBaseline) {
+    return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  }
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+
+function processAudioLevel(data) {
+  if (!data || data.length === 0) return 0;
+  let avgLevel = 0, count = 0;
+  const relevantRange = Math.min(data.length, 20);
+  for (let i = 0; i < relevantRange; i++) {
+    const weight = (relevantRange - i) / relevantRange;
+    avgLevel += data[i] * weight;
+    count += weight;
+  }
+  if (count <= 0) return 0;
+  const rawLevel = avgLevel / count;
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+  if (audioHistory.length > 10) {
+    const sortedHistory = [...audioHistory].sort((a, b) => a - b);
+    const baselineIndex = Math.floor(sortedHistory.length * 0.15);
+    const maxIndex = Math.floor(sortedHistory.length * 0.9);
+    audioBaseline = audioBaseline * 0.9 + sortedHistory[baselineIndex] * 0.1;
+    audioMax = audioMax * 0.9 + sortedHistory[maxIndex] * 0.1;
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+  const normalizedLevel = normalizeAudioLevel(rawLevel);
+  audioBuffer.push(normalizedLevel);
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+  let smoothedLevel = 0;
+  for (let i = 0; i < audioBuffer.length; i++) smoothedLevel += audioBuffer[i];
+  smoothedLevel /= audioBuffer.length;
+  return smoothedLevel;
+}
+
+// Dominujący bin FFT -> przesunięcie odcienia iskier (-40..+40 stopni)
+function dominantHueShift() {
+  if (!audioData || audioData.length === 0) return 0;
+  let best = 0, bestVal = -1;
+  for (let i = 0; i < audioData.length; i++) {
+    if (audioData[i] > bestVal) { bestVal = audioData[i]; best = i; }
+  }
+  return (best / Math.max(1, audioData.length - 1) - 0.35) * 70;
+}
+
+// ---------- Teksty (jak w oryginale) ----------
+function showErrorText(message) {
+  const el = document.getElementById('errorText');
+  if (el && message) { el.textContent = message; el.style.display = 'block'; }
+}
+function hideErrorText() { document.getElementById('errorText').style.display = 'none'; }
+function showSuccessText(message, color) {
+  const el = document.getElementById('successText');
+  if (el && message) {
+    el.textContent = message;
+    el.style.color = color || '#4caf50';
+    el.style.textShadow = '0 0 10px ' + (color || '#4caf50') + '88';
+    el.style.borderColor = color || '#4caf50';
+    el.style.display = 'block';
+  }
+}
+function hideSuccessText() { document.getElementById('successText').style.display = 'none'; }
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  const el = document.getElementById('responseText');
+  if (responseTextTimeout) clearTimeout(responseTextTimeout);
+  el.textContent = text;
+  el.style.display = 'block';
+  currentResponseText = text;
+}
+function hideResponseText() {
+  const el = document.getElementById('responseText');
+  el.style.display = 'none';
+  currentResponseText = '';
+  if (responseTextTimeout) { clearTimeout(responseTextTimeout); responseTextTimeout = null; }
+}
+
+// ---------- Scena ----------
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, DPR = 1;
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = Math.round(W * DPR);
+  canvas.height = Math.round(H * DPR);
+}
+window.addEventListener('resize', resize);
+resize();
+
+function hexToRgb(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [n >> 16 & 255, n >> 8 & 255, n & 255];
+}
+function rgba(hex, a) {
+  const c = hexToRgb(hex);
+  return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + a + ')';
+}
+const rand = (a, b) => a + Math.random() * (b - a);
+const pick = arr => arr[Math.floor(Math.random() * arr.length)];
+
+// Gwiazdy tła (współrzędne nieba: -1..1, środek 0,0)
+const STARS = [];
+for (let i = 0; i < 170; i++) {
+  const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * 0.98;
+  STARS.push({
+    x: Math.cos(a) * r, y: Math.sin(a) * r - 0.08,
+    size: rand(0.5, 1.7), phase: rand(0, Math.PI * 2),
+    speed: rand(0.6, 2.4), warm: Math.random() < 0.25
+  });
+}
+
+// Sylwetka miasteczka: domy z dachami, wieża, okna (losowane raz)
+const BUILDINGS = [];
+const WINDOWS = [];
+(function buildTown() {
+  let x = -1.02;
+  while (x < 1.02) {
+    const w = rand(0.11, 0.2), h = rand(0.10, 0.30);
+    const tower = Math.random() < 0.12;
+    BUILDINGS.push({ x, w, h: tower ? h + 0.22 : h, roof: rand(0.03, 0.07), tower });
+    const cols = Math.max(1, Math.floor(w / 0.045));
+    const rows = Math.max(1, Math.floor(h / 0.07));
+    for (let c = 0; c < cols; c++) for (let r = 0; r < rows; r++) {
+      if (Math.random() < 0.45) continue;
+      WINDOWS.push({
+        x: x + (c + 0.5) * (w / cols), y: 0.94 - (r + 0.7) * 0.065,
+        phase: rand(0, Math.PI * 2), lit: Math.random() < 0.85
+      });
+    }
+    x += w + rand(0.005, 0.03);
+  }
+})();
+
+// ---------- Fajerwerki ----------
+let rockets = [];    // rakiety w locie
+let sparks = [];     // iskry wybuchów i ogonów
+let flashes = [];    // błyski rozświetlające niebo
+let smokes = [];     // dym po wybuchach
+let launchAcc = 0;   // akumulator tempa startów
+let salvoQueue = []; // zaplanowane starty (finał success) — czasy w s
+let marchTimer = 0;    // processing: równy rytm pojedynczych wybuchów
+let connectTimer = 0;  // connecting: przerwa między powolnymi rakietami
+let sceneAlpha = 0;
+let stateEnteredAt = 0;
+let prevLevel = 0;
+let lastAccentAt = 0;
+let flash = 0;
+let rimAngle = 0;
+
+function stateHues() { return CFG.hues[currentState] || CFG.hues.listening; }
+
+function launchRocket(opts) {
+  opts = opts || {};
+  if (rockets.length >= CFG.maxRockets) return;
+  const x = opts.x !== undefined ? opts.x : rand(-0.72, 0.72);
+  const targetY = opts.targetY !== undefined ? opts.targetY : rand(-0.78, -0.12);
+  const dud = !!opts.dud;
+  rockets.push({
+    x, y: 0.96,
+    vx: rand(-0.05, 0.05) + (opts.vx || 0),
+    vy: opts.vy !== undefined ? opts.vy
+      : dud ? rand(-0.85, -0.7) : -(0.95 + Math.random() * 0.35),
+    targetY: dud ? rand(0.05, 0.3) : targetY,
+    hue: opts.hue !== undefined ? opts.hue : pick(stateHues()) + dominantHueShift(),
+    power: opts.power !== undefined ? opts.power : rand(0.8, 1.15),
+    dud, age: 0, wobble: rand(0, Math.PI * 2),
+    gravityMul: opts.gravityMul !== undefined ? opts.gravityMul : 0.55
+  });
+}
+
+function addSpark(s) {
+  if (sparks.length >= CFG.maxParticles) return;
+  sparks.push(s);
+}
+
+// Wybuch w punkcie (x,y): typ losowany, rozmiar skalowany mocą i głosem
+function burst(x, y, hue, power, forcedType) {
+  const types = ['peony', 'peony', 'willow', 'ring', 'pistil', 'strobe'];
+  const type = forcedType || pick(types);
+  const R = 0.30 * power; // promień wybuchu (ułamek promienia nieba)
+  flashes.push({ x, y, hue, life: 0.35, maxLife: 0.35, r: R * 2.6 });
+  smokes.push({ x, y, r: R * 0.5, life: 2.6, maxLife: 2.6, vx: rand(-0.01, 0.03) });
+  flash = Math.min(1, flash + 0.35 * power);
+
+  const emit = (count, speedMul, hueFn, lifeMul, sizeMul, strobe, tiltY) => {
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * Math.PI * 2 + rand(-0.03, 0.03);
+      const sp = R * speedMul * rand(0.82, 1.05);
+      addSpark({
+        x, y, px: x, py: y,
+        vx: Math.cos(a) * sp, vy: Math.sin(a) * sp * (tiltY || 1),
+        hue: hueFn(i), life: rand(1.1, 1.7) * lifeMul, maxLife: 1.7 * lifeMul,
+        size: rand(1.1, 2.1) * sizeMul, strobe: !!strobe,
+        phase: rand(0, Math.PI * 2), trail: 0.035
+      });
+    }
+  };
+
+  switch (type) {
+    case 'willow': // złote wierzby: długie, opadające smugi
+      emit(85, 0.78, () => 45 + rand(-7, 7), 1.9, 1.15, false);
+      break;
+    case 'ring': // pierścień lekko przechylony + jasny środek
+      emit(72, 1.0, () => hue + rand(-6, 6), 1.0, 1.1, false, 0.8);
+      emit(26, 0.32, () => 50, 0.8, 1.0, false);
+      break;
+    case 'pistil': // zewnętrzna korona + wewnętrzny kontrastowy rdzeń
+      emit(105, 1.0, () => hue + rand(-8, 8), 1.05, 1.05, false);
+      emit(48, 0.48, () => hue + 150 + rand(-10, 10), 0.95, 1.1, false);
+      break;
+    case 'strobe': // migoczące iskry w drugiej połowie życia
+      emit(95, 0.92, () => hue + rand(-10, 10), 1.35, 1.2, true);
+      break;
+    default: // peony: gęsta kula, prędkości losowane z objętości
+      for (let i = 0; i < 125; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const sp = R * Math.pow(Math.random(), 0.38) * rand(0.85, 1.02);
+        addSpark({
+          x, y, px: x, py: y,
+          vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+          hue: hue + rand(-12, 12) + (Math.random() < 0.14 ? 150 : 0),
+          life: rand(1.0, 1.8), maxLife: 1.8,
+          size: rand(1.0, 2.0), strobe: false,
+          phase: rand(0, Math.PI * 2), trail: 0.035
+        });
+      }
+  }
+}
+
+// Niewypał (error): syk czerwonych iskier i opadająca głowica
+function fizzle(x, y) {
+  for (let i = 0; i < 34; i++) {
+    const a = Math.random() * Math.PI * 2, sp = rand(0.03, 0.16);
+    addSpark({
+      x, y, px: x, py: y,
+      vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 0.03,
+      hue: rand(2, 30), life: rand(0.35, 0.9), maxLife: 0.9,
+      size: rand(0.9, 1.7), strobe: true, phase: rand(0, Math.PI * 2), trail: 0.02
+    });
+  }
+  smokes.push({ x, y, r: 0.07, life: 1.6, maxLife: 1.6, vx: 0.02 });
+}
+
+function updateFireworks(dt, voice, t) {
+  // --- Harmonogram startów per stan ---
+  let rate = 0;
+  if (currentState === 'listening') rate = CFG.launchListening + voice * CFG.launchListeningVoice;
+  else if (currentState === 'responding') rate = CFG.launchResponding + voice * CFG.launchRespondingVoice;
+  else if (currentState === 'success') rate = 1.15;
+  else if (currentState === 'update') rate = 0.8;
+  else if (currentState === 'error') rate = 0.95; // chaotycznie, nisko, na czerwono
+  launchAcc += rate * dt;
+  while (launchAcc >= 1) {
+    launchAcc -= 1;
+    if (currentState === 'error') {
+      if (Math.random() < 0.3) launchRocket({ dud: true });
+      else launchRocket({
+        targetY: rand(-0.02, 0.42), hue: rand(0, 26),
+        power: rand(0.45, 0.85), vx: rand(-0.14, 0.14)
+      });
+    } else {
+      launchRocket({ power: rand(0.75, 1.05) + voice * 0.45 });
+    }
+  }
+  // Connecting: jedna rakieta wspina się powoli, potem przerwa i następna
+  if (currentState === 'connecting' && rockets.length === 0) {
+    connectTimer -= dt;
+    if (connectTimer <= 0) {
+      connectTimer = 1.4;
+      launchRocket({ vy: -0.55, gravityMul: 0.3, targetY: -0.5, power: 0.6, x: rand(-0.25, 0.25) });
+    }
+  }
+  // Zaplanowana salwa finałowa (success)
+  for (let i = salvoQueue.length - 1; i >= 0; i--) {
+    if (t >= salvoQueue[i]) { salvoQueue.splice(i, 1); launchRocket({ power: rand(1.0, 1.35) }); }
+  }
+  // Processing: równy rytm pojedynczych bursztynowych wybuchów
+  if (currentState === 'processing') {
+    marchTimer -= dt;
+    if (marchTimer <= 0) {
+      marchTimer = 0.95;
+      launchRocket({ power: 0.82, hue: pick(CFG.hues.processing), x: rand(-0.45, 0.45) });
+    }
+  }
+
+  // --- Rakiety ---
+  for (let i = rockets.length - 1; i >= 0; i--) {
+    const r = rockets[i];
+    r.age += dt;
+    r.vy += CFG.gravity * r.gravityMul * dt; // rakieta zwalnia ku szczytowi
+    r.x += (r.vx + Math.sin(t * 9 + r.wobble) * 0.012) * dt;
+    r.y += r.vy * dt;
+    // Ognisty ogon
+    for (let k = 0; k < 2; k++) {
+      addSpark({
+        x: r.x + rand(-0.004, 0.004), y: r.y + rand(0, 0.012),
+        px: r.x, py: r.y,
+        vx: rand(-0.02, 0.02), vy: rand(0.05, 0.14),
+        hue: r.dud ? rand(4, 24) : rand(38, 52),
+        life: rand(0.25, 0.55), maxLife: 0.55,
+        size: rand(0.8, 1.5), strobe: false, phase: 0, trail: 0.03
+      });
+    }
+    if (r.dud) {
+      if (r.vy > -0.12) { fizzle(r.x, r.y); rockets.splice(i, 1); }
+    } else if (r.y <= r.targetY || r.vy > -0.18) {
+      burst(r.x, r.y, r.hue, r.power);
+      rockets.splice(i, 1);
+    } else if (r.age > 3.5) {
+      rockets.splice(i, 1);
+    }
+  }
+
+  // --- Iskry ---
+  const dragK = Math.exp(-CFG.drag * dt);
+  for (let i = sparks.length - 1; i >= 0; i--) {
+    const s = sparks[i];
+    s.life -= dt;
+    if (s.life <= 0) { sparks.splice(i, 1); continue; }
+    s.px = s.x; s.py = s.y;
+    s.vx *= dragK;
+    s.vy = s.vy * dragK + CFG.gravity * dt;
+    s.x += s.vx * dt;
+    s.y += s.vy * dt;
+  }
+  for (let i = flashes.length - 1; i >= 0; i--) {
+    flashes[i].life -= dt;
+    if (flashes[i].life <= 0) flashes.splice(i, 1);
+  }
+  for (let i = smokes.length - 1; i >= 0; i--) {
+    const sm = smokes[i];
+    sm.life -= dt; sm.r += dt * 0.09; sm.x += sm.vx * dt; sm.y -= dt * 0.015;
+    if (sm.life <= 0) smokes.splice(i, 1);
+  }
+}
+
+let lastFrameAt = performance.now();
+
+function draw() {
+  const now = performance.now();
+  const dt = Math.min(0.05, (now - lastFrameAt) / 1000);
+  lastFrameAt = now;
+  const t = now * 0.001;
+  const stateAge = t - stateEnteredAt;
+
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  if (currentState === 'hidden') return;
+
+  // Poziom audio i parametry per stan — jak w oryginale
+  const level = (GLaSSISTOverlay.level ?? processAudioLevel(audioData));
+  let brightness, voice = 0;
+  switch (currentState) {
+    case 'listening':  voice = level; brightness = 0.55 + level * 0.45; break;
+    case 'responding': voice = level; brightness = 0.55 + level * 0.45; break;
+    case 'processing': brightness = 0.6 + 0.4 * Math.sin(t * 2.0); break;
+    case 'error':      brightness = 0.6 + 0.4 * Math.sin(t * 6.0); break;
+    case 'connecting': brightness = 0.6 + 0.4 * Math.sin(t * 1.0); break;
+    case 'success':    brightness = 0.7 + 0.8 * 0.3; break;
+    case 'update':     brightness = 0.6 + 0.4 * Math.sin(t * 4.5); break;
+    default:           brightness = 0.7;
+  }
+  const dim = currentState === 'connecting' ? 0.6 : 1;
+
+  // Akcent głosu odpala rakietę (listening/responding)
+  if ((currentState === 'listening' || currentState === 'responding') &&
+      level - prevLevel > CFG.accentJump && now - lastAccentAt > CFG.accentCooldownMs) {
+    lastAccentAt = now;
+    launchRocket({ power: 0.95 + voice * 0.55 });
+  }
+  prevLevel = level;
+  flash = Math.max(0, flash - dt * 2.6);
+  sceneAlpha = Math.min(1, sceneAlpha + dt * 3.2);
+
+  updateFireworks(dt, voice, t);
+
+  const cx0 = W / 2, cy0 = H / 2;
+  const half = Math.min(W, H) / 2;
+  const unit = half / 250;
+  const color = CFG.colors[currentState] || CFG.colors.listening;
+  const R = half * CFG.discRadius;
+
+  // error: niebo drży; responding: lekki puls skali z głosem
+  const shake = currentState === 'error' ? Math.sin(t * 29) * 2.0 * unit : 0;
+  const scalePulse = currentState === 'responding' ? 1 + voice * 0.02 : 1;
+  const cx = cx0 + shake, cy = cy0 + shake * 0.6;
+  const Rd = R * scalePulse;
+  const X = v => cx + v * Rd, Y = v => cy + v * Rd;
+
+  ctx.save();
+  ctx.globalAlpha = sceneAlpha;
+
+  // Poświata w kolorze stanu za niebem (+ błysk wybuchów)
+  const glowR = half * 1.08;
+  const glow = ctx.createRadialGradient(cx0, cy0, 0, cx0, cy0, glowR);
+  glow.addColorStop(0, rgba(color, CFG.glowAlpha * brightness + flash * 0.10));
+  glow.addColorStop(1, rgba(color, 0));
+  ctx.fillStyle = glow;
+  ctx.fillRect(cx0 - glowR, cy0 - glowR, glowR * 2, glowR * 2);
+
+  // ---- Niebo klipowane do koła ----
+  ctx.save();
+  ctx.beginPath(); ctx.arc(cx, cy, Rd, 0, Math.PI * 2); ctx.clip();
+
+  const sky = ctx.createLinearGradient(cx, cy - Rd, cx, cy + Rd);
+  sky.addColorStop(0, '#060d24');
+  sky.addColorStop(0.55, '#0a1430');
+  sky.addColorStop(1, '#131c3d');
+  ctx.fillStyle = sky;
+  ctx.globalAlpha = sceneAlpha * dim;
+  ctx.fillRect(cx - Rd, cy - Rd, Rd * 2, Rd * 2);
+  ctx.globalAlpha = sceneAlpha;
+
+  // Błyski wybuchów rozświetlające niebo
+  ctx.globalCompositeOperation = 'lighter';
+  for (const f of flashes) {
+    const a = (f.life / f.maxLife) * 0.34 * dim;
+    const g = ctx.createRadialGradient(X(f.x), Y(f.y), 0, X(f.x), Y(f.y), f.r * Rd);
+    g.addColorStop(0, 'hsla(' + f.hue + ',95%,72%,' + a + ')');
+    g.addColorStop(1, 'hsla(' + f.hue + ',95%,60%,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(X(f.x) - f.r * Rd, Y(f.y) - f.r * Rd, f.r * Rd * 2, f.r * Rd * 2);
+  }
+  ctx.globalCompositeOperation = 'source-over';
+
+  // Gwiazdy (connecting: zapalają się stopniowo)
+  const starReveal = currentState === 'connecting'
+    ? Math.min(1, stateAge / 2.4) : 1;
+  for (let i = 0; i < STARS.length; i++) {
+    if (i / STARS.length > starReveal) break;
+    const st = STARS[i];
+    if (st.y > 0.72) continue;
+    const tw = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(t * st.speed + st.phase));
+    ctx.fillStyle = st.warm
+      ? 'rgba(255,232,190,' + (0.75 * tw * dim) + ')'
+      : 'rgba(214,228,255,' + (0.8 * tw * dim) + ')';
+    ctx.beginPath();
+    ctx.arc(X(st.x), Y(st.y), Math.max(0.6, st.size * unit), 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Sierp księżyca w prawym górnym rogu
+  const mx = X(0.62), my = Y(-0.62), mr = 0.085 * Rd;
+  const moonGlow = ctx.createRadialGradient(mx, my, mr * 0.4, mx, my, mr * 3.2);
+  moonGlow.addColorStop(0, 'rgba(240,238,210,' + (0.20 * dim) + ')');
+  moonGlow.addColorStop(1, 'rgba(240,238,210,0)');
+  ctx.fillStyle = moonGlow;
+  ctx.fillRect(mx - mr * 3.2, my - mr * 3.2, mr * 6.4, mr * 6.4);
+  ctx.fillStyle = 'rgba(244,240,214,' + (0.95 * dim) + ')';
+  ctx.beginPath(); ctx.arc(mx, my, mr, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#0a1230';
+  ctx.globalAlpha = sceneAlpha * dim;
+  ctx.beginPath(); ctx.arc(mx + mr * 0.45, my - mr * 0.28, mr * 0.88, 0, Math.PI * 2); ctx.fill();
+  ctx.globalAlpha = sceneAlpha;
+
+  // Dym po wybuchach (pod iskrami)
+  for (const sm of smokes) {
+    const a = 0.10 * (sm.life / sm.maxLife) * dim;
+    const g = ctx.createRadialGradient(X(sm.x), Y(sm.y), 0, X(sm.x), Y(sm.y), sm.r * Rd);
+    g.addColorStop(0, 'rgba(170,180,205,' + a + ')');
+    g.addColorStop(1, 'rgba(170,180,205,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(X(sm.x) - sm.r * Rd, Y(sm.y) - sm.r * Rd, sm.r * Rd * 2, sm.r * Rd * 2);
+  }
+
+  // Iskry i głowice rakiet — addytywnie, ze smugami
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.lineCap = 'round';
+  for (const s of sparks) {
+    const lifeK = Math.min(1, s.life / (s.maxLife * 0.55));
+    let a = lifeK * dim;
+    if (s.strobe && s.life < s.maxLife * 0.6) {
+      a *= Math.sin(t * 26 + s.phase) > 0 ? 1 : 0.08;
+    }
+    if (a <= 0.01) continue;
+    const headX = X(s.x), headY = Y(s.y);
+    const tailX = headX - s.vx * Rd * s.trail * 2.2;
+    const tailY = headY - s.vy * Rd * s.trail * 2.2;
+    ctx.strokeStyle = 'hsla(' + s.hue + ',96%,66%,' + (a * 0.75) + ')';
+    ctx.lineWidth = Math.max(0.7, s.size * unit * (0.5 + lifeK * 0.7));
+    ctx.beginPath(); ctx.moveTo(tailX, tailY); ctx.lineTo(headX, headY); ctx.stroke();
+    ctx.fillStyle = 'hsla(' + s.hue + ',100%,86%,' + a + ')';
+    ctx.beginPath();
+    ctx.arc(headX, headY, Math.max(0.6, s.size * 0.62 * unit), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  for (const r of rockets) {
+    const hx = X(r.x), hy = Y(r.y);
+    const g = ctx.createRadialGradient(hx, hy, 0, hx, hy, 9 * unit);
+    g.addColorStop(0, 'rgba(255,246,220,' + (0.95 * dim) + ')');
+    g.addColorStop(0.35, 'hsla(' + r.hue + ',95%,70%,' + (0.55 * dim) + ')');
+    g.addColorStop(1, 'hsla(' + r.hue + ',95%,60%,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(hx - 9 * unit, hy - 9 * unit, 18 * unit, 18 * unit);
+  }
+  ctx.globalCompositeOperation = 'source-over';
+
+  // Sylwetka miasteczka (rakiety startują zza dachów)
+  ctx.fillStyle = '#04060f';
+  for (const b of BUILDINGS) {
+    const bx = X(b.x), bw = b.w * Rd, topY = Y(0.96 - b.h);
+    ctx.fillRect(bx, topY, bw, Y(1.02) - topY);
+    // dach: trójkąt albo spiczasta wieża
+    ctx.beginPath();
+    if (b.tower) {
+      ctx.moveTo(bx - 2 * unit, topY);
+      ctx.lineTo(bx + bw / 2, topY - b.h * 0.55 * Rd);
+      ctx.lineTo(bx + bw + 2 * unit, topY);
+    } else {
+      ctx.moveTo(bx - 2 * unit, topY);
+      ctx.lineTo(bx + bw / 2, topY - b.roof * Rd);
+      ctx.lineTo(bx + bw + 2 * unit, topY);
+    }
+    ctx.closePath(); ctx.fill();
+  }
+  // Okna: ciepłe światła, część przygasa; błysk wybuchu je podbija
+  for (const wn of WINDOWS) {
+    if (!wn.lit && flash < 0.25) continue;
+    const flick = 0.75 + 0.25 * Math.sin(t * 1.7 + wn.phase);
+    const a = Math.min(1, (wn.lit ? 0.8 * flick : 0) + flash * 0.5) * dim;
+    if (a <= 0.03) continue;
+    ctx.fillStyle = 'rgba(255,196,110,' + a + ')';
+    ctx.fillRect(X(wn.x) - 1.6 * unit, Y(wn.y) - 2.2 * unit, 3.2 * unit, 4.4 * unit);
+  }
+
+  // Barwna mgiełka stanu: responding fiolet, error czerwień, update cyjan
+  if (currentState === 'responding' || currentState === 'error' || currentState === 'update') {
+    ctx.fillStyle = rgba(color, currentState === 'error' ? 0.10 * brightness
+                                                       : 0.05 + voice * 0.05);
+    ctx.fillRect(cx - Rd, cy - Rd, Rd * 2, Rd * 2);
+  }
+  // update: pas światła wędrujący po niebie
+  if (currentState === 'update') {
+    const sweepX = cx - Rd + ((stateAge % 1.8) / 1.8) * Rd * 2;
+    const sg = ctx.createLinearGradient(sweepX - Rd * 0.25, 0, sweepX + Rd * 0.25, 0);
+    sg.addColorStop(0, rgba(color, 0));
+    sg.addColorStop(0.5, rgba(color, 0.18));
+    sg.addColorStop(1, rgba(color, 0));
+    ctx.fillStyle = sg;
+    ctx.fillRect(cx - Rd, cy - Rd, Rd * 2, Rd * 2);
+  }
+
+  ctx.restore(); // koniec klipu koła
+
+  // Obramowanie nieba: przerywane łuki w kolorze stanu
+  ctx.lineCap = 'round';
+  const rimSegs = 64;
+  rimAngle += dt * (currentState === 'processing' ? 1.5 : 0.12 + voice * 0.5);
+  for (let i = 0; i < rimSegs; i++) {
+    const a0 = rimAngle + (i / rimSegs) * Math.PI * 2;
+    // kometa przy processing: jaśniejszy łuk podąża za rimAngle
+    let boost = 0;
+    if (currentState === 'processing') {
+      const d = Math.abs(((i / rimSegs) * Math.PI * 2 + Math.PI) % (Math.PI * 2) - Math.PI);
+      boost = Math.max(0, 1 - d / 1.1);
+    }
+    ctx.strokeStyle = rgba(i % 8 === 0 ? '#f7d154' : color,
+                           (0.35 + boost * 0.6) * brightness * dim + flash * 0.25);
+    ctx.lineWidth = Math.max(1, (2.6 + boost * 3.2) * unit);
+    ctx.beginPath();
+    ctx.arc(cx, cy, Rd + 3.5 * unit, a0, a0 + (Math.PI * 2 / rimSegs) * 0.66);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+// ---------- Pętla animacji (start/stop jak w oryginale) ----------
+function animate() {
+  if (!isAnimating) return;
+  // Linux/WebKitGTK: po 'hidden' jeszcze ~1,5 s przezroczystych klatek,
+  // żeby wyczyszczona klatka zdążyła się zaprezentować.
+  if (hiddenSince !== null) {
+    if (currentState !== 'hidden') {
+      hiddenSince = null;
+    } else if (performance.now() - hiddenSince > 1500) {
+      hiddenSince = null;
+      isAnimating = false;
+      animationFrameId = null;
+      draw();
+      return;
+    }
+  }
+  animationFrameId = requestAnimationFrame(animate);
+  draw();
+}
+
+function startAnimation() {
+  if (isAnimating) return;
+  isAnimating = true;
+  lastFrameAt = performance.now();
+  animate();
+}
+
+function stopAnimation() {
+  if (!isAnimating) return;
+  hideErrorText();
+  hideSuccessText();
+  if (navigator.userAgent.includes('Linux')) {
+    hiddenSince = performance.now();
+    return;
+  }
+  isAnimating = false;
+  if (animationFrameId) { cancelAnimationFrame(animationFrameId); animationFrameId = null; }
+  draw(); // jedna przezroczysta klatka
+}
+
+// ---------- Zmiana stanu ----------
+function changeState(newState, data) {
+  data = data || {};
+  if (!CFG.colors[newState]) newState = 'hidden';
+
+  // Komunikaty aktualizuj także przy tym samym stanie
+  if (newState === 'error' && data.errorMessage) errorMessage = data.errorMessage;
+  if ((newState === 'success' || newState === 'connecting' || newState === 'update') && data.successMessage) {
+    successMessage = data.successMessage;
+  }
+  if (currentState === newState) {
+    if (newState === 'error') showErrorText(errorMessage);
+    else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+    else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+    else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+    return;
+  }
+
+  hideErrorText();
+  hideSuccessText();
+  if (newState === 'hidden') hideResponseText();
+  audioBuffer = []; // reset bufora wygładzania jak w oryginale
+
+  const wasHidden = currentState === 'hidden';
+  currentState = newState;
+  stateEnteredAt = performance.now() * 0.001;
+  if (wasHidden) sceneAlpha = 0;
+  launchAcc = 0;
+  salvoQueue = [];
+  if (newState === 'success' || newState === 'update') {
+    // Wielka salwa kolorem stanu: rakiety w krótkich odstępach
+    const t0 = performance.now() * 0.001;
+    const n = newState === 'success' ? 8 : 6;
+    for (let i = 0; i < n; i++) salvoQueue.push(t0 + i * 0.16);
+  }
+  if (newState === 'error') launchRocket({ dud: true });
+  if (newState === 'connecting') connectTimer = 0;
+  if (newState === 'processing') marchTimer = 0;
+  if (newState === 'listening' || newState === 'responding') launchRocket({});
+
+  if (newState === 'hidden') { stopAnimation(); return; }
+
+  if (newState === 'error') showErrorText(errorMessage);
+  else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+  else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+  else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+
+  startAnimation();
+  if (DEMO) markDemoActive();
+}
+
+// ---------- WebSocket (protokół GLaSSIST) ----------
+function initWebSocket() {
+  GLaSSISTOverlay.fitArtwork(0.7);
+  GLaSSISTOverlay.connect(packet => {
+    if (packet.type === 'state_change' && packet.state !== 'responding') hideResponseText();
+    handleWebSocketMessage(packet);
+  }, () => currentState);
+}
+
+function handleWebSocketMessage(data) {
+  switch (data.type) {
+    case 'state_change': changeState(data.state, data); break;
+    case 'audio_data': audioData = data.fft || []; break;
+    case 'response_text': if (responseTextEnabled) showResponseText(data.text); break;
+    case 'pong': break;
+    default: console.log('Unknown message:', data);
+  }
+}
+
+
+
+// ---------- Tryb demo (?demo=1): panel testowy, bez WebSocketa ----------
+let markDemoActive = function () {};
+function initDemo() {
+  document.body.classList.add('demo');
+  const panel = document.getElementById('demoPanel');
+  panel.style.display = 'flex';
+  const demoMessages = {
+    error: { errorMessage: 'Nie udało się połączyć z asystentem' },
+    success: { successMessage: 'Połączenie udane' },
+    connecting: { successMessage: 'Łączenie…' },
+    update: { successMessage: 'Dostępna nowa wersja' }
+  };
+  const buttons = {};
+  ['hidden', 'listening', 'processing', 'responding', 'connecting', 'success', 'error', 'update']
+    .forEach(state => {
+      const b = document.createElement('button');
+      b.textContent = state;
+      b.addEventListener('click', () => {
+        changeState(state, demoMessages[state] || {});
+        if (state === 'responding') showResponseText('To jest przykładowa odpowiedź asystenta.');
+      });
+      buttons[state] = b;
+      panel.appendChild(b);
+    });
+  markDemoActive = function () {
+    Object.keys(buttons).forEach(s => buttons[s].classList.toggle('active', s === currentState));
+  };
+
+  const label = document.createElement('label');
+  label.textContent = 'głos';
+  const slider = document.createElement('input');
+  slider.type = 'range'; slider.min = '0'; slider.max = '1'; slider.step = '0.01'; slider.value = '0.45';
+  label.appendChild(slider);
+  panel.appendChild(label);
+
+  const autoLabel = document.createElement('label');
+  const auto = document.createElement('input');
+  auto.type = 'checkbox'; auto.checked = true;
+  autoLabel.appendChild(auto);
+  autoLabel.appendChild(document.createTextNode('symulacja'));
+  panel.appendChild(autoLabel);
+
+  const hint = document.createElement('div');
+  hint.className = 'hint';
+  hint.textContent = 'Kliknij w niebo, żeby odpalić rakietę.';
+  panel.appendChild(hint);
+
+  // Sztuczne widmo FFT (32 biny) o poziomie ze suwaka / symulacji mowy
+  setInterval(() => {
+    let lvl = parseFloat(slider.value);
+    if (auto.checked) {
+      const t = performance.now() * 0.001;
+      lvl = Math.max(0, Math.min(1,
+        0.45 + 0.35 * Math.sin(t * 2.7) * Math.sin(t * 0.9 + 1.3) +
+        (Math.random() - 0.5) * 0.25));
+      slider.value = lvl.toFixed(2);
+    }
+    const fft = [];
+    for (let i = 0; i < 32; i++) {
+      const shape = Math.exp(-i / 9);
+      fft.push(Math.max(0, Math.min(1, lvl * shape * (0.75 + Math.random() * 0.5))));
+    }
+    audioData = fft;
+  }, 50);
+
+  changeState('listening', {});
+  markDemoActive();
+}
+
+window.addEventListener('load', function () {
+  if (DEMO) {
+    initDemo();
+  } else {
+    initWebSocket();
+  }
+});
+</script>
+</body>
+</html>

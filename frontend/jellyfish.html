@@ -1,0 +1,558 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>Jellyfish — GLaSSIST</title>
+<link rel="stylesheet" href="theme-edge-fade.css" />
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { background:transparent; overflow:hidden; height:100%; }
+  body { -webkit-app-region: drag; font-family:'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+  #container { width:100vw; height:100vh; position:relative; background:transparent; }
+  #canvas { display:block; width:100%; height:100%; background:transparent; }
+
+  #errorText, #successText {
+    position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+    font-size:14px; font-weight:bold; text-align:center; pointer-events:none;
+    z-index:1000; display:none; max-width:280px; line-height:1.4;
+    background:rgba(0,0,0,.7); padding:10px 15px; border-radius:8px;
+  }
+  #errorText { color:#f44336; border:1px solid #f44336;
+    text-shadow:0 0 10px rgba(244,67,54,.8); animation:pulse-error .7s infinite alternate ease-in-out; }
+  #successText { color:#4caf50; border:1px solid #4caf50; text-shadow:0 0 10px rgba(76,175,80,.8); }
+  #responseText {
+    position:absolute; bottom:20%; left:50%; transform:translateX(-50%);
+    color:#2196f3; font-size:16px; font-weight:500; text-align:center;
+    text-shadow:0 0 10px rgba(33,150,243,.8); pointer-events:none; z-index:1000;
+    display:none; max-width:80%; line-height:1.5; background:rgba(0,0,0,.8);
+    padding:15px 20px; border-radius:12px; border:1px solid #2196f3;
+    animation:typewriter .8s ease-out;
+  }
+  @keyframes pulse-error { from{opacity:.8} to{opacity:1} }
+  @keyframes typewriter { from{opacity:0; transform:translateX(-50%) scale(.9)}
+                          to{opacity:1; transform:translateX(-50%) scale(1)} }
+
+  #demo { position:fixed; left:10px; bottom:10px; z-index:2000; display:none;
+    gap:6px; flex-wrap:wrap; max-width:92vw; -webkit-app-region:no-drag; }
+  #demo button { min-height:36px; padding:6px 12px; border-radius:8px; cursor:pointer;
+    border:1px solid rgba(255,255,255,.35); background:rgba(10,10,14,.85); color:#eee; font-size:13px; }
+  #demo button.on { border-color:#fff; background:rgba(60,60,80,.9); }
+</style>
+</head>
+<body>
+<div id="container">
+  <canvas id="canvas"></canvas>
+  <div id="errorText"></div>
+  <div id="successText"></div>
+  <div id="responseText"></div>
+</div>
+<div id="demo"></div>
+
+<script src="theme-runtime.js"></script>
+<script>
+'use strict';
+/* Motyw Meduza dla GLaSSIST — zamienny frontend na protokół animation_server.py.
+   WebSocket ws://localhost:8765 (port z hasha #animation_port), komunikaty
+   state_change / audio_data (FFT, 32 biny) / response_text; klient wysyła
+   ready, ping co 30 s, klik przy hidden = activate_voice_command.
+   Kolory stanów, teksty i normalizacja poziomu identyczne jak w oryginale.
+   Podgląd bez serwera: dopisz ?demo=1 do adresu. */
+
+const CFG = {
+  bellR: 0.205,       // promień kopuły jako ułamek min(szerokość, wysokość)
+  tentacles: 30,      // cienkie macki na obwodzie kopuły
+  oralArms: 4,        // szerokie, falbaniaste ramiona gębowe w środku
+  plankton: 80,       // drobinki unoszące się w wodzie
+};
+
+const stateColors = {
+  hidden:'#000000', listening:'#4fc3f7', processing:'#ff9800',
+  responding:'#9c27b0', error:'#f44336', success:'#4caf50',
+  connecting:'#ffeb3b', update:'#00e5ff'
+};
+
+let currentState = 'hidden', audioData = [];
+let errorMessage = '', successMessage = '', responseTextEnabled = true;
+let isAnimating = false, animationFrameId = null, hiddenSince = null;
+
+/* --- normalizacja poziomu: identyczna jak w oryginalnym frontendzie --- */
+let audioBuffer = [], audioHistory = [];
+const AUDIO_BUFFER_SIZE = 5, HISTORY_SIZE = 100;
+let audioBaseline = 0.15, audioMax = 0.5;
+
+function normalizeAudioLevel(rawLevel) {
+  const cappedLevel = Math.min(rawLevel, audioMax);
+  const range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+  if (cappedLevel < audioBaseline) return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+function processAudioLevel(data) {
+  if (!data || data.length === 0) return 0;
+  let avgLevel = 0, count = 0;
+  const relevantRange = Math.min(data.length, 20);
+  for (let i = 0; i < relevantRange; i++) {
+    const weight = (relevantRange - i) / relevantRange;
+    avgLevel += data[i] * weight; count += weight;
+  }
+  if (count <= 0) return 0;
+  const rawLevel = avgLevel / count;
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+  if (audioHistory.length > 10) {
+    const sorted = [...audioHistory].sort((a, b) => a - b);
+    audioBaseline = audioBaseline * 0.9 + sorted[Math.floor(sorted.length * 0.15)] * 0.1;
+    audioMax = audioMax * 0.9 + sorted[Math.floor(sorted.length * 0.9)] * 0.1;
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+  audioBuffer.push(normalizeAudioLevel(rawLevel));
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+  return audioBuffer.reduce((a, b) => a + b, 0) / audioBuffer.length;
+}
+
+/* --- rysowanie --- */
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, DPR = 1;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = W * DPR; canvas.height = H * DPR;
+}
+window.addEventListener('resize', resize); resize();
+
+function hexRGB(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [n >> 16 & 255, n >> 8 & 255, n & 255];
+}
+const rgba = (hex, a) => { const c = hexRGB(hex); return `rgba(${c[0]},${c[1]},${c[2]},${a})`; };
+const clamp01 = v => Math.max(0, Math.min(1, v));
+
+/* stałe losowe parametry macek i planktonu (raz, żeby nie migotały) */
+const tentSeed = Array.from({ length: CFG.tentacles }, (_, i) => ({
+  len: 0.72 + Math.random() * 0.5,
+  phase: Math.random() * Math.PI * 2,
+  sway: 0.7 + Math.random() * 0.7,
+  bin: Math.floor(i / CFG.tentacles * 32),
+}));
+const plankton = Array.from({ length: CFG.plankton }, () => ({
+  x: Math.random(), y: Math.random(),
+  r: 0.6 + Math.random() * 1.8,
+  speed: 0.004 + Math.random() * 0.012,
+  drift: Math.random() * Math.PI * 2,
+  tw: 0.5 + Math.random() * 1.5,
+}));
+let bubbles = []; // bąbelki po success / akcentach głosu
+
+let lastT = 0, stateSince = 0, smoothBins = new Array(32).fill(0);
+let contractSm = 0, levelSm = 0, prevLevel = 0, rotSm = 0, growSm = 1;
+
+function spawnBubbles(cx, cy, R, n, color) {
+  for (let i = 0; i < n; i++) {
+    bubbles.push({
+      x: cx + (Math.random() - 0.5) * R * 1.6,
+      y: cy + R * (0.1 + Math.random() * 0.5),
+      r: 1.5 + Math.random() * 4,
+      vy: 30 + Math.random() * 55,
+      wob: Math.random() * Math.PI * 2,
+      life: 1, color,
+    });
+  }
+  if (bubbles.length > 140) bubbles.splice(0, bubbles.length - 140);
+}
+
+function draw(t, dt) {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  if (currentState === 'hidden') return;
+
+  const color = stateColors[currentState] || '#4fc3f7';
+  const audioMode = currentState === 'listening' || currentState === 'responding';
+  const level = audioMode ? (GLaSSISTOverlay.level ?? processAudioLevel(audioData))
+              : currentState === 'success' ? 0.85 : 0.3;
+  levelSm += (level - levelSm) * Math.min(1, dt * 10);
+
+  const pulse = currentState === 'processing' ? 0.6 + 0.4 * Math.sin(t * 2)
+              : currentState === 'error' ? 0.6 + 0.4 * Math.sin(t * 6)
+              : currentState === 'connecting' ? 0.6 + 0.4 * Math.sin(t * 1)
+              : currentState === 'update' ? 0.6 + 0.4 * Math.sin(t * 4.5)
+              : 0.7 + levelSm * 0.3;
+  const dim = currentState === 'connecting' ? 0.55 : 1; // connecting: przygaszona
+
+  /* skurcz kopuły: rytm pływania + głos; error = kopuła oklapnięta i drżąca */
+  let contract;
+  if (currentState === 'error') contract = -0.45 + 0.14 * Math.sin(t * 11);
+  else if (currentState === 'connecting') contract = 0.25 + 0.25 * Math.sin(t * 1.1);
+  else if (currentState === 'processing') contract = 0.45 + 0.4 * Math.sin(t * 1.6);
+  else if (currentState === 'success') contract = 0.55 + 0.45 * Math.sin(t * 3.2);
+  else contract = 0.22 + 0.2 * Math.sin(t * 1.4) + levelSm * 0.65;
+  contractSm += (contract - contractSm) * Math.min(1, dt * 7);
+  const c = contractSm;
+
+  /* processing: powolny obrót całej meduzy; connecting: rośnie od małej */
+  const rotTarget = currentState === 'processing' ? Math.sin(t * 0.35) * 0.35 : 0;
+  rotSm += (rotTarget - rotSm) * Math.min(1, dt * 2);
+  const growTarget = currentState === 'connecting'
+    ? Math.min(1, 0.45 + (t - stateSince) * 0.12) : 1;
+  growSm += (growTarget - growSm) * Math.min(1, dt * 1.5);
+
+  /* akcent głosu -> bąbelki spod kopuły */
+  const spike = Math.max(0, level - prevLevel);
+  prevLevel = level;
+
+  const R = Math.min(W, H) * CFG.bellR * growSm;
+  const bob = Math.sin(t * 0.9) * R * 0.05 - c * R * 0.16; // skurcz = thrust w górę
+  const cx = W / 2 + (currentState === 'error' ? Math.sin(t * 23) * 2.2 * pulse : 0);
+  const cy = H * 0.34 + bob;              // linia brzegu kopuły
+  const bw = R * (1 - 0.20 * c);          // szerokość kopuły
+  const bh = R * (0.80 + 0.34 * c);       // wysokość kopuły
+
+  if (audioMode && spike > 0.16) spawnBubbles(cx, cy, R, 3, color);
+  if (currentState === 'success' && Math.random() < dt * 14)
+    spawnBubbles(cx, cy, R, 2, color);
+
+  /* plankton w tle */
+  for (const p of plankton) {
+    p.y -= p.speed * dt; if (p.y < -0.02) { p.y = 1.02; p.x = Math.random(); }
+    const px = (p.x + Math.sin(t * 0.4 + p.drift) * 0.008) * W;
+    const py = p.y * H;
+    const a = 0.10 + 0.16 * (0.5 + 0.5 * Math.sin(t * p.tw + p.drift));
+    ctx.fillStyle = rgba(color, a * pulse * dim);
+    ctx.beginPath(); ctx.arc(px, py, p.r, 0, Math.PI * 2); ctx.fill();
+  }
+
+  /* poświata wokół meduzy */
+  const glow = ctx.createRadialGradient(cx, cy - bh * 0.3, R * 0.2, cx, cy, R * 2.6);
+  glow.addColorStop(0, rgba(color, 0.20 * pulse * dim));
+  glow.addColorStop(1, rgba(color, 0));
+  ctx.fillStyle = glow;
+  ctx.beginPath(); ctx.arc(cx, cy, R * 2.6, 0, Math.PI * 2); ctx.fill();
+
+  /* wygładzone biny FFT */
+  for (let i = 0; i < 32; i++) {
+    const bin = audioData.length ? (audioData[i] || 0) : 0;
+    smoothBins[i] += (bin - smoothBins[i]) * Math.min(1, dt * 14);
+  }
+  const binVal = i => audioMode ? clamp01(smoothBins[i] * 1.7) : pulse * 0.35;
+
+  /* fala światła wędrująca w dół macek (responding: z głosem) */
+  const wavePos = currentState === 'responding' ? (t * 0.8) % 1.25 : -1;
+
+  /* cała meduza w układzie obróconym wokół środka kopuły (processing) */
+  ctx.save();
+  ctx.translate(cx, cy - bh * 0.3);
+  ctx.rotate(rotSm);
+  ctx.translate(-cx, -(cy - bh * 0.3));
+
+  /* --- macki --- */
+  ctx.lineCap = 'round';
+  const tentLen = Math.min(H * 0.52, R * 3.1) * (1 - 0.16 * Math.max(0, c));
+  for (let i = 0; i < CFG.tentacles; i++) {
+    const s = tentSeed[i];
+    const f = CFG.tentacles === 1 ? 0 : i / (CFG.tentacles - 1); // 0..1 wzdłuż brzegu
+    const rootX = cx + (f * 2 - 1) * bw * 0.96;
+    const rootY = cy + Math.sin(f * Math.PI) * R * 0.05;
+    const edge = 1 - Math.abs(f * 2 - 1);          // środek dłuższy
+    const L = tentLen * s.len * (0.55 + 0.45 * edge);
+    const v = binVal(s.bin);
+    /* error: macki szarpią się — szybkie, nieregularne drgania */
+    const jerk = currentState === 'error'
+      ? Math.sin(t * 17 + s.phase * 3) * Math.sin(t * 7.3 + s.phase) : 0;
+    const amp = R * 0.16 * s.sway * (0.6 + levelSm * 0.9) * (1 + Math.abs(jerk) * 1.6);
+    const swaySpeed = currentState === 'error' ? 5.5 : 1.6;
+
+    const SEG = 22, pts = [];
+    for (let k = 0; k <= SEG; k++) {
+      const u = k / SEG;
+      const swayX = Math.sin(t * swaySpeed * s.sway + s.phase + u * 4.2)
+                    * amp * Math.pow(u, 1.4)
+                    + jerk * R * 0.10 * u;
+      const spread = (f * 2 - 1) * R * 0.22 * u * (0.7 + 0.3 * c);
+      pts.push([rootX + swayX + spread, rootY + L * u]);
+    }
+    ctx.strokeStyle = rgba(color, (0.16 + 0.30 * v * pulse) * dim);
+    ctx.lineWidth = Math.max(1, R * 0.012);
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let k = 1; k <= SEG; k++) ctx.lineTo(pts[k][0], pts[k][1]);
+    ctx.stroke();
+
+    /* świecące punkty wzdłuż macki: jasność z bina FFT + fala światła */
+    for (let k = 3; k <= SEG; k += 3) {
+      const u = k / SEG;
+      let b = v * (1 - u * 0.55);
+      if (wavePos >= 0) b += Math.exp(-Math.pow((u - wavePos) * 5, 2)) * (0.4 + levelSm);
+      if (b < 0.05) continue;
+      ctx.fillStyle = rgba(color, clamp01(b) * 0.85 * pulse * dim);
+      ctx.beginPath();
+      ctx.arc(pts[k][0], pts[k][1], Math.max(1, R * 0.016 * (0.5 + b)), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  /* --- ramiona gębowe: szerokie falbaniaste wstęgi w środku --- */
+  for (let i = 0; i < CFG.oralArms; i++) {
+    const f = CFG.oralArms === 1 ? 0 : i / (CFG.oralArms - 1);
+    const rootX = cx + (f * 2 - 1) * bw * 0.30;
+    const L = R * (1.55 + 0.25 * Math.sin(i * 2.1)) * (1 - 0.12 * Math.max(0, c));
+    const w0 = R * 0.17;
+    const SEG = 18, left = [], right = [];
+    for (let k = 0; k <= SEG; k++) {
+      const u = k / SEG;
+      const swayX = Math.sin(t * 1.3 + i * 1.7 + u * 3.4) * R * 0.13 * u * (0.6 + levelSm * 0.8);
+      const wdt = w0 * (1 - u * 0.75) * (0.75 + 0.25 * Math.sin(u * 14 - t * 3 + i));
+      left.push([rootX + swayX - wdt, cy + R * 0.04 + L * u]);
+      right.push([rootX + swayX + wdt, cy + R * 0.04 + L * u]);
+    }
+    const grad = ctx.createLinearGradient(0, cy, 0, cy + L);
+    grad.addColorStop(0, rgba(color, 0.34 * pulse * dim));
+    grad.addColorStop(1, rgba(color, 0.02));
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(left[0][0], left[0][1]);
+    for (let k = 1; k <= SEG; k++) ctx.lineTo(left[k][0], left[k][1]);
+    for (let k = SEG; k >= 0; k--) ctx.lineTo(right[k][0], right[k][1]);
+    ctx.closePath(); ctx.fill();
+  }
+
+  /* --- kopuła --- */
+  const bellPath = () => {
+    ctx.beginPath();
+    const N = 48;
+    for (let k = 0; k <= N; k++) {           // łuk kopuły od lewego brzegu do prawego
+      const a = Math.PI - (k / N) * Math.PI;
+      const x = cx + Math.cos(a) * bw;
+      const y = cy - Math.sin(a) * bh;
+      k === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    }
+    const scallops = 9;                       // falowany brzeg (płatki)
+    for (let k = 1; k <= scallops * 6; k++) {
+      const f = k / (scallops * 6);
+      const x = cx + bw - f * bw * 2;
+      const y = cy + Math.abs(Math.sin(f * scallops * Math.PI)) * R * 0.055
+                  * (1 + 0.4 * Math.sin(t * 2.2 + f * 9));
+      ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+  };
+
+  const bellGrad = ctx.createRadialGradient(
+    cx, cy - bh * 0.55, R * 0.1, cx, cy - bh * 0.2, bw * 1.15);
+  bellGrad.addColorStop(0, rgba(color, 0.42 * pulse * dim));
+  bellGrad.addColorStop(0.55, rgba(color, 0.20 * pulse * dim));
+  bellGrad.addColorStop(1, rgba(color, 0.06 * pulse * dim));
+  bellPath();
+  ctx.fillStyle = bellGrad; ctx.fill();
+  ctx.strokeStyle = rgba(color, 0.65 * pulse * dim);
+  ctx.lineWidth = Math.max(1.2, R * 0.014);
+  ctx.stroke();
+
+  /* kanały promieniste od środka do brzegu */
+  ctx.lineWidth = Math.max(1, R * 0.008);
+  for (let i = 0; i < 12; i++) {
+    const a = Math.PI - (i / 11) * Math.PI;
+    ctx.strokeStyle = rgba(color, 0.20 * pulse * dim);
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - bh * 0.42);
+    ctx.quadraticCurveTo(
+      cx + Math.cos(a) * bw * 0.55, cy - Math.sin(a) * bh * 0.75,
+      cx + Math.cos(a) * bw * 0.97, cy - Math.sin(a) * bh * 0.97 + R * 0.02);
+    ctx.stroke();
+  }
+
+  /* gonady: cztery podkowy jak u chełbi, świecą z głosem */
+  ctx.save();
+  ctx.shadowColor = rgba(color, 0.9);
+  ctx.shadowBlur = R * 0.09 * pulse * (0.5 + levelSm);
+  ctx.strokeStyle = rgba(color, 0.85 * pulse * dim);
+  ctx.lineWidth = Math.max(2, R * 0.045);
+  for (let i = 0; i < 4; i++) {
+    const a = i * Math.PI / 2 + Math.PI / 4;
+    const gx = cx + Math.cos(a) * bw * 0.34;
+    const gy = cy - bh * 0.48 + Math.sin(a) * bh * 0.20;
+    ctx.beginPath();
+    ctx.arc(gx, gy, R * 0.13, a + 0.7, a + Math.PI * 2 - 0.7);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  /* segmenty brzegu kopuły = 32 biny FFT */
+  for (let i = 0; i < 32; i++) {
+    const v = binVal(i);
+    if (v < 0.04) continue;
+    const a0 = Math.PI - (i / 32) * Math.PI;
+    const a1 = Math.PI - ((i + 1) / 32) * Math.PI;
+    ctx.strokeStyle = rgba(color, v * 0.8 * pulse * dim);
+    ctx.lineWidth = Math.max(2, R * 0.03 * (0.4 + v));
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, bw, bh, 0, -a0, -a1);
+    ctx.stroke();
+  }
+
+  /* processing: światło krąży po kopule */
+  if (currentState === 'processing') {
+    const a = -t * 1.9; // kąt biegnącego światła
+    const lx = cx + Math.cos(a) * bw * 0.72;
+    const ly = cy - bh * 0.42 + Math.sin(a) * bh * 0.38;
+    const lg = ctx.createRadialGradient(lx, ly, 0, lx, ly, R * 0.55);
+    lg.addColorStop(0, rgba(color, 0.55 * pulse));
+    lg.addColorStop(1, rgba(color, 0));
+    ctx.fillStyle = lg;
+    ctx.beginPath(); ctx.arc(lx, ly, R * 0.55, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = rgba(color, 0.95 * pulse);
+    ctx.beginPath(); ctx.arc(lx, ly, Math.max(2, R * 0.035), 0, Math.PI * 2); ctx.fill();
+  }
+
+  ctx.restore(); // koniec obrotu processing
+
+  /* success / update: rozbłysk + pierścień światła od kopuły */
+  if (currentState === 'success' || currentState === 'update') {
+    const age = (t - stateSince) % 1.8, f = age / 1.8;
+    const flash = ctx.createRadialGradient(cx, cy - bh * 0.3, 0, cx, cy - bh * 0.3, R * 2.2);
+    flash.addColorStop(0, rgba(color, (1 - f) * 0.45));
+    flash.addColorStop(1, rgba(color, 0));
+    ctx.fillStyle = flash;
+    ctx.beginPath(); ctx.arc(cx, cy - bh * 0.3, R * 2.2, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = rgba(color, (1 - f) * 0.7);
+    ctx.lineWidth = Math.max(1.5, R * 0.03 * (1 - f));
+    ctx.beginPath();
+    ctx.ellipse(cx, cy - bh * 0.3, bw * (1 + f * 1.1), bh * (1 + f * 1.1), 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  /* bąbelki */
+  bubbles = bubbles.filter(b => b.life > 0 && b.y > -10);
+  for (const b of bubbles) {
+    b.y -= b.vy * dt;
+    b.x += Math.sin(t * 3 + b.wob) * 14 * dt;
+    b.life -= dt * 0.35;
+    ctx.strokeStyle = rgba(b.color, clamp01(b.life) * 0.7);
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = `rgba(255,255,255,${clamp01(b.life) * 0.5})`;
+    ctx.beginPath(); ctx.arc(b.x - b.r * 0.35, b.y - b.r * 0.35, b.r * 0.28, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+function animate(now) {
+  if (!isAnimating) return;
+  if (hiddenSince !== null) {
+    if (currentState !== 'hidden') hiddenSince = null;
+    else if (performance.now() - hiddenSince > 1500) {
+      hiddenSince = null; isAnimating = false; animationFrameId = null;
+      draw(0, 0); return;
+    }
+  }
+  animationFrameId = requestAnimationFrame(animate);
+  const t = now * 0.001, dt = Math.min(0.05, lastT ? t - lastT : 0.016);
+  lastT = t;
+  draw(t, dt);
+}
+function startAnimation() {
+  if (isAnimating) return;
+  isAnimating = true; lastT = 0;
+  animationFrameId = requestAnimationFrame(animate);
+}
+function stopAnimation() {
+  hideErrorText(); hideSuccessText();
+  if (!isAnimating) { draw(0, 0); return; }
+  if (navigator.userAgent.includes('Linux')) { hiddenSince = performance.now(); return; }
+  isAnimating = false;
+  if (animationFrameId) cancelAnimationFrame(animationFrameId);
+  animationFrameId = null;
+  draw(0, 0);
+}
+
+/* --- teksty: jak w oryginale --- */
+const $ = id => document.getElementById(id);
+function showErrorText(m) { if (m) { $('errorText').textContent = m; $('errorText').style.display = 'block'; } }
+function hideErrorText() { $('errorText').style.display = 'none'; }
+function showSuccessText(m, color = '#4caf50') {
+  if (!m) return;
+  const el = $('successText');
+  el.textContent = m; el.style.color = color;
+  el.style.borderColor = color; el.style.textShadow = `0 0 10px ${color}88`;
+  el.style.display = 'block';
+}
+function hideSuccessText() { $('successText').style.display = 'none'; }
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  $('responseText').textContent = text;
+  $('responseText').style.display = 'block';
+}
+function hideResponseText() { $('responseText').style.display = 'none'; }
+
+function changeState(newState, data = {}) {
+  if (currentState === newState && !data?.errorMessage && !data?.successMessage) return;
+  hideErrorText(); hideSuccessText();
+  if (newState === 'hidden') hideResponseText();
+  audioBuffer = [];
+  currentState = newState;
+  stateSince = performance.now() * 0.001;
+  if (newState === 'connecting') growSm = 0.45; // mała meduza rośnie od nowa
+  if (newState === 'error' && data.errorMessage) errorMessage = data.errorMessage;
+  if (['success', 'connecting', 'update'].includes(newState) && data.successMessage)
+    successMessage = data.successMessage;
+  if (newState === 'hidden') { stopAnimation(); return; }
+  if (newState === 'error') showErrorText(errorMessage);
+  else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+  else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+  else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+  startAnimation();
+}
+
+/* --- WebSocket: protokół animation_server.py --- */
+const DEMO = new URLSearchParams(location.search).has('demo');
+function initWebSocket() {
+  GLaSSISTOverlay.fitArtwork(0.7);
+  GLaSSISTOverlay.connect(packet => {
+    if (packet.type === 'state_change' && packet.state !== 'responding') hideResponseText();
+    handleWebSocketMessage(packet);
+  }, () => currentState);
+}
+function handleWebSocketMessage(data) {
+  switch (data.type) {
+    case 'state_change': changeState(data.state, data); break;
+    case 'audio_data': audioData = data.fft || []; break;
+    case 'response_text': showResponseText(data.text); break;
+    case 'pong': break;
+  }
+}
+
+/* --- demo (?demo=1): panel stanów + symulowany głos --- */
+if (DEMO) {
+  document.body.style.background =
+    'radial-gradient(ellipse at 50% 30%, #0a2e44 0%, #04121f 55%, #020a12 100%)';
+  const bar = $('demo'); bar.style.display = 'flex';
+  const msgs = { error: { errorMessage: 'Brak połączenia z serwerem' },
+                 success: { successMessage: 'Połączenie udane' },
+                 connecting: { successMessage: 'Łączenie…' },
+                 update: { successMessage: 'Dostępna nowa wersja' } };
+  ['hidden','listening','processing','responding','connecting','success','error','update']
+    .forEach(s => {
+      const b = document.createElement('button');
+      b.textContent = s;
+      b.onclick = () => {
+        bar.querySelectorAll('button').forEach(x => x.classList.remove('on'));
+        b.classList.add('on');
+        changeState(s, msgs[s] || {});
+        if (s === 'responding') showResponseText('Jasne, już sprawdzam.');
+      };
+      bar.appendChild(b);
+    });
+  setInterval(() => { // symulacja widma głosu: sylaby + pauzy
+    const t = performance.now() * 0.001;
+    const env = Math.max(0, Math.sin(t * 1.7)) * (0.55 + 0.45 * Math.sin(t * 7.3));
+    audioData = Array.from({ length: 32 }, (_, i) =>
+      Math.max(0, env * Math.exp(-i / 11) * (0.7 + 0.5 * Math.random())));
+  }, 50);
+  changeState('listening');
+}
+
+initWebSocket();
+</script>
+</body>
+</html>

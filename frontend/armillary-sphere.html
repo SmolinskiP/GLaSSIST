@@ -1,0 +1,635 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>Armillary Sphere — GLaSSIST</title>
+<link rel="stylesheet" href="theme-edge-fade.css" />
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { background:transparent; overflow:hidden; height:100%; }
+  body { -webkit-app-region: drag; font-family:'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+  #container { width:100vw; height:100vh; position:relative; background:transparent; }
+  #canvas { display:block; width:100%; height:100%; background:transparent; }
+  #errorText, #successText {
+    position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+    font-size:14px; font-weight:bold; text-align:center; pointer-events:none;
+    z-index:1000; display:none; max-width:280px; line-height:1.4;
+    background:rgba(0,0,0,.7); padding:10px 15px; border-radius:8px;
+  }
+  #errorText { color:#f44336; border:1px solid #f44336;
+    text-shadow:0 0 10px rgba(244,67,54,.8); animation:pulse-error .7s infinite alternate ease-in-out; }
+  #successText { color:#4caf50; border:1px solid #4caf50; text-shadow:0 0 10px rgba(76,175,80,.8); }
+  #responseText {
+    position:absolute; bottom:20%; left:50%; transform:translateX(-50%);
+    color:#2196f3; font-size:16px; font-weight:500; text-align:center;
+    text-shadow:0 0 10px rgba(33,150,243,.8); pointer-events:none; z-index:1000;
+    display:none; max-width:80%; line-height:1.5; background:rgba(0,0,0,.8);
+    padding:15px 20px; border-radius:12px; border:1px solid #2196f3;
+    animation:typewriter .8s ease-out;
+  }
+  @keyframes pulse-error { from{opacity:.8} to{opacity:1} }
+  @keyframes typewriter { from{opacity:0; transform:translateX(-50%) scale(.9)}
+                          to{opacity:1; transform:translateX(-50%) scale(1)} }
+  #demo { position:fixed; left:10px; bottom:10px; z-index:2000; display:none;
+    gap:6px; flex-wrap:wrap; max-width:92vw; -webkit-app-region:no-drag; }
+  #demo button { min-height:36px; padding:6px 12px; border-radius:8px; cursor:pointer;
+    border:1px solid rgba(255,255,255,.35); background:rgba(10,10,14,.85); color:#eee; font-size:13px; }
+  #demo button.on { border-color:#fff; background:rgba(60,60,80,.9); }
+</style>
+</head>
+<body>
+<div id="container">
+  <canvas id="canvas"></canvas>
+  <div id="errorText"></div>
+  <div id="successText"></div>
+  <div id="responseText"></div>
+</div>
+<div id="demo"></div>
+<script src="theme-runtime.js"></script>
+<script>
+'use strict';
+/* Motyw Sfera armilarna dla GLaSSIST — zamienny frontend na protokół
+   animation_server.py. WebSocket ws://localhost:8765 (port z hasha
+   #animation_port), komunikaty state_change / audio_data (FFT, 32 biny) /
+   response_text; klient wysyła ready, ping co 30 s, klik przy hidden =
+   activate_voice_command. Kolory stanów, teksty i normalizacja poziomu
+   identyczne jak w oryginale. Podgląd bez serwera: dopisz ?demo=1. */
+
+const CFG = {
+  radius: 0.335,      // promień sfery jako ułamek min(szerokość, wysokość)
+  earthR: 0.155,      // promień Ziemi jako ułamek promienia sfery
+  axisTilt: 0.41,     // nachylenie osi sfery (rad, ~23,5°)
+  viewTilt: -0.34,    // kąt patrzenia na scenę (rad)
+  segments: 140,      // segmentów na pierścień (płynność i sortowanie głębi)
+  ticks: 72,          // kresek podziałki na ekliptyce (co 5°)
+  stars: 80,          // drobne punkty w tle
+  brass: '#c9a24b',   // mosiądz pierścieni
+  brassDark: '#7a5c22',
+};
+
+const stateColors = {
+  hidden:'#000000', listening:'#4fc3f7', processing:'#ff9800',
+  responding:'#9c27b0', error:'#f44336', success:'#4caf50',
+  connecting:'#ffeb3b', update:'#00e5ff'
+};
+
+let currentState = 'hidden', audioData = [];
+let errorMessage = '', successMessage = '', responseTextEnabled = true;
+let isAnimating = false, animationFrameId = null, hiddenSince = null;
+
+/* --- normalizacja poziomu: identyczna jak w oryginalnym frontendzie --- */
+let audioBuffer = [], audioHistory = [];
+const AUDIO_BUFFER_SIZE = 5, HISTORY_SIZE = 100;
+let audioBaseline = 0.15, audioMax = 0.5;
+
+function normalizeAudioLevel(rawLevel) {
+  const cappedLevel = Math.min(rawLevel, audioMax);
+  const range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+  if (cappedLevel < audioBaseline) return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+function processAudioLevel(data) {
+  if (!data || data.length === 0) return 0;
+  let avgLevel = 0, count = 0;
+  const relevantRange = Math.min(data.length, 20);
+  for (let i = 0; i < relevantRange; i++) {
+    const weight = (relevantRange - i) / relevantRange;
+    avgLevel += data[i] * weight; count += weight;
+  }
+  if (count <= 0) return 0;
+  const rawLevel = avgLevel / count;
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+  if (audioHistory.length > 10) {
+    const sorted = [...audioHistory].sort((a, b) => a - b);
+    audioBaseline = audioBaseline * 0.9 + sorted[Math.floor(sorted.length * 0.15)] * 0.1;
+    audioMax = audioMax * 0.9 + sorted[Math.floor(sorted.length * 0.9)] * 0.1;
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+  audioBuffer.push(normalizeAudioLevel(rawLevel));
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+  return audioBuffer.reduce((a, b) => a + b, 0) / audioBuffer.length;
+}
+
+/* --- rysowanie --- */
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, DPR = 1;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = W * DPR; canvas.height = H * DPR;
+}
+window.addEventListener('resize', resize); resize();
+
+function hexRGB(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [n >> 16 & 255, n >> 8 & 255, n & 255];
+}
+const clamp01 = v => Math.max(0, Math.min(1, v));
+function mix(hexA, hexB, f, a) {
+  const A = hexRGB(hexA), B = hexRGB(hexB);
+  return `rgba(${Math.round(A[0]+(B[0]-A[0])*f)},${Math.round(A[1]+(B[1]-A[1])*f)},${Math.round(A[2]+(B[2]-A[2])*f)},${a})`;
+}
+const rgba = (hex, a) => mix(hex, hex, 0, a);
+
+/* --- prosta projekcja 3D: obrót sfery wokół osi, widok, nachylenie osi --- */
+function rotX(p, a) { const c = Math.cos(a), s = Math.sin(a);
+  return [p[0], p[1]*c - p[2]*s, p[1]*s + p[2]*c]; }
+function rotY(p, a) { const c = Math.cos(a), s = Math.sin(a);
+  return [p[0]*c + p[2]*s, p[1], -p[0]*s + p[2]*c]; }
+function rotZ(p, a) { const c = Math.cos(a), s = Math.sin(a);
+  return [p[0]*c - p[1]*s, p[0]*s + p[1]*c, p[2]]; }
+
+/* punkt pierścienia: środek c, promień r, baza płaszczyzny u/v, kąt a */
+function ringPoint(c, r, u, v, a) {
+  const ca = Math.cos(a) * r, sa = Math.sin(a) * r;
+  return [c[0] + u[0]*ca + v[0]*sa, c[1] + u[1]*ca + v[1]*sa, c[2] + u[2]*ca + v[2]*sa];
+}
+
+const stars = Array.from({ length: CFG.stars }, () => ({
+  x: Math.random(), y: Math.random(), r: 0.5 + Math.random() * 1.3,
+  tw: 0.4 + Math.random() * 1.6, ph: Math.random() * Math.PI * 2,
+}));
+
+/* kontynenty Ziemi: plamy w współrzędnych (długość, szerokość, rozmiar) */
+const continents = [
+  [-0.6, 0.45, 0.42], [0.15, 0.62, 0.34], [0.75, 0.28, 0.46],
+  [-0.25, -0.05, 0.36], [0.45, -0.42, 0.30], [-0.85, -0.38, 0.26],
+  [1.25, 0.55, 0.28], [-1.35, 0.15, 0.24],
+];
+
+let lastT = 0, stateSince = 0, smoothBins = new Array(32).fill(0);
+let levelSm = 0, spin = 0, spinSm = 0.3, foldSm = 1, sunA = 0.8, moonA = 2.4;
+
+function draw(t, dt) {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  if (currentState === 'hidden') return;
+
+  const color = stateColors[currentState] || '#4fc3f7';
+  const audioMode = currentState === 'listening' || currentState === 'responding';
+  const level = audioMode ? (GLaSSISTOverlay.level ?? processAudioLevel(audioData))
+              : currentState === 'success' ? 0.85 : 0.3;
+  levelSm += (level - levelSm) * Math.min(1, dt * 10);
+
+  /* puls jasności per stan, jak w oryginale */
+  let pulse = currentState === 'processing' ? 0.6 + 0.4 * Math.sin(t * 2)
+            : currentState === 'error' ? 0.6 + 0.4 * Math.sin(t * 6)
+            : currentState === 'connecting' ? 0.6 + 0.4 * Math.sin(t * 1)
+            : currentState === 'update' ? 0.6 + 0.4 * Math.sin(t * 4.5)
+            : currentState === 'success' ? 1
+            : 0.7 + levelSm * 0.3;
+  if (currentState === 'error')
+    pulse *= 0.72 + 0.28 * Math.sin(t * 31) * Math.sin(t * 17.3);
+  const dim = currentState === 'connecting' ? 0.75 : 1;
+
+  /* prędkość obrotu: listening przyspiesza z głosem, processing dostojna,
+     error zacina się (szarpnięcia i cofki) */
+  let spinTarget = currentState === 'listening' ? 0.22 + levelSm * 1.5
+                 : currentState === 'responding' ? 0.35 + levelSm * 0.7
+                 : currentState === 'processing' ? 0.5
+                 : currentState === 'connecting' ? 0.18
+                 : currentState === 'success' || currentState === 'update' ? 0.85
+                 : currentState === 'error' ? 0.12
+                 : 0.3;
+  if (currentState === 'error')
+    spinTarget *= 1 + 2.6 * Math.sin(t * 6.7) * Math.sin(t * 2.9) - (Math.sin(t * 11) > 0.86 ? 3.2 : 0);
+  spinSm += (spinTarget - spinSm) * Math.min(1, dt * (currentState === 'error' ? 14 : 4));
+  spin += spinSm * dt;
+  sunA += dt * (0.10 + spinSm * 0.25);
+  moonA += dt * (0.55 + spinSm * 0.8);
+
+  /* connecting: pierścienie składają się wokół Ziemi (fold 0 → 1) */
+  const foldTarget = currentState === 'connecting'
+    ? Math.min(1, 0.08 + (t - stateSince) * 0.30) : 1;
+  foldSm += (foldTarget - foldSm) * Math.min(1, dt * 2.2);
+  const fold = foldSm;
+
+  const S = Math.min(W, H);
+  const cx = W / 2 + (currentState === 'error' ? Math.sin(t * 23) * 2 * pulse : 0);
+  const cy = H / 2 - S * 0.045 + (currentState === 'error' ? Math.cos(t * 19) * 1.6 * pulse : 0);
+  const R = S * CFG.radius * (0.62 + 0.38 * fold);
+
+  for (let i = 0; i < 32; i++) {
+    const bin = audioData.length ? (audioData[i] || 0) : 0;
+    smoothBins[i] += (bin - smoothBins[i]) * Math.min(1, dt * 14);
+  }
+  const binVal = i => audioMode ? clamp01(smoothBins[i] * 1.7) : pulse * 0.25;
+
+  /* transformacja punktu sfery na ekran; zwraca [x, y, z] (z: głębia) */
+  const proj = p => {
+    let q = rotY(p, spin);
+    q = rotX(q, CFG.viewTilt);
+    q = rotZ(q, CFG.axisTilt);
+    return [cx + q[0], cy - q[1], q[2]];
+  };
+  /* pierścień horyzontu i podstawa nie obracają się ze sferą */
+  const projFixed = p => {
+    const q = rotX(p, CFG.viewTilt);
+    return [cx + q[0], cy - q[1], q[2]];
+  };
+
+  /* tło: drobne punkty */
+  for (const s of stars) {
+    const a = 0.05 + 0.13 * (0.5 + 0.5 * Math.sin(t * s.tw + s.ph));
+    ctx.fillStyle = rgba(color, a * pulse * dim);
+    ctx.beginPath(); ctx.arc(s.x * W, s.y * H, s.r, 0, Math.PI * 2); ctx.fill();
+  }
+
+  /* poświata całości */
+  const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, R * 1.55);
+  glow.addColorStop(0, rgba(color, 0.13 * pulse * dim));
+  glow.addColorStop(0.6, mix(CFG.brass, color, 0.4, 0.05 * pulse * dim));
+  glow.addColorStop(1, rgba(color, 0));
+  ctx.fillStyle = glow;
+  ctx.beginPath(); ctx.arc(cx, cy, R * 1.55, 0, Math.PI * 2); ctx.fill();
+
+  /* --- definicje pierścieni (przestrzeń sfery, oś = Y) --- */
+  const eclTilt = CFG.axisTilt * fold; // ekliptyka nachylona do równika
+  const rings = [
+    /* równik */
+    { c:[0,0,0], r:R, u:[1,0,0], v:[0,0,1], w:0.011, alpha:0.95 },
+    /* południki: przy składaniu kładą się ku płaszczyźnie równika */
+    { c:[0,0,0], r:R, u:[1,0,0], v:rotX([0,1,0], (1-fold)*Math.PI/2), w:0.008, alpha:0.8 },
+    { c:[0,0,0], r:R, u:[0,0,1], v:rotX([0,1,0], -(1-fold)*Math.PI/2), w:0.008, alpha:0.8 },
+    { c:[0,0,0], r:R*0.995, u:[Math.SQRT1_2,0,Math.SQRT1_2],
+      v:rotY(rotX([0,1,0], (1-fold)*Math.PI/2), Math.PI/4), w:0.005, alpha:0.45 },
+    /* zwrotniki i koła podbiegunowe */
+    { c:[0, R*0.40*fold, 0], r:R*0.917, u:[1,0,0], v:[0,0,1], w:0.0045, alpha:0.5 },
+    { c:[0,-R*0.40*fold, 0], r:R*0.917, u:[1,0,0], v:[0,0,1], w:0.0045, alpha:0.5 },
+    { c:[0, R*0.917*fold, 0], r:R*0.40, u:[1,0,0], v:[0,0,1], w:0.004, alpha:0.4 },
+    { c:[0,-R*0.917*fold, 0], r:R*0.40, u:[1,0,0], v:[0,0,1], w:0.004, alpha:0.4 },
+  ];
+  /* ekliptyka: szeroki pas z podziałką, osobno rysowana */
+  const ecl = { u:[1,0,0], v:rotX([0,0,1], eclTilt), rIn:R*0.965, rOut:R*1.075 };
+
+  const SEG = CFG.segments;
+  const ringPts = rings.map(rg => {
+    const pts = [];
+    for (let k = 0; k <= SEG; k++) pts.push(proj(ringPoint(rg.c, rg.r, rg.u, rg.v, k/SEG*Math.PI*2)));
+    return pts;
+  });
+  const eclIn = [], eclOut = [];
+  for (let k = 0; k <= SEG; k++) {
+    const a = k/SEG*Math.PI*2;
+    eclIn.push(proj(ringPoint([0,0,0], ecl.rIn, ecl.u, ecl.v, a)));
+    eclOut.push(proj(ringPoint([0,0,0], ecl.rOut, ecl.u, ecl.v, a)));
+  }
+  const horizonPts = [];
+  for (let k = 0; k <= SEG; k++)
+    horizonPts.push(projFixed(ringPoint([0,0,0], R*1.16, [1,0,0], [0,0,1], k/SEG*Math.PI*2)));
+
+  /* rozbłysk success/update: fala jasności biegnąca po pierścieniach */
+  const flashAge = (currentState === 'success' || currentState === 'update')
+    ? ((t - stateSince) % 1.6) / 1.6 : -1;
+  const flashAt = ang => {
+    if (flashAge < 0) return 0;
+    let d = Math.abs(((ang - flashAge*Math.PI*2) % (Math.PI*2) + Math.PI*3) % (Math.PI*2) - Math.PI);
+    return Math.exp(-d*d*6) * (1 - flashAge*0.55);
+  };
+
+  ctx.lineCap = 'round';
+
+  /* jeden przebieg pierścieni: front=false tył (przygaszony), true przód */
+  function drawRings(front) {
+    rings.forEach((rg, ri) => {
+      const pts = ringPts[ri];
+      for (let k = 0; k < SEG; k++) {
+        const z = (pts[k][2] + pts[k+1][2]) / 2;
+        if ((z >= 0) !== front) continue;
+        const depth = 0.45 + 0.55 * clamp01(z / R * 0.5 + 0.5);
+        const fl = flashAt(k/SEG*Math.PI*2);
+        const acc = currentState === 'error' ? 0.55 : 0.22 + fl*0.7;
+        ctx.strokeStyle = mix(CFG.brass, color, clamp01(acc),
+          clamp01(rg.alpha * depth * pulse * dim + fl*0.5));
+        ctx.lineWidth = Math.max(1, S * rg.w * (0.75 + depth*0.45) * (1 + fl*0.8));
+        ctx.beginPath();
+        ctx.moveTo(pts[k][0], pts[k][1]);
+        ctx.lineTo(pts[k+1][0], pts[k+1][1]);
+        ctx.stroke();
+      }
+    });
+
+    /* pas ekliptyki: wypełnienie między krawędziami + krawędzie + podziałka */
+    for (let k = 0; k < SEG; k++) {
+      const z = (eclIn[k][2] + eclIn[k+1][2]) / 2;
+      if ((z >= 0) !== front) continue;
+      const depth = 0.45 + 0.55 * clamp01(z / R * 0.5 + 0.5);
+      const fl = flashAt(k/SEG*Math.PI*2);
+      ctx.fillStyle = mix(CFG.brassDark, color, 0.18 + fl*0.6,
+        (0.20 + fl*0.35) * depth * pulse * dim);
+      ctx.beginPath();
+      ctx.moveTo(eclIn[k][0], eclIn[k][1]);
+      ctx.lineTo(eclOut[k][0], eclOut[k][1]);
+      ctx.lineTo(eclOut[k+1][0], eclOut[k+1][1]);
+      ctx.lineTo(eclIn[k+1][0], eclIn[k+1][1]);
+      ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = mix(CFG.brass, color, 0.25 + fl*0.7,
+        clamp01(0.9 * depth * pulse * dim + fl*0.5));
+      ctx.lineWidth = Math.max(1, S * 0.006 * (0.75 + depth*0.45));
+      ctx.beginPath();
+      ctx.moveTo(eclOut[k][0], eclOut[k][1]);
+      ctx.lineTo(eclOut[k+1][0], eclOut[k+1][1]);
+      ctx.stroke();
+    }
+    /* kreski podziałki: jaśnieją od binów FFT, co szósta dłuższa (znak zodiaku) */
+    for (let i = 0; i < CFG.ticks; i++) {
+      const a = i / CFG.ticks * Math.PI * 2;
+      const long = i % 6 === 0;
+      const r0 = ecl.rIn + (ecl.rOut - ecl.rIn) * (long ? 0.08 : 0.34);
+      const r1 = ecl.rIn + (ecl.rOut - ecl.rIn) * (long ? 0.92 : 0.66);
+      const p0 = proj(ringPoint([0,0,0], r0, ecl.u, ecl.v, a));
+      const p1 = proj(ringPoint([0,0,0], r1, ecl.u, ecl.v, a));
+      if ((p0[2] >= 0) !== front) continue;
+      const v = binVal(Math.floor(i / CFG.ticks * 32) % 32);
+      const depth = 0.4 + 0.6 * clamp01(p0[2] / R * 0.5 + 0.5);
+      ctx.strokeStyle = mix(CFG.brass, color, 0.35 + v*0.65,
+        clamp01((0.35 + v*0.85) * depth * pulse * dim));
+      ctx.lineWidth = Math.max(1, S * (long ? 0.005 : 0.0032) * (1 + v*0.9));
+      ctx.beginPath(); ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]); ctx.stroke();
+    }
+  }
+
+  /* pierścień horyzontu (stały) — tył przed sferą, przód po niej */
+  function drawHorizon(front) {
+    for (let k = 0; k < SEG; k++) {
+      const z = (horizonPts[k][2] + horizonPts[k+1][2]) / 2;
+      if ((z >= 0) !== front) continue;
+      const depth = 0.45 + 0.55 * clamp01(z / R * 0.5 + 0.5);
+      ctx.strokeStyle = mix(CFG.brassDark, color, 0.15, 0.75 * depth * pulse * dim);
+      ctx.lineWidth = Math.max(1.2, S * 0.009 * (0.75 + depth*0.45));
+      ctx.beginPath();
+      ctx.moveTo(horizonPts[k][0], horizonPts[k][1]);
+      ctx.lineTo(horizonPts[k+1][0], horizonPts[k+1][1]);
+      ctx.stroke();
+    }
+  }
+
+  /* oś ze strzałką: pręt przez bieguny, grot na górze, kulka na dole */
+  function drawAxis(front) {
+    const top = proj([0, R*1.30, 0]), bot = proj([0, -R*1.22, 0]);
+    const mid = proj([0, 0, 0]);
+    if (front) {
+      ctx.strokeStyle = mix(CFG.brass, color, 0.3, 0.9 * pulse * dim);
+      ctx.lineWidth = Math.max(1.2, S * 0.006);
+      ctx.beginPath(); ctx.moveTo(mid[0], mid[1]); ctx.lineTo(top[0], top[1]); ctx.stroke();
+      /* grot strzałki */
+      const dx = top[0]-mid[0], dy = top[1]-mid[1];
+      const len = Math.hypot(dx, dy) || 1, ux = dx/len, uy = dy/len;
+      const ah = S * 0.045, aw = S * 0.016;
+      ctx.fillStyle = mix(CFG.brass, color, 0.45, clamp01(pulse * dim + 0.15));
+      ctx.beginPath();
+      ctx.moveTo(top[0] + ux*ah*0.4, top[1] + uy*ah*0.4);
+      ctx.lineTo(top[0] - ux*ah*0.6 - uy*aw, top[1] - uy*ah*0.6 + ux*aw);
+      ctx.lineTo(top[0] - ux*ah*0.6 + uy*aw, top[1] - uy*ah*0.6 - ux*aw);
+      ctx.closePath(); ctx.fill();
+    } else {
+      ctx.strokeStyle = mix(CFG.brassDark, color, 0.2, 0.55 * pulse * dim);
+      ctx.lineWidth = Math.max(1.2, S * 0.006);
+      ctx.beginPath(); ctx.moveTo(mid[0], mid[1]); ctx.lineTo(bot[0], bot[1]); ctx.stroke();
+      ctx.fillStyle = mix(CFG.brass, color, 0.3, 0.8 * pulse * dim);
+      ctx.beginPath(); ctx.arc(bot[0], bot[1], Math.max(2, S*0.011), 0, Math.PI*2); ctx.fill();
+    }
+  }
+
+  /* koraliki: Słońce na ekliptyce, Księżyc na południku */
+  function drawBead(p, r, front, bright) {
+    if ((p[2] >= 0) !== front) return;
+    ctx.save();
+    ctx.shadowColor = rgba(color, 0.95);
+    ctx.shadowBlur = S * 0.028 * pulse * (0.6 + levelSm) * bright;
+    ctx.fillStyle = mix(CFG.brass, color, 0.55, clamp01(pulse * dim + 0.25));
+    ctx.beginPath(); ctx.arc(p[0], p[1], r, 0, Math.PI*2); ctx.fill();
+    ctx.restore();
+    ctx.fillStyle = `rgba(255,255,255,${0.75 * pulse * dim})`;
+    ctx.beginPath(); ctx.arc(p[0]-r*0.3, p[1]-r*0.3, r*0.38, 0, Math.PI*2); ctx.fill();
+  }
+  const sunP = proj(ringPoint([0,0,0], (ecl.rIn+ecl.rOut)/2, ecl.u, ecl.v, sunA));
+  const moonP = proj(ringPoint([0,0,0], R, [1,0,0],
+    rotX([0,1,0], (1-fold)*Math.PI/2), moonA));
+
+  /* --- podstawa: łuk kołyski, nóżka i stopa (stałe, pod sferą) --- */
+  const baseY = cy + R * 1.42;
+  ctx.strokeStyle = mix(CFG.brassDark, color, 0.18, 0.85 * pulse * dim);
+  ctx.lineWidth = Math.max(1.4, S * 0.008);
+  ctx.beginPath(); /* kołyska pod pierścieniem horyzontu */
+  ctx.ellipse(cx, cy + R*0.06, R*1.16, R*0.62, 0, Math.PI*0.12, Math.PI*0.88);
+  ctx.stroke();
+  ctx.beginPath(); /* nóżka */
+  ctx.moveTo(cx - R*0.10, baseY - R*0.30);
+  ctx.quadraticCurveTo(cx - R*0.045, baseY - R*0.12, cx - R*0.16, baseY);
+  ctx.moveTo(cx + R*0.10, baseY - R*0.30);
+  ctx.quadraticCurveTo(cx + R*0.045, baseY - R*0.12, cx + R*0.16, baseY);
+  ctx.stroke();
+  ctx.beginPath(); /* stopa */
+  ctx.ellipse(cx, baseY, R*0.52, R*0.115, 0, 0, Math.PI*2);
+  ctx.stroke();
+  ctx.strokeStyle = mix(CFG.brass, color, 0.3, 0.55 * pulse * dim);
+  ctx.lineWidth = Math.max(1, S * 0.004);
+  ctx.beginPath();
+  ctx.ellipse(cx, baseY - R*0.045, R*0.40, R*0.085, 0, 0, Math.PI*2);
+  ctx.stroke();
+
+  /* --- tył sfery, Ziemia, przód sfery --- */
+  drawHorizon(false);
+  drawAxis(false);
+  drawRings(false);
+  drawBead(sunP, Math.max(3, S*0.016), false, 1);
+  drawBead(moonP, Math.max(2.4, S*0.011), false, 0.7);
+
+  /* Ziemia: pulsuje światłem z głosem (responding najmocniej) */
+  const earthPulse = currentState === 'responding' ? levelSm
+                   : audioMode ? levelSm * 0.55 : 0.12 + 0.08 * Math.sin(t * 2);
+  const eR = R * CFG.earthR * (1 + earthPulse * 0.10) * (0.7 + 0.3*fold);
+  ctx.save();
+  ctx.shadowColor = rgba(color, 0.9);
+  ctx.shadowBlur = eR * (0.9 + earthPulse * 1.6) * pulse;
+  const eg = ctx.createRadialGradient(cx-eR*0.35, cy-eR*0.35, eR*0.1, cx, cy, eR*1.15);
+  eg.addColorStop(0, mix('#7fd4c1', color, 0.35, clamp01(pulse*dim + 0.2)));
+  eg.addColorStop(0.55, mix('#1d6f8e', color, 0.30, 0.95 * pulse * dim));
+  eg.addColorStop(1, mix('#0a2e4a', color, 0.25, 0.95 * pulse * dim));
+  ctx.fillStyle = eg;
+  ctx.beginPath(); ctx.arc(cx, cy, eR, 0, Math.PI*2); ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  ctx.beginPath(); ctx.arc(cx, cy, eR, 0, Math.PI*2); ctx.clip();
+  /* kontynenty obracają się ze sferą */
+  for (const [lon, lat, size] of continents) {
+    const a = lon + spin;
+    const x = Math.sin(a) * Math.cos(lat), z = Math.cos(a) * Math.cos(lat);
+    if (z < -0.15) continue;
+    const px = cx + x * eR, py = cy - Math.sin(lat) * eR;
+    ctx.fillStyle = mix('#3fae6a', color, 0.30,
+      clamp01((0.35 + 0.6*z) * pulse * dim));
+    ctx.beginPath();
+    ctx.ellipse(px, py, eR*size*Math.max(0.25, z), eR*size*0.72, lat*0.6, 0, Math.PI*2);
+    ctx.fill();
+  }
+  /* siatka geograficzna */
+  ctx.strokeStyle = `rgba(255,255,255,${0.16 * pulse * dim})`;
+  ctx.lineWidth = 1;
+  for (const f of [-0.55, 0, 0.55]) {
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + f*eR, eR*Math.sqrt(1-f*f), eR*0.20*Math.sqrt(1-f*f), 0, 0, Math.PI*2);
+    ctx.stroke();
+  }
+  for (let i = 0; i < 3; i++) {
+    const a = spin + i * Math.PI/3;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, Math.abs(Math.sin(a))*eR, eR, 0, 0, Math.PI*2);
+    ctx.stroke();
+  }
+  /* błysk atmosfery od głosu */
+  if (earthPulse > 0.03) {
+    const ag = ctx.createRadialGradient(cx, cy, eR*0.4, cx, cy, eR*1.5);
+    ag.addColorStop(0, rgba(color, earthPulse * 0.35 * pulse));
+    ag.addColorStop(1, rgba(color, 0));
+    ctx.fillStyle = ag;
+    ctx.beginPath(); ctx.arc(cx, cy, eR*1.5, 0, Math.PI*2); ctx.fill();
+  }
+  ctx.restore();
+  ctx.strokeStyle = mix('#9fd8e8', color, 0.5, 0.65 * pulse * dim);
+  ctx.lineWidth = Math.max(1, S * 0.0035);
+  ctx.beginPath(); ctx.arc(cx, cy, eR, 0, Math.PI*2); ctx.stroke();
+
+  drawRings(true);
+  drawBead(sunP, Math.max(3, S*0.016), true, 1);
+  drawBead(moonP, Math.max(2.4, S*0.011), true, 0.7);
+  drawAxis(true);
+  drawHorizon(true);
+
+  /* success / update: rozbłysk z centrum */
+  if (flashAge >= 0) {
+    const flash = ctx.createRadialGradient(cx, cy, 0, cx, cy, R * 1.45);
+    flash.addColorStop(0, rgba(color, (1 - flashAge) * 0.38));
+    flash.addColorStop(1, rgba(color, 0));
+    ctx.fillStyle = flash;
+    ctx.beginPath(); ctx.arc(cx, cy, R * 1.45, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+function animate(now) {
+  if (!isAnimating) return;
+  if (hiddenSince !== null) {
+    if (currentState !== 'hidden') hiddenSince = null;
+    else if (performance.now() - hiddenSince > 1500) {
+      hiddenSince = null; isAnimating = false; animationFrameId = null;
+      draw(0, 0); return;
+    }
+  }
+  animationFrameId = requestAnimationFrame(animate);
+  const t = now * 0.001, dt = Math.min(0.05, lastT ? t - lastT : 0.016);
+  lastT = t;
+  draw(t, dt);
+}
+function startAnimation() {
+  if (isAnimating) return;
+  isAnimating = true; lastT = 0;
+  animationFrameId = requestAnimationFrame(animate);
+}
+function stopAnimation() {
+  hideErrorText(); hideSuccessText();
+  if (!isAnimating) { draw(0, 0); return; }
+  if (navigator.userAgent.includes('Linux')) { hiddenSince = performance.now(); return; }
+  isAnimating = false;
+  if (animationFrameId) cancelAnimationFrame(animationFrameId);
+  animationFrameId = null;
+  draw(0, 0);
+}
+
+/* --- teksty: jak w oryginale --- */
+const $ = id => document.getElementById(id);
+function showErrorText(m) { if (m) { $('errorText').textContent = m; $('errorText').style.display = 'block'; } }
+function hideErrorText() { $('errorText').style.display = 'none'; }
+function showSuccessText(m, color = '#4caf50') {
+  if (!m) return;
+  const el = $('successText');
+  el.textContent = m; el.style.color = color;
+  el.style.borderColor = color; el.style.textShadow = `0 0 10px ${color}88`;
+  el.style.display = 'block';
+}
+function hideSuccessText() { $('successText').style.display = 'none'; }
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  $('responseText').textContent = text;
+  $('responseText').style.display = 'block';
+}
+function hideResponseText() { $('responseText').style.display = 'none'; }
+
+function changeState(newState, data = {}) {
+  if (currentState === newState && !data?.errorMessage && !data?.successMessage) return;
+  hideErrorText(); hideSuccessText();
+  if (newState === 'hidden') hideResponseText();
+  audioBuffer = [];
+  currentState = newState;
+  stateSince = performance.now() * 0.001;
+  if (newState === 'connecting') foldSm = 0.08; // pierścienie składają się od nowa
+  if (newState === 'error' && data.errorMessage) errorMessage = data.errorMessage;
+  if (['success', 'connecting', 'update'].includes(newState) && data.successMessage)
+    successMessage = data.successMessage;
+  if (newState === 'hidden') { stopAnimation(); return; }
+  if (newState === 'error') showErrorText(errorMessage);
+  else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+  else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+  else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+  startAnimation();
+}
+
+/* --- WebSocket: protokół animation_server.py --- */
+const DEMO = new URLSearchParams(location.search).has('demo');
+function initWebSocket() {
+  GLaSSISTOverlay.fitArtwork(0.7);
+  GLaSSISTOverlay.connect(packet => {
+    if (packet.type === 'state_change' && packet.state !== 'responding') hideResponseText();
+    handleWebSocketMessage(packet);
+  }, () => currentState);
+}
+function handleWebSocketMessage(data) {
+  switch (data.type) {
+    case 'state_change': changeState(data.state, data); break;
+    case 'audio_data': audioData = data.fft || []; break;
+    case 'response_text': showResponseText(data.text); break;
+    case 'pong': break;
+  }
+}
+
+/* --- demo (?demo=1): panel stanów + symulowany głos --- */
+if (DEMO) {
+  document.body.style.background =
+    'radial-gradient(ellipse at 50% 42%, #141021 0%, #0a0714 55%, #040309 100%)';
+  const bar = $('demo'); bar.style.display = 'flex';
+  const msgs = { error: { errorMessage: 'Brak połączenia z serwerem' },
+                 success: { successMessage: 'Połączenie udane' },
+                 connecting: { successMessage: 'Łączenie…' },
+                 update: { successMessage: 'Dostępna nowa wersja' } };
+  ['hidden','listening','processing','responding','connecting','success','error','update']
+    .forEach(s => {
+      const b = document.createElement('button');
+      b.textContent = s;
+      b.onclick = () => {
+        bar.querySelectorAll('button').forEach(x => x.classList.remove('on'));
+        b.classList.add('on');
+        changeState(s, msgs[s] || {});
+        if (s === 'responding') showResponseText('Jasne, już sprawdzam.');
+      };
+      bar.appendChild(b);
+    });
+  setInterval(() => { // symulacja widma głosu: sylaby + pauzy
+    const t = performance.now() * 0.001;
+    const env = Math.max(0, Math.sin(t * 1.7)) * (0.55 + 0.45 * Math.sin(t * 7.3));
+    audioData = Array.from({ length: 32 }, (_, i) =>
+      Math.max(0, env * Math.exp(-i / 11) * (0.7 + 0.5 * Math.random())));
+  }, 50);
+  changeState('listening');
+}
+
+initWebSocket();
+</script>
+</body>
+</html>

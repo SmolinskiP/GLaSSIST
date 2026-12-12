@@ -1,0 +1,596 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>Masquerade — GLaSSIST</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { background:transparent; overflow:hidden; height:100%; }
+  body { -webkit-app-region: drag; font-family:'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+  #container { width:100vw; height:100vh; position:relative; background:transparent; }
+  #canvas { display:block; width:100%; height:100%; background:transparent; }
+
+  /* Teksty: te same id i style co w oryginalnym frontendzie. */
+  #errorText, #successText {
+    position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+    font-size:14px; font-weight:bold; text-align:center; pointer-events:none;
+    z-index:1000; display:none; max-width:280px; line-height:1.4;
+    background:rgba(0,0,0,.7); padding:10px 15px; border-radius:8px;
+  }
+  #errorText { color:#f44336; border:1px solid #f44336;
+    text-shadow:0 0 10px rgba(244,67,54,.8);
+    animation:pulse-error .7s infinite alternate ease-in-out; }
+  #successText { color:#4caf50; border:1px solid #4caf50;
+    text-shadow:0 0 10px rgba(76,175,80,.8); }
+  #responseText {
+    position:absolute; bottom:20%; left:50%; transform:translateX(-50%);
+    color:#2196f3; font-size:16px; font-weight:500; text-align:center;
+    text-shadow:0 0 10px rgba(33,150,243,.8); pointer-events:none; z-index:1000;
+    display:none; max-width:80%; line-height:1.5; background:rgba(0,0,0,.8);
+    padding:15px 20px; border-radius:12px; border:1px solid #2196f3;
+    animation:typewriter .8s ease-out;
+  }
+  @keyframes pulse-error {
+    from { opacity:.8; text-shadow:0 0 10px rgba(244,67,54,.8); }
+    to   { opacity:1;  text-shadow:0 0 20px rgba(244,67,54,1); }
+  }
+  @keyframes typewriter {
+    from { opacity:0; transform:translateX(-50%) scale(.9); }
+    to   { opacity:1; transform:translateX(-50%) scale(1); }
+  }
+
+  #demo { position:fixed; left:12px; bottom:12px; z-index:2000; display:none;
+    gap:7px; flex-wrap:wrap; max-width:94vw; -webkit-app-region:no-drag; }
+  #demo button { min-height:38px; padding:6px 14px; cursor:pointer;
+    transform:skewX(-10deg); border:2px solid #fff; background:#0a0a0a;
+    color:#fff; font-size:13px; font-weight:900; font-style:italic;
+    box-shadow:4px 4px 0 rgba(0,0,0,.55); }
+  #demo button.on { background:#fff; color:#e60012; border-color:#0a0a0a; }
+</style>
+</head>
+<body>
+<div id="container">
+  <canvas id="canvas"></canvas>
+  <div id="errorText"></div>
+  <div id="successText"></div>
+  <div id="responseText"></div>
+</div>
+<div id="demo"></div>
+
+<script src="theme-runtime.js"></script>
+<script>
+'use strict';
+/* Motyw Persona 5 dla GLaSSIST — zamienny frontend na protokół animation_server.py.
+   WebSocket ws://localhost:8765 (port z hasha #animation_port), komunikaty
+   state_change / audio_data (FFT, 32 biny) / response_text; klient wysyła
+   ready, ping co 30 s, klik przy hidden = activate_voice_command.
+   Kolory stanów i normalizacja poziomu identyczne jak w oryginale; czerwień,
+   czerń i biel Persony są bazą, kolor stanu świeci w oczach maski, na
+   końcówkach cięć i w gwiazdach. Podgląd bez serwera: dopisz ?demo=1. */
+
+const RED = '#e60012', INK = '#0a0a0a', PAPER = '#f7f7f7';
+
+const CFG = {
+  R: 0.37,            // promień kompozycji jako ułamek min(szerokość, wysokość)
+  spikes: 14,         // kolce czerwonego starbursta
+  slashes: 32,        // cięcia wokół = biny FFT
+  spin: {             // obrót starbursta [rad/s] per stan (kwantowany = cięcia UI)
+    listening: 0.22, responding: 0.30, processing: 0.85,
+    connecting: 0.07, success: 0.45, error: 0.0, update: 0.65
+  },
+};
+
+const stateColors = {
+  hidden:'#000000', listening:'#4fc3f7', processing:'#ff9800',
+  responding:'#9c27b0', error:'#f44336', success:'#4caf50',
+  connecting:'#ffeb3b', update:'#00e5ff'
+};
+
+let currentState = 'hidden', audioData = [];
+let errorMessage = '', successMessage = '', responseTextEnabled = true;
+let isAnimating = false, animationFrameId = null, hiddenSince = null;
+
+/* --- normalizacja poziomu: identyczna jak w oryginalnym frontendzie --- */
+let audioBuffer = [], audioHistory = [];
+const AUDIO_BUFFER_SIZE = 5, HISTORY_SIZE = 100;
+let audioBaseline = 0.15, audioMax = 0.5;
+
+function normalizeAudioLevel(rawLevel) {
+  const cappedLevel = Math.min(rawLevel, audioMax);
+  const range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+  if (cappedLevel < audioBaseline) return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+function processAudioLevel(data) {
+  if (!data || data.length === 0) return 0;
+  let avgLevel = 0, count = 0;
+  const relevantRange = Math.min(data.length, 20);
+  for (let i = 0; i < relevantRange; i++) {
+    const weight = (relevantRange - i) / relevantRange;
+    avgLevel += data[i] * weight; count += weight;
+  }
+  if (count <= 0) return 0;
+  const rawLevel = avgLevel / count;
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+  if (audioHistory.length > 10) {
+    const sorted = [...audioHistory].sort((a, b) => a - b);
+    audioBaseline = audioBaseline * 0.9 + sorted[Math.floor(sorted.length * 0.15)] * 0.1;
+    audioMax = audioMax * 0.9 + sorted[Math.floor(sorted.length * 0.9)] * 0.1;
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+  audioBuffer.push(normalizeAudioLevel(rawLevel));
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+  return audioBuffer.reduce((a, b) => a + b, 0) / audioBuffer.length;
+}
+
+/* --- rysowanie --- */
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, DPR = 1;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = W * DPR; canvas.height = H * DPR;
+}
+window.addEventListener('resize', resize); resize();
+
+function hexRGB(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [n >> 16 & 255, n >> 8 & 255, n & 255];
+}
+const rgba = (hex, a) => { const c = hexRGB(hex); return `rgba(${c[0]},${c[1]},${c[2]},${a})`; };
+const easeOutBack = x => { const c = 1.9; return 1 + (c + 1) * Math.pow(x - 1, 3) + c * Math.pow(x - 1, 2); };
+
+// nieregularne długości kolców (stałe, żeby kształt był rozpoznawalny)
+const SPIKE_LEN = [1.06, .82, 1.0, .76, 1.1, .86, .95, .78, 1.04, .84, 1.12, .8, .97, .88];
+const SPIKE_IN  = [.62, .7, .58, .68, .6, .72, .59, .69, .61, .71, .57, .67, .63, .7];
+
+let burstAngle = 0, orbitAngle = 0, prevLevel = 0, lastT = 0, stateSince = 0, spawnClock = 0;
+let smoothBins = new Array(32).fill(0);
+let stars = []; // cząstki-gwiazdy: {x,y,vx,vy,rot,vr,life,max,size,color} w jednostkach R
+
+function spawnStars(n, color, power) {
+  for (let i = 0; i < n && stars.length < 90; i++) {
+    const a = Math.random() * Math.PI * 2, sp = (0.5 + Math.random() * 0.9) * power;
+    stars.push({
+      x: Math.cos(a) * 0.35, y: Math.sin(a) * 0.35,
+      vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 0.25,
+      rot: Math.random() * Math.PI, vr: (Math.random() - 0.5) * 9,
+      life: 0, max: 0.55 + Math.random() * 0.5,
+      size: 0.045 + Math.random() * 0.075,
+      color: [color, PAPER, INK, RED][Math.floor(Math.random() * 4)]
+    });
+  }
+}
+
+function starPath(x, y, r, rot) {
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const rad = i % 2 ? r * 0.45 : r, a = rot + i * Math.PI / 5 - Math.PI / 2;
+    const px = x + Math.cos(a) * rad, py = y + Math.sin(a) * rad;
+    i ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
+  }
+  ctx.closePath();
+}
+
+function burstPath(R, rot, scale) {
+  ctx.beginPath();
+  for (let i = 0; i < CFG.spikes; i++) {
+    const a0 = rot + i / CFG.spikes * Math.PI * 2;
+    const a1 = rot + (i + 0.5) / CFG.spikes * Math.PI * 2;
+    const ro = R * SPIKE_LEN[i] * scale, ri = R * SPIKE_IN[i] * scale;
+    const xo = Math.cos(a0) * ro, yo = Math.sin(a0) * ro;
+    const xi = Math.cos(a1) * ri, yi = Math.sin(a1) * ri;
+    i ? ctx.lineTo(xo, yo) : ctx.moveTo(xo, yo);
+    ctx.lineTo(xi, yi);
+  }
+  ctx.closePath();
+}
+
+/* Maska Phantom Thief: biała, skrzydła uniesione na boki, ostry nos.
+   Współrzędne w jednostkach R, środek w (0,0). */
+function maskPath(R) {
+  const p = (x, y) => [x * R, y * R];
+  ctx.beginPath();
+  let [x, y] = p(-0.80, -0.30); ctx.moveTo(x, y);                    // lewy czubek skrzydła
+  [x, y] = p(-0.56, -0.40); ctx.quadraticCurveTo(...p(-0.70, -0.40), x, y);
+  [x, y] = p(-0.27, -0.31); ctx.quadraticCurveTo(...p(-0.42, -0.42), x, y); // łuk brwi
+  [x, y] = p(0, -0.21);     ctx.quadraticCurveTo(...p(-0.13, -0.27), x, y); // wcięcie czoła
+  [x, y] = p(0.27, -0.31);  ctx.quadraticCurveTo(...p(0.13, -0.27), x, y);
+  [x, y] = p(0.56, -0.40);  ctx.quadraticCurveTo(...p(0.42, -0.42), x, y);
+  [x, y] = p(0.80, -0.30);  ctx.quadraticCurveTo(...p(0.70, -0.40), x, y);  // prawy czubek
+  [x, y] = p(0.60, 0.16);   ctx.quadraticCurveTo(...p(0.66, -0.04), x, y);  // prawy bok
+  [x, y] = p(0.33, 0.35);   ctx.quadraticCurveTo(...p(0.50, 0.30), x, y);   // policzek
+  [x, y] = p(0.11, 0.23);   ctx.quadraticCurveTo(...p(0.22, 0.27), x, y);
+  [x, y] = p(0, 0.42);      ctx.lineTo(x, y);                               // czubek nosa
+  [x, y] = p(-0.11, 0.23);  ctx.lineTo(x, y);
+  [x, y] = p(-0.33, 0.35);  ctx.quadraticCurveTo(...p(-0.22, 0.27), x, y);
+  [x, y] = p(-0.60, 0.16);  ctx.quadraticCurveTo(...p(-0.50, 0.30), x, y);
+  ctx.closePath();
+}
+
+function eyePath(R, side) { // skośna szpara oka, opada ku środkowi
+  const s = side;
+  ctx.beginPath();
+  ctx.moveTo(s * 0.54 * R, -0.13 * R);
+  ctx.quadraticCurveTo(s * 0.33 * R, -0.16 * R, s * 0.13 * R, -0.01 * R);
+  ctx.quadraticCurveTo(s * 0.30 * R, 0.10 * R, s * 0.47 * R, 0.05 * R);
+  ctx.closePath();
+}
+
+function draw(t, dt) {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  if (currentState === 'hidden') return;
+
+  const color = stateColors[currentState] || '#4fc3f7';
+  const audioMode = currentState === 'listening' || currentState === 'responding';
+  const level = audioMode ? (GLaSSISTOverlay.level ?? processAudioLevel(audioData))
+              : currentState === 'success' ? 0.8 : 0.35;
+  const pulse = currentState === 'processing' ? 0.6 + 0.4 * Math.sin(t * 2)
+              : currentState === 'error' ? 0.6 + 0.4 * Math.sin(t * 6)
+              : currentState === 'connecting' ? 0.6 + 0.4 * Math.sin(t * 1)
+              : currentState === 'update' ? 0.6 + 0.4 * Math.sin(t * 4.5)
+              : 0.7 + level * 0.3;
+
+  // akcent głosu -> wysyp gwiazd
+  const spike = Math.max(0, level - prevLevel);
+  prevLevel = level;
+  if (audioMode && spike > 0.16) spawnStars(3, color, 1.1);
+  spawnClock += dt;
+  if ((currentState === 'processing' || currentState === 'update') && spawnClock > 0.45) {
+    spawnClock = 0; spawnStars(2, color, 0.8);
+  }
+
+  const cx = W / 2, cy = H / 2, R = Math.min(W, H) * CFG.R;
+  const age = t - stateSince;
+  // wejście jak cut-in; connecting: kształty składają się powoli
+  const popDur = currentState === 'connecting' ? 1.5 : 0.28;
+  const popX = Math.min(1, age / popDur);
+  const pop = currentState === 'connecting' ? 1 - Math.pow(1 - popX, 3) : easeOutBack(popX);
+  const flicker = currentState === 'error'
+    ? (Math.floor(t * 14) % 3 === 0 ? 0.94 : 1) : 1;
+  const scale = (0.55 + 0.45 * pop) * (1 + (audioMode ? level * 0.035 : (pulse - 0.7) * 0.05)) * flicker;
+
+  burstAngle += (CFG.spin[currentState] || 0.2) * dt;
+  const rot = Math.round(burstAngle / 0.035) * 0.035;     // kwantowany obrót
+  // gwiazdy orbitujące: listening wirują szybciej z głosem, processing obiegają maskę
+  orbitAngle += dt * (currentState === 'processing' ? 1.7
+    : currentState === 'listening' ? 0.5 + level * 1.8
+    : currentState === 'responding' ? 0.9 : 0.4);
+  const shake = currentState === 'error' ? (Math.random() - 0.5) * R * 0.02 : 0;
+  // error: kształty rozjeżdżają się względem maski
+  const diverge = currentState === 'error'
+    ? (Math.floor(t * 12) % 2 ? 1 : -1) * R * 0.035 * pulse : 0;
+
+  ctx.save();
+  ctx.translate(cx + shake, cy + (Math.random() - 0.5) * Math.abs(shake));
+  // dynamiczne pochylenie sceny, jak skośne kadry menu gry
+  ctx.rotate(-0.045 + Math.sin(t * 0.9) * 0.02 * (audioMode ? 0.4 + level : 0.5) + (1 - pop) * -0.14);
+  ctx.scale(scale, scale);
+  if (currentState === 'connecting') ctx.globalAlpha = 0.72 + 0.28 * pulse;
+
+  /* ukośne pasy menu za starburstem; processing: przesuwają się */
+  const barSlide = currentState === 'processing' ? ((t * 0.45) % 0.6) * R : 0;
+  ctx.save();
+  ctx.rotate(-0.32);
+  ctx.fillStyle = INK;
+  ctx.fillRect(-R * 1.28 + barSlide, -R * 0.86, R * 0.85, R * 0.13);
+  ctx.fillRect(R * 0.48 - barSlide, R * 0.74, R * 0.85, R * 0.13);
+  ctx.fillStyle = PAPER;
+  ctx.fillRect(-R * 1.28 + barSlide, -R * 0.72, R * 0.85, R * 0.035);
+  ctx.fillRect(R * 0.48 - barSlide, R * 0.88, R * 0.85, R * 0.035);
+  ctx.restore();
+
+  /* cięcia wokół: 32 kliny = biny FFT */
+  const sweep = (t * 0.55) % 1; // processing: fala obiega obwód
+  for (let i = 0; i < CFG.slashes; i++) {
+    const bin = audioData.length ? (audioData[i] || 0) : 0;
+    smoothBins[i] += (bin - smoothBins[i]) * Math.min(1, dt * 16);
+    let v;
+    if (audioMode) v = Math.min(1, smoothBins[i] * 1.7);
+    else if (currentState === 'processing') {
+      const d = Math.abs(i / CFG.slashes - sweep);
+      v = Math.max(0, 1 - Math.min(d, 1 - d) * 7) * pulse;
+    } else v = pulse * 0.45;
+    const a = i / CFG.slashes * Math.PI * 2 - Math.PI / 2;
+    const r0 = R * 0.92, r1 = R * (1.02 + v * 0.30);
+    const wHalf = R * 0.016, px = Math.cos(a + Math.PI / 2), py = Math.sin(a + Math.PI / 2);
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * r0 + px * wHalf, Math.sin(a) * r0 + py * wHalf);
+    ctx.lineTo(Math.cos(a) * r1, Math.sin(a) * r1);
+    ctx.lineTo(Math.cos(a) * r0 - px * wHalf, Math.sin(a) * r0 - py * wHalf);
+    ctx.closePath();
+    ctx.fillStyle = i % 2 ? INK : PAPER;
+    ctx.globalAlpha *= 0.35 + v * 0.65;
+    ctx.fill();
+    ctx.globalAlpha = currentState === 'connecting' ? 0.72 + 0.28 * pulse : 1;
+    if (v > 0.25) { // końcówka w kolorze stanu
+      ctx.fillStyle = rgba(color, Math.min(1, v) * pulse);
+      starPath(Math.cos(a) * r1, Math.sin(a) * r1, R * 0.035 * (0.6 + v), a);
+      ctx.fill();
+    }
+  }
+
+  /* czerwony starburst z czarnym konturem + czarny wewnętrzny, obrót przeciwny */
+  ctx.save();
+  ctx.translate(diverge, diverge * 0.4);
+  burstPath(R, rot, 1);
+  ctx.fillStyle = RED; ctx.fill();
+  ctx.strokeStyle = INK; ctx.lineWidth = R * 0.035; ctx.lineJoin = 'round'; ctx.stroke();
+
+  burstPath(R, -rot * 0.7 + 0.22, 0.74);
+  ctx.fillStyle = INK; ctx.fill();
+
+  /* raster kropek przy krawędzi czarnego pola */
+  ctx.fillStyle = rgba(RED, 0.55);
+  for (let i = 0; i < 40; i++) {
+    const a = i / 40 * Math.PI * 2 + rot * 0.5;
+    const rr = R * 0.66;
+    ctx.beginPath();
+    ctx.arc(Math.cos(a) * rr, Math.sin(a) * rr, R * (0.008 + 0.01 * ((i % 5) / 4)), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore(); // diverge
+
+  /* success/update: rozbłysk gwiazdy w środku, w kolorze stanu */
+  if ((currentState === 'success' || currentState === 'update') && age < 0.75) {
+    const f = age / 0.75;
+    ctx.globalAlpha = (1 - f) * 0.9;
+    starPath(0, 0, R * (0.35 + f * 0.75), f * 0.9);
+    ctx.fillStyle = color; ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+
+  /* gwiazdy orbitujące */
+  for (let i = 0; i < 5; i++) {
+    const a = orbitAngle + i / 5 * Math.PI * 2;
+    const rr = R * 0.86;
+    const sz = R * 0.055 * (0.75 + 0.45 * Math.sin(t * 3 + i * 1.7) * pulse);
+    starPath(Math.cos(a) * rr, Math.sin(a) * rr * 0.94, sz, a);
+    ctx.fillStyle = i % 2 ? PAPER : rgba(color, 0.95);
+    ctx.fill();
+    ctx.strokeStyle = INK; ctx.lineWidth = R * 0.008; ctx.stroke();
+  }
+
+  /* maska: czerwony cień przesunięty, potem biała twarz */
+  ctx.save();
+  ctx.translate(R * 0.035, R * 0.045);
+  maskPath(R); ctx.fillStyle = RED; ctx.fill();
+  ctx.restore();
+  if (currentState === 'error') { // rozjazd kanałów przy błędzie
+    ctx.save(); ctx.translate(-R * 0.03, 0);
+    maskPath(R); ctx.fillStyle = rgba('#00e5ff', 0.5); ctx.fill();
+    ctx.restore();
+  }
+  const bob = audioMode ? Math.sin(t * 2.2) * R * 0.008 * level : 0;
+  ctx.save();
+  ctx.translate(-diverge, bob);
+  // listening: maska lekko się kołysze; responding: pulsuje skalą z głosem
+  if (currentState === 'listening') ctx.rotate(Math.sin(t * 1.6) * 0.035 * (0.3 + level));
+  if (currentState === 'responding') {
+    const ms = 1 + level * 0.055;
+    ctx.scale(ms, ms);
+  }
+  maskPath(R);
+  ctx.fillStyle = PAPER; ctx.fill();
+  ctx.strokeStyle = INK; ctx.lineWidth = R * 0.04; ctx.lineJoin = 'round'; ctx.stroke();
+
+  /* brwi: grube skośne kreski */
+  ctx.strokeStyle = INK; lineCapRound();
+  ctx.lineWidth = R * 0.045;
+  for (const s of [-1, 1]) {
+    ctx.beginPath();
+    ctx.moveTo(s * 0.56 * R, -0.24 * R);
+    ctx.lineTo(s * 0.16 * R, -0.13 * R);
+    ctx.stroke();
+  }
+
+  /* oczy: czarne szpary, w środku świecąca źrenica w kolorze stanu */
+  const scanX = currentState === 'processing' ? Math.sin(t * 3.2) * R * 0.05 : 0;
+  for (const s of [-1, 1]) {
+    eyePath(R, s); ctx.fillStyle = INK; ctx.fill();
+    if (currentState === 'error') {
+      ctx.strokeStyle = RED; ctx.lineWidth = R * 0.035;
+      const ex = s * 0.33 * R, ey = -0.03 * R, d = R * 0.07;
+      ctx.beginPath();
+      ctx.moveTo(ex - d, ey - d * 0.7); ctx.lineTo(ex + d, ey + d * 0.7);
+      ctx.moveTo(ex + d, ey - d * 0.7); ctx.lineTo(ex - d, ey + d * 0.7);
+      ctx.stroke();
+    } else {
+      ctx.save();
+      ctx.shadowColor = rgba(color, 0.95);
+      ctx.shadowBlur = R * 0.09 * pulse;
+      ctx.fillStyle = rgba(color, 0.55 + 0.45 * pulse);
+      ctx.beginPath();
+      ctx.ellipse(s * 0.33 * R + scanX, -0.03 * R,
+        R * 0.085, R * 0.030 * (0.6 + level * 0.7), s * -0.18, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  /* gwiazda na czole + czerwone cięcie na policzku */
+  starPath(0, -0.10 * R, R * 0.075, Math.round(t * 2) * 0.12);
+  ctx.fillStyle = RED; ctx.fill();
+  ctx.strokeStyle = INK; ctx.lineWidth = R * 0.012; ctx.stroke();
+  ctx.strokeStyle = RED; ctx.lineWidth = R * 0.03;
+  ctx.beginPath();
+  ctx.moveTo(0.40 * R, 0.14 * R); ctx.lineTo(0.52 * R, 0.26 * R);
+  ctx.stroke();
+
+  if (currentState === 'error') { // pęknięcie maski
+    ctx.strokeStyle = INK; ctx.lineWidth = R * 0.014;
+    ctx.beginPath();
+    ctx.moveTo(-0.18 * R, -0.20 * R);
+    ctx.lineTo(-0.10 * R, -0.06 * R); ctx.lineTo(-0.20 * R, 0.06 * R);
+    ctx.lineTo(-0.12 * R, 0.20 * R);
+    ctx.stroke();
+  }
+  ctx.restore(); // bob
+
+  /* znaczniki głosu pod maską (listening / responding) */
+  if (audioMode) {
+    for (let i = 0; i < 3; i++) {
+      const bin = smoothBins[[3, 7, 12][i]] || 0;
+      const h = R * (0.05 + Math.min(1, bin * 1.8) * 0.16);
+      const x = (i - 1) * R * 0.16, y = R * 0.58;
+      ctx.beginPath();
+      ctx.moveTo(x - R * 0.028, y + h / 2);
+      ctx.lineTo(x + R * 0.028, y + h / 2);
+      ctx.lineTo(x + R * 0.012, y - h / 2);
+      ctx.lineTo(x - R * 0.012, y - h / 2);
+      ctx.closePath();
+      ctx.fillStyle = rgba(color, 0.9); ctx.fill();
+      ctx.strokeStyle = INK; ctx.lineWidth = R * 0.01; ctx.stroke();
+    }
+  }
+
+  /* cząstki-gwiazdy */
+  stars = stars.filter(st => (st.life += dt) < st.max);
+  for (const st of stars) {
+    st.x += st.vx * dt; st.y += st.vy * dt; st.vy += 0.7 * dt; st.rot += st.vr * dt;
+    const f = 1 - st.life / st.max;
+    ctx.globalAlpha = Math.min(1, f * 1.6);
+    starPath(st.x * R, st.y * R, st.size * R * (0.4 + 0.6 * f), st.rot);
+    ctx.fillStyle = st.color; ctx.fill();
+    if (st.color !== INK) { ctx.strokeStyle = INK; ctx.lineWidth = R * 0.008; ctx.stroke(); }
+  }
+  ctx.globalAlpha = 1;
+  ctx.restore();
+}
+function lineCapRound() { ctx.lineCap = 'round'; }
+
+function animate(now) {
+  if (!isAnimating) return;
+  if (hiddenSince !== null) {
+    if (currentState !== 'hidden') hiddenSince = null;
+    else if (performance.now() - hiddenSince > 1500) {
+      hiddenSince = null; isAnimating = false; animationFrameId = null;
+      draw(0, 0); return;
+    }
+  }
+  animationFrameId = requestAnimationFrame(animate);
+  const t = now * 0.001, dt = Math.min(0.05, lastT ? t - lastT : 0.016);
+  lastT = t;
+  draw(t, dt);
+}
+function startAnimation() {
+  if (isAnimating) return;
+  isAnimating = true; lastT = 0;
+  animationFrameId = requestAnimationFrame(animate);
+}
+function stopAnimation() {
+  hideErrorText(); hideSuccessText();
+  if (!isAnimating) { draw(0, 0); return; }
+  if (navigator.userAgent.includes('Linux')) { hiddenSince = performance.now(); return; }
+  isAnimating = false;
+  if (animationFrameId) cancelAnimationFrame(animationFrameId);
+  animationFrameId = null;
+  draw(0, 0);
+}
+
+/* --- teksty --- */
+const $ = id => document.getElementById(id);
+function showErrorText(m) { if (m) { $('errorText').textContent = m; $('errorText').style.display = 'block'; } }
+function hideErrorText() { $('errorText').style.display = 'none'; }
+function showSuccessText(m, color = '#4caf50') {
+  if (!m) return;
+  const el = $('successText');
+  el.textContent = m; el.style.color = color;
+  el.style.textShadow = `0 0 10px ${color}88`;
+  el.style.display = 'block';
+}
+function hideSuccessText() { $('successText').style.display = 'none'; }
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  $('responseText').textContent = text;
+  $('responseText').style.display = 'block';
+}
+function hideResponseText() { $('responseText').style.display = 'none'; }
+
+function changeState(newState, data = {}) {
+  if (currentState === newState && !data?.errorMessage && !data?.successMessage) return;
+  hideErrorText(); hideSuccessText();
+  if (newState === 'hidden') hideResponseText();
+  audioBuffer = [];
+  currentState = newState;
+  stateSince = performance.now() * 0.001;
+  if (newState === 'error' && data.errorMessage) errorMessage = data.errorMessage;
+  if (['success', 'connecting', 'update'].includes(newState) && data.successMessage)
+    successMessage = data.successMessage;
+  if (newState === 'hidden') { stopAnimation(); return; }
+  if (newState === 'success') spawnStars(26, stateColors.success, 1.5);
+  else if (newState === 'error') spawnStars(14, RED, 1.2);
+  else if (newState === 'update') spawnStars(16, stateColors.update, 1.3);
+  else spawnStars(7, stateColors[newState], 0.9);
+  if (newState === 'error') showErrorText(errorMessage);
+  else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+  else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+  else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+  startAnimation();
+}
+
+/* --- WebSocket: protokół animation_server.py --- */
+const DEMO = new URLSearchParams(location.search).has('demo');
+function initWebSocket() {
+  GLaSSISTOverlay.fitArtwork(0.7);
+  GLaSSISTOverlay.connect(packet => {
+    if (packet.type === 'state_change' && packet.state !== 'responding') hideResponseText();
+    if (packet.type === 'state_change') changeState(packet.state, packet);
+    if (packet.type === 'audio_data') audioData = packet.fft;
+    if (packet.type === 'response_text' &&
+        (typeof responseTextEnabled === 'undefined' || responseTextEnabled)) {
+      showResponseText(packet.text);
+    }
+  }, () => currentState);
+}
+function handleMessage(data) {
+  switch (data.type) {
+    case 'state_change': changeState(data.state, data); break;
+    case 'audio_data': audioData = data.fft || []; break;
+    case 'response_text': showResponseText(data.text); break;
+    case 'pong': break;
+  }
+}
+
+/* --- demo (?demo=1): panel stanów + symulowany głos --- */
+if (DEMO) {
+  document.body.style.background =
+    'repeating-linear-gradient(-45deg, #c4000e 0 90px, #b0000c 90px 180px)';
+  const bar = $('demo'); bar.style.display = 'flex';
+  const msgs = { error: { errorMessage: 'Brak połączenia z serwerem' },
+                 success: { successMessage: 'Połączenie udane' },
+                 connecting: { successMessage: 'Łączenie…' },
+                 update: { successMessage: 'Dostępna nowa wersja' } };
+  ['hidden','listening','processing','responding','connecting','success','error','update']
+    .forEach(s => {
+      const b = document.createElement('button');
+      b.textContent = s;
+      if (s === 'listening') b.classList.add('on');
+      b.onclick = () => {
+        bar.querySelectorAll('button').forEach(x => x.classList.remove('on'));
+        b.classList.add('on');
+        changeState(s, msgs[s] || {});
+        if (s === 'responding') showResponseText('Jasne, już sprawdzam.');
+      };
+      bar.appendChild(b);
+    });
+  setInterval(() => { // symulacja widma głosu: sylaby + pauzy
+    const t = performance.now() * 0.001;
+    const env = Math.max(0, Math.sin(t * 1.7)) * (0.55 + 0.45 * Math.sin(t * 7.3));
+    audioData = Array.from({ length: 32 }, (_, i) =>
+      Math.max(0, env * Math.exp(-i / 11) * (0.7 + 0.5 * Math.random())));
+  }, 50);
+  changeState('listening');
+}
+
+initWebSocket();
+</script>
+</body>
+</html>

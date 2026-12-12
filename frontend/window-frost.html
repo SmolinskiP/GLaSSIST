@@ -1,0 +1,911 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>Window Frost — GLaSSIST</title>
+<link rel="stylesheet" href="theme-edge-fade.css" />
+<!--
+  Motyw „Mróz na szybie" dla nakładki GLaSSIST — zamienny frontend (drop-in zamiast
+  frontend/index.html). Lodowe kwiaty pełzną po szkle od środka na zewnątrz:
+  paprociowate dendryty z bocznymi frędzlami, mgiełka szronu za frontem wzrostu,
+  krople kondensacji zamarzające, gdy front je mija, i błyski na końcówkach.
+  Głos pcha front mrozu dalej, cisza powoli go cofa (szyba odmarza od środka).
+  Przy pełnym wzroście budzą się kwiaty satelitarne wokół głównego. Error:
+  mróz topnieje i szyba pęka. Lód przyjmuje kolor stanu rozjaśniony ku bieli.
+
+  Protokół identyczny z oryginalnym frontendem:
+  - WebSocket ws://localhost:PORT (PORT z hasha #animation_port=NNNN, domyślnie 8765),
+    reconnect co 2 s, po otwarciu {"type":"ready"}, ping co 30 s.
+  - Serwer: state_change (8 stanów, errorMessage/successMessage), audio_data
+    (fft: 32 liczby 0..1), response_text. Klik przy hidden wysyła
+    {"type":"activate_voice_command"}.
+  - Teksty, kolory stanów i normalizacja poziomu audio jak w oryginale.
+  - Tło przezroczyste także podczas animacji. ?demo=1 włącza panel testowy
+    w przeglądarce (bez WS); bez parametru czysty frontend.
+-->
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { background: transparent; overflow: hidden; }
+  body { -webkit-app-region: drag; }
+  #container { width: 100vw; height: 100vh; position: relative; background: transparent; }
+  #canvas { display: block; width: 100%; height: 100%; background: transparent; }
+
+  /* Teksty — te same id i style co w oryginalnym frontendzie. */
+  #errorText {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    color: #f44336; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(244, 67, 54, 0.8);
+    pointer-events: none; z-index: 1000; display: none;
+    max-width: 280px; line-height: 1.4; background: rgba(0, 0, 0, 0.7);
+    padding: 10px 15px; border-radius: 8px; border: 1px solid #f44336;
+    animation: pulse-error 0.7s infinite alternate ease-in-out;
+  }
+  #successText {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    color: #4caf50; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(76, 175, 80, 0.8);
+    pointer-events: none; z-index: 1000; display: none;
+    max-width: 280px; line-height: 1.4; background: rgba(0, 0, 0, 0.7);
+    padding: 10px 15px; border-radius: 8px; border: 1px solid #4caf50;
+  }
+  #responseText {
+    position: absolute; bottom: 20%; left: 50%; transform: translateX(-50%);
+    color: #2196f3; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    font-size: 16px; font-weight: 500; text-align: center;
+    text-shadow: 0 0 10px rgba(33, 150, 243, 0.8);
+    pointer-events: none; z-index: 1000; display: none;
+    max-width: 80%; line-height: 1.5; background: rgba(0, 0, 0, 0.8);
+    padding: 15px 20px; border-radius: 12px; border: 1px solid #2196f3;
+    animation: typewriter 0.8s ease-out;
+  }
+  @keyframes pulse-error {
+    from { opacity: 0.8; text-shadow: 0 0 10px rgba(244, 67, 54, 0.8); }
+    to   { opacity: 1.0; text-shadow: 0 0 20px rgba(244, 67, 54, 1.0); }
+  }
+  @keyframes typewriter {
+    from { opacity: 0; transform: translateX(-50%) scale(0.9); }
+    to   { opacity: 1; transform: translateX(-50%) scale(1); }
+  }
+
+  /* --- Tylko ?demo=1: tło testowe + panel. Bez parametru nic z tego nie ma. --- */
+  body.demo { background: #0a101d; }
+  body.demo.light { background: #e6eef7; }
+  body.demo.checker {
+    background-image: repeating-conic-gradient(#3a3a3a 0% 25%, #2a2a2a 0% 50%);
+    background-size: 28px 28px;
+  }
+  #demoPanel {
+    position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%);
+    z-index: 2000; max-width: calc(100vw - 16px);
+    background: rgba(13, 20, 34, 0.92); color: #dcebf7;
+    border: 1px solid #33506e; border-radius: 12px; padding: 10px 12px;
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; font-size: 13px;
+    -webkit-app-region: no-drag;
+  }
+  #demoPanel .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: center; }
+  #demoPanel .row + .row { margin-top: 8px; }
+  #demoPanel .label { font-weight: 600; letter-spacing: .04em; margin-right: 2px; }
+  #demoPanel button {
+    min-height: 36px; padding: 6px 12px; border-radius: 8px; cursor: pointer;
+    border: 1px solid #41658a; background: #16263c; color: #dcebf7; font-size: 13px;
+  }
+  #demoPanel button:hover { background: #1e3450; }
+  #demoPanel button[aria-pressed="true"] { background: #dcebf7; color: #101c2c; border-color: #dcebf7; }
+  #demoPanel label.voice {
+    display: inline-flex; align-items: center; gap: 6px; min-height: 36px;
+    padding: 0 6px; cursor: pointer;
+  }
+  #demoPanel input[type="checkbox"] { width: 18px; height: 18px; accent-color: #9fd4f5; }
+</style>
+</head>
+<body>
+<div id="container">
+  <canvas id="canvas"></canvas>
+  <div id="errorText"></div>
+  <div id="successText"></div>
+  <div id="responseText"></div>
+</div>
+
+<script src="theme-runtime.js"></script>
+<script>
+"use strict";
+/* ============================ CFG (strojenie) ============================ */
+const CFG = {
+  zasieg: 0.465,           // promień zamarzniętej szyby względem min(szerokość, wysokość)
+  wzrostMin: 0.36,         // front mrozu w ciszy (środek zawsze oszroniony)
+  wzrostMax: 1.0,          // front przy pełnym głosie — cała szyba
+  szybkoscWzrostu: 0.55,   // przyrost frontu na sekundę przy pełnym poziomie
+  topnienie: 0.03,         // cofanie frontu w ciszy [ułamek/s]
+  pedyGlowne: 11,          // paprocie głównego kwiatu
+  satelity: 6,             // kwiaty satelitarne budzące się przy dużym wzroście
+  progSatelity: 0.62,      // front, od którego satelity zaczynają rosnąć
+  mgielka: 620,            // ziarna szronu za frontem
+  krople: 30,              // krople kondensacji na szybie
+  blyskiResponding: 10,    // błyski na końcówkach na sekundę przy responding
+  progAkcentu: 0.16,       // skok poziomu uznawany za akcent (błyski + skok frontu)
+};
+
+/* Kolory stanów — dokładnie jak w oryginale. */
+const stateColors = {
+  hidden: "#000000", listening: "#4fc3f7", processing: "#ff9800",
+  responding: "#9c27b0", error: "#f44336", success: "#4caf50",
+  connecting: "#ffeb3b", update: "#00e5ff",
+};
+
+const params = new URLSearchParams(window.location.search);
+const DEMO = params.get("demo") === "1";
+
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+
+let currentState = "hidden";
+let audioData = [];
+let isAnimating = false;
+let animationFrameId = null;
+let errorMessage = "";
+let successMessage = "";
+let responseTextEnabled = true;
+let hiddenSince = null;
+let stateSince = performance.now() / 1000;
+let lastFrame = performance.now() / 1000;
+
+/* Stan mrozu. */
+let front = CFG.wzrostMin;    // 0..1 — jak daleko sięga mróz
+let poziomPoprzedni = 0;
+let rozblysk = 0;             // rozbłysk przy success/update (0..1, gaśnie)
+let fftGladkie = new Array(32).fill(0);
+let blyski = [];              // błyski na końcówkach dendrytów
+let blyskiAkum = 0;
+
+function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+function gladki(a, b, x) { const f = clamp((x - a) / (b - a), 0, 1); return f * f * (3 - 2 * f); }
+
+/* Deterministyczny generator — kształt mrozu ten sam przy każdym uruchomieniu. */
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/* ================= Geometria mrozu =================
+   Współrzędne względne: środek (0,0), jednostka = S (min wymiaru).
+   Każdy odcinek ma próg `prog` (0..1): pojawia się, gdy front go przekroczy,
+   i wysuwa się stopniowo. Paproć: zakrzywiony pień, boczne listki pod ~60°
+   (geometria lodu), na listkach drobne frędzle. */
+const odcinki = [];   // {x1,y1,x2,y2,w,prog,glebokosc}
+const koncowki = [];  // {x,y,prog} — miejsca błysków
+
+function paproc(rng, ox, oy, kat0, dlugosc, progBaza, progSkala, szerokosc, lokalny) {
+  // lokalny: próg liczony od początku paproci (rogi/krawędzie), inaczej od środka szyby.
+  const SEG = 13;
+  let x = ox, y = oy, kat = kat0;
+  const zakrzywienie = (rng() - 0.5) * 0.55;          // pień wygina się jak paproć
+  const krok = dlugosc / SEG;
+  const progDla = (px, py, dLok) => progBaza + progSkala * clamp(
+    lokalny ? dLok / (dlugosc * 1.18) : Math.hypot(px, py) / CFG.zasieg, 0, 1);
+  for (let i = 1; i <= SEG; i++) {
+    const f = i / SEG;
+    kat += zakrzywienie / SEG + (rng() - 0.5) * 0.05;
+    const nx = x + Math.cos(kat) * krok, ny = y + Math.sin(kat) * krok;
+    odcinki.push({
+      x1: x, y1: y, x2: nx, y2: ny,
+      w: szerokosc * (1 - f * 0.78),
+      prog: progDla((x + nx) / 2, (y + ny) / 2, f * dlugosc),
+      glebokosc: 0,
+    });
+    // Boczne listki: najdłuższe w połowie pnia, ku końcowi maleją.
+    if (i >= 2 && i < SEG) {
+      const profil = Math.sin(Math.PI * (0.08 + 0.84 * f));
+      for (const strona of [-1, 1]) {
+        if (rng() < 0.08) continue;                    // czasem listka brakuje — organicznie
+        const aL = kat + strona * (0.92 + rng() * 0.28);
+        const dlL = dlugosc * 0.34 * profil * (0.8 + rng() * 0.45);
+        const ex = nx + Math.cos(aL) * dlL, ey = ny + Math.sin(aL) * dlL;
+        odcinki.push({
+          x1: nx, y1: ny, x2: ex, y2: ey,
+          w: szerokosc * 0.52 * (1 - f * 0.5),
+          prog: progDla((nx + ex) / 2, (ny + ey) / 2, f * dlugosc + dlL * 0.5) + 0.012,
+          glebokosc: 1,
+        });
+        koncowki.push({ x: ex, y: ey, prog: progDla(ex, ey, f * dlugosc + dlL) });
+        // Frędzle na listku.
+        const ile = 4;
+        for (let d = 1; d <= ile; d++) {
+          const fd = d / (ile + 1);
+          const sx = nx + Math.cos(aL) * dlL * fd, sy = ny + Math.sin(aL) * dlL * fd;
+          const dlF = dlL * 0.30 * (1 - fd * 0.6);
+          for (const s2 of [-1, 1]) {
+            const aF = aL + s2 * (0.95 + rng() * 0.25);
+            const fx = sx + Math.cos(aF) * dlF, fy = sy + Math.sin(aF) * dlF;
+            odcinki.push({
+              x1: sx, y1: sy, x2: fx, y2: fy,
+              w: szerokosc * 0.30,
+              prog: progDla((sx + fx) / 2, (sy + fy) / 2, f * dlugosc + dlL * fd) + 0.025,
+              glebokosc: 2,
+            });
+          }
+        }
+      }
+    }
+    x = nx; y = ny;
+  }
+  koncowki.push({ x: x, y: y, prog: progDla(x, y, dlugosc) });
+}
+
+(function budujMroz() {
+  const rng = mulberry32(20261212);
+  // Główny kwiat: paprocie we wszystkie strony, długości nieregularne.
+  for (let k = 0; k < CFG.pedyGlowne; k++) {
+    const kat = (k / CFG.pedyGlowne) * Math.PI * 2 + (rng() - 0.5) * 0.35;
+    const dl = CFG.zasieg * (0.72 + rng() * 0.30);
+    paproc(rng, 0, 0, kat, dl, 0, 1, 0.0105);
+  }
+  // Krótsze paprocie między głównymi — gęstszy środek.
+  for (let k = 0; k < CFG.pedyGlowne; k++) {
+    const kat = ((k + 0.5) / CFG.pedyGlowne) * Math.PI * 2 + (rng() - 0.5) * 0.3;
+    paproc(rng, 0, 0, kat, CFG.zasieg * (0.38 + rng() * 0.18), 0, 1, 0.0075);
+  }
+  // Satelity: małe kwiaty na pierścieniu, budzą się dopiero przy dużym froncie.
+  for (let s = 0; s < CFG.satelity; s++) {
+    const katS = (s / CFG.satelity) * Math.PI * 2 + 0.42 + (rng() - 0.5) * 0.25;
+    const rS = CFG.zasieg * (0.66 + rng() * 0.10);
+    const ox = Math.cos(katS) * rS, oy = Math.sin(katS) * rS;
+    const progBaza = CFG.progSatelity + rng() * 0.08;
+    const pedy = 5;
+    for (let k = 0; k < pedy; k++) {
+      const kat = (k / pedy) * Math.PI * 2 + rng() * 0.5;
+      paproc(rng, ox, oy, kat, CFG.zasieg * (0.20 + rng() * 0.10),
+             progBaza, 1 - progBaza, 0.0062);
+    }
+  }
+  // Mróz od krawędzi: wachlarze z rogów szyby pełznące ku środkowi.
+  // Niskie progi — przy connecting to one pojawiają się pierwsze.
+  for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+    const ox = sx * 0.495, oy = sy * 0.495;
+    const katDoSrodka = Math.atan2(-oy, -ox);
+    for (let k = 0; k < 5; k++) {
+      const kat = katDoSrodka + (k - 2) * 0.34 + (rng() - 0.5) * 0.14;
+      paproc(rng, ox, oy, kat, CFG.zasieg * (0.42 + rng() * 0.22),
+             0, 0.40, 0.0078, true);
+    }
+  }
+  // Krótsze paprocie ze środków krawędzi.
+  for (const [ox, oy] of [[0, -0.495], [0, 0.495], [-0.495, 0], [0.495, 0]]) {
+    const katDoSrodka = Math.atan2(-oy, -ox);
+    for (let k = 0; k < 3; k++) {
+      const kat = katDoSrodka + (k - 1) * 0.42 + (rng() - 0.5) * 0.14;
+      paproc(rng, ox, oy, kat, CFG.zasieg * (0.30 + rng() * 0.14),
+             0.05, 0.42, 0.0068, true);
+    }
+  }
+  for (const o of odcinki) o.prog = Math.min(o.prog, 0.985);  // przy pełnym froncie wszystko otwarte
+  odcinki.sort((a, b) => a.prog - b.prog);
+})();
+
+/* Mgiełka szronu: ziarna w dysku, jaśnieją za frontem. */
+const ziarna = [];
+(function budujZiarna() {
+  const rng = mulberry32(777);
+  for (let i = 0; i < CFG.mgielka; i++) {
+    const a = rng() * Math.PI * 2;
+    const r = Math.sqrt(rng()) * CFG.zasieg * 1.02;
+    ziarna.push({
+      x: Math.cos(a) * r, y: Math.sin(a) * r, r: r,
+      rozmiar: 0.6 + rng() * 1.7,
+      alfa: 0.10 + rng() * 0.42,
+      faza: rng() * Math.PI * 2,
+    });
+  }
+})();
+
+/* Krople kondensacji: przed frontem przejrzyste, za frontem zamarzają na biało. */
+const krople = [];
+(function budujKrople() {
+  const rng = mulberry32(4242);
+  for (let i = 0; i < CFG.krople; i++) {
+    const a = rng() * Math.PI * 2;
+    const r = (0.10 + Math.sqrt(rng()) * 0.86) * CFG.zasieg;
+    krople.push({
+      x: Math.cos(a) * r, y: Math.sin(a) * r, r: r,
+      rozmiar: 0.006 + rng() * 0.011,
+    });
+  }
+})();
+
+/* Pęknięcia szyby (error): poszarpane linie od środka. */
+const pekniecia = [];
+(function budujPekniecia() {
+  const rng = mulberry32(13);
+  for (let k = 0; k < 7; k++) {
+    let kat = (k / 7) * Math.PI * 2 + rng() * 0.4;
+    let x = 0, y = 0;
+    const punkty = [{ x: 0, y: 0 }];
+    const seg = 6 + Math.floor(rng() * 3);
+    for (let i = 0; i < seg; i++) {
+      kat += (rng() - 0.5) * 0.5;
+      const dl = CFG.zasieg * (0.07 + rng() * 0.06);
+      x += Math.cos(kat) * dl; y += Math.sin(kat) * dl;
+      punkty.push({ x: x, y: y });
+    }
+    pekniecia.push(punkty);
+  }
+})();
+
+/* ================= Poziom audio — logika oryginału ================= */
+let audioBuffer = [];
+const AUDIO_BUFFER_SIZE = 5;
+let audioBaseline = 0.15;
+let audioMax = 0.5;
+let audioHistory = [];
+const HISTORY_SIZE = 100;
+
+function normalizeAudioLevel(rawLevel) {
+  const cappedLevel = Math.min(rawLevel, audioMax);
+  const range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+  if (cappedLevel < audioBaseline) {
+    return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  }
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+
+function processAudioLevel(data) {
+  if (!data || data.length === 0) return 0;
+  let avgLevel = 0, count = 0;
+  const relevantRange = Math.min(data.length, 20);
+  for (let i = 0; i < relevantRange; i++) {
+    const weight = (relevantRange - i) / relevantRange;
+    avgLevel += data[i] * weight;
+    count += weight;
+  }
+  if (count <= 0) return 0;
+  const rawLevel = avgLevel / count;
+
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+
+  if (audioHistory.length > 10) {
+    const sortedHistory = [...audioHistory].sort((a, b) => a - b);
+    const baselineIndex = Math.floor(sortedHistory.length * 0.15);
+    const maxIndex = Math.floor(sortedHistory.length * 0.9);
+    audioBaseline = audioBaseline * 0.9 + sortedHistory[baselineIndex] * 0.1;
+    audioMax = audioMax * 0.9 + sortedHistory[maxIndex] * 0.1;
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+
+  const normalizedLevel = normalizeAudioLevel(rawLevel);
+  audioBuffer.push(normalizedLevel);
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+
+  let smoothedLevel = 0;
+  for (let i = 0; i < audioBuffer.length; i++) smoothedLevel += audioBuffer[i];
+  return smoothedLevel / audioBuffer.length;
+}
+
+/* ================= Teksty (jak w oryginale) ================= */
+function showErrorText(message) {
+  const el = document.getElementById("errorText");
+  if (el && message) { el.textContent = message; el.style.display = "block"; }
+}
+function hideErrorText() { document.getElementById("errorText").style.display = "none"; }
+function showSuccessText(message, color) {
+  const el = document.getElementById("successText");
+  if (el && message) {
+    el.textContent = message;
+    el.style.color = color || "#4caf50";
+    el.style.textShadow = "0 0 10px " + (color || "#4caf50") + "88";
+    el.style.borderColor = color || "#4caf50";
+    el.style.display = "block";
+  }
+}
+function hideSuccessText() { document.getElementById("successText").style.display = "none"; }
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  const el = document.getElementById("responseText");
+  el.textContent = text;
+  el.style.display = "block";
+}
+function hideResponseText() { document.getElementById("responseText").style.display = "none"; }
+
+/* ================= Kolory ================= */
+function hexRgb(hex) {
+  return [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
+}
+function rgba(rgb, a) { return "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + a + ")"; }
+function mieszaj(rgb, cel, f) {
+  return [0, 1, 2].map(i => Math.round(rgb[i] + (cel[i] - rgb[i]) * f));
+}
+
+/* ================= Rysowanie ================= */
+function rysujMroz(cx, cy, S, lod, baza, opcje) {
+  // opcje: {front, alfa, fala} — fala: pozycja pierścienia światła (processing) lub -1
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  const frontR = opcje.front * CFG.zasieg;
+
+  // Mgiełka: miękka poświata oszronionego obszaru.
+  const mgla = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.max(1, frontR * S * 1.12));
+  mgla.addColorStop(0, rgba(lod, 0.16 * opcje.alfa));
+  mgla.addColorStop(0.75, rgba(baza, 0.07 * opcje.alfa));
+  mgla.addColorStop(1, rgba(baza, 0));
+  ctx.fillStyle = mgla;
+  ctx.beginPath();
+  ctx.arc(cx, cy, frontR * S * 1.12, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Ziarna szronu za frontem, migoczą lekko.
+  for (const z of ziarna) {
+    const za = gladki(frontR * 1.04, frontR * 0.82, z.r);
+    if (za <= 0.01) continue;
+    const migot = 0.75 + 0.25 * Math.sin(opcje.t * 1.7 + z.faza);
+    ctx.fillStyle = rgba(lod, z.alfa * za * migot * opcje.alfa);
+    ctx.beginPath();
+    ctx.arc(cx + z.x * S, cy + z.y * S, Math.max(0.5, z.rozmiar * (S / 500)), 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Dendryty: najpierw poświata w kolorze stanu, potem rdzeń lodu.
+  // Odcinków są tysiące, więc grupujemy je w ścieżki wg grubości i alfy.
+  for (let przebieg = 0; przebieg < 2; przebieg++) {
+    const kubelki = new Map();
+    for (const o of odcinki) {
+      if (o.prog > opcje.front + 0.03) break;      // posortowane po progu
+      const otwarcie = clamp((opcje.front - o.prog) / 0.035, 0, 1);
+      if (otwarcie <= 0.01) continue;
+      // Widmo głosu rozświetla listki i frędzle zależnie od odległości od środka.
+      const bin = Math.min(31, Math.floor(o.prog * 26));
+      const fft = fftGladkie[bin] || 0;
+      const rozrost = o.glebokosc === 0 ? 1 : 0.82 + 0.38 * fft;
+      const ex = o.x1 + (o.x2 - o.x1) * otwarcie * rozrost;
+      const ey = o.y1 + (o.y2 - o.y1) * otwarcie * rozrost;
+      // Świeży mróz przy froncie jest jaśniejszy; fala processing rozświetla pierścień.
+      let jasnosc = 0.55 + 0.45 * otwarcie;
+      if (opcje.fala >= 0) {
+        const d = Math.abs(o.prog - opcje.fala);
+        jasnosc += 0.85 * Math.exp(-d * d / 0.004);
+      }
+      let alfaOdc, szer;
+      if (przebieg === 0) {
+        alfaOdc = 0.13 * jasnosc * opcje.alfa;
+        szer = Math.max(1, o.w * S * 3.6);
+      } else {
+        const bazaAlfy = (o.glebokosc === 0 ? 0.92 : o.glebokosc === 1 ? 0.78 : 0.58);
+        alfaOdc = clamp(bazaAlfy * jasnosc, 0, 1) * opcje.alfa;
+        szer = Math.max(0.55, o.w * S);
+      }
+      const alfaKub = Math.round(clamp(alfaOdc, 0, 1) * 10) / 10;
+      if (alfaKub <= 0) continue;
+      const szerKub = Math.round(szer * 2) / 2;
+      const klucz = alfaKub + "|" + szerKub;
+      let kub = kubelki.get(klucz);
+      if (!kub) { kub = { alfa: alfaKub, szer: szerKub, punkty: [] }; kubelki.set(klucz, kub); }
+      kub.punkty.push(cx + o.x1 * S, cy + o.y1 * S, cx + ex * S, cy + ey * S);
+    }
+    for (const kub of kubelki.values()) {
+      ctx.strokeStyle = rgba(przebieg === 0 ? baza : lod, kub.alfa);
+      ctx.lineWidth = kub.szer;
+      ctx.beginPath();
+      const p = kub.punkty;
+      for (let i = 0; i < p.length; i += 4) {
+        ctx.moveTo(p[i], p[i + 1]);
+        ctx.lineTo(p[i + 2], p[i + 3]);
+      }
+      ctx.stroke();
+    }
+  }
+
+  // Krople kondensacji: przed frontem szkliste, za frontem zamarznięte.
+  for (const k of krople) {
+    const zamarzla = gladki(frontR * 1.02, frontR * 0.9, k.r);
+    const x = cx + k.x * S, y = cy + k.y * S, r = Math.max(1.2, k.rozmiar * S);
+    if (zamarzla < 0.98) {
+      ctx.strokeStyle = rgba(lod, 0.35 * (1 - zamarzla) * opcje.alfa);
+      ctx.lineWidth = Math.max(0.6, S * 0.0018);
+      ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = rgba([255, 255, 255], 0.5 * (1 - zamarzla) * opcje.alfa);
+      ctx.beginPath(); ctx.arc(x - r * 0.35, y - r * 0.35, Math.max(0.5, r * 0.22), 0, Math.PI * 2); ctx.fill();
+    }
+    if (zamarzla > 0.02) {
+      ctx.fillStyle = rgba(lod, 0.55 * zamarzla * opcje.alfa);
+      ctx.beginPath(); ctx.arc(x, y, r * 0.92, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = rgba([255, 255, 255], 0.75 * zamarzla * opcje.alfa);
+      ctx.beginPath(); ctx.arc(x - r * 0.3, y - r * 0.3, Math.max(0.5, r * 0.26), 0, Math.PI * 2); ctx.fill();
+    }
+  }
+}
+
+/* Zarodek w środku: skupisko drobnych kryształków pulsujące z głosem. */
+function rysujZarodek(cx, cy, S, lod, baza, poziom, alfa, t) {
+  const jadro = S * (0.014 + poziom * 0.013);
+  const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, jadro * 3.0);
+  grad.addColorStop(0, rgba([255, 255, 255], 0.95 * alfa));
+  grad.addColorStop(0.4, rgba(lod, 0.7 * alfa));
+  grad.addColorStop(1, rgba(lod, 0));
+  ctx.fillStyle = grad;
+  ctx.beginPath(); ctx.arc(cx, cy, jadro * 3.0, 0, Math.PI * 2); ctx.fill();
+
+  ctx.strokeStyle = rgba(mieszaj(lod, [255, 255, 255], 0.4), 0.9 * alfa);
+  ctx.lineWidth = Math.max(0.7, S * 0.0026);
+  ctx.lineCap = "round";
+  for (let k = 0; k < 9; k++) {
+    const a = (k / 9) * Math.PI * 2 + t * 0.05;
+    const dl = S * (0.030 + 0.014 * Math.sin(k * 2.7)) * (1 + poziom * 0.35);
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * jadro * 0.7, cy + Math.sin(a) * jadro * 0.7);
+    ctx.lineTo(cx + Math.cos(a) * dl, cy + Math.sin(a) * dl);
+    ctx.stroke();
+  }
+}
+
+/* Błysk na końcówce dendrytu: czteroramienna gwiazdka. */
+function dodajBlysk(sila) {
+  const dostepne = koncowki.filter(k => k.prog <= front);
+  if (!dostepne.length) return;
+  const c = dostepne[Math.floor(Math.random() * dostepne.length)];
+  blyski.push({
+    x: c.x, y: c.y,
+    r: (5 + Math.random() * 9) * sila,
+    zycie: 0, czas: 0.45 + Math.random() * 0.4,
+    obrot: Math.random() * Math.PI,
+  });
+}
+function rysujBlyski(dt, cx, cy, S, lod) {
+  blyski = blyski.filter(b => (b.zycie += dt) < b.czas);
+  for (const b of blyski) {
+    const f = b.zycie / b.czas;
+    const skala = Math.sin(Math.PI * f);
+    const r = b.r * (S / 500) * skala;
+    if (r < 0.5) continue;
+    const x = cx + b.x * S, y = cy + b.y * S;
+    ctx.strokeStyle = rgba(mieszaj(lod, [255, 255, 255], 0.6), 0.9 * skala);
+    ctx.lineWidth = Math.max(0.7, S * 0.0022);
+    ctx.lineCap = "round";
+    for (let k = 0; k < 4; k++) {
+      const a = b.obrot + k * Math.PI / 2;
+      const dl = k % 2 === 0 ? r : r * 0.55;
+      ctx.beginPath();
+      ctx.moveTo(x - Math.cos(a) * dl, y - Math.sin(a) * dl);
+      ctx.lineTo(x + Math.cos(a) * dl, y + Math.sin(a) * dl);
+      ctx.stroke();
+    }
+    ctx.fillStyle = rgba([255, 255, 255], 0.9 * skala);
+    ctx.beginPath(); ctx.arc(x, y, Math.max(0.6, r * 0.14), 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+function rysujPekniecia(cx, cy, S, baza, alfa, postep) {
+  // Czerwone żyłki pęknięć: kolor stanu (error = czerwień) lekko rozjaśniony.
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  for (const linia of pekniecia) {
+    const ile = Math.max(2, Math.floor(linia.length * postep));
+    for (let przebieg = 0; przebieg < 2; przebieg++) {
+      ctx.strokeStyle = przebieg === 0
+        ? rgba(baza, 0.30 * alfa)
+        : rgba(mieszaj(baza, [255, 255, 255], 0.22), 0.9 * alfa);
+      ctx.lineWidth = przebieg === 0 ? Math.max(1.4, S * 0.005) : Math.max(0.7, S * 0.0022);
+      ctx.beginPath();
+      for (let i = 0; i < ile; i++) {
+        const x = cx + linia[i].x * S, y = cy + linia[i].y * S;
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+  }
+}
+
+/* ================= Klatka ================= */
+let demoPanelH = 0;
+function resize() {
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  canvas.width = Math.round(window.innerWidth * dpr);
+  canvas.height = Math.round(window.innerHeight * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+window.addEventListener("resize", resize);
+
+function rysuj(t, dt) {
+  const W = window.innerWidth, H = window.innerHeight;
+  ctx.clearRect(0, 0, W, H);
+  if (currentState === "hidden") return;
+
+  const dostepnaH = DEMO ? H - demoPanelH : H;
+  const S = Math.min(W, dostepnaH);
+  const cx = W / 2, cy = dostepnaH / 2;
+  const wiekStanu = t - stateSince;
+
+  const poziom = (GLaSSISTOverlay.level ?? processAudioLevel(audioData));
+  for (let i = 0; i < 32; i++) {
+    const cel = audioData && audioData[i] ? clamp(audioData[i], 0, 1) : 0;
+    fftGladkie[i] += (cel - fftGladkie[i]) * Math.min(1, dt * 14);
+  }
+
+  const baza = hexRgb(stateColors[currentState] || stateColors.hidden);
+  const lod = mieszaj(baza, [255, 255, 255], 0.55 + rozblysk * 0.32);
+
+  let jasnosc = 0.85, fala = -1, peknieta = false;
+
+  switch (currentState) {
+    case "listening": {
+      jasnosc = 0.74 + poziom * 0.36;
+      // Głos pcha mróz po szybie, cisza powoli go cofa.
+      if (poziom > 0.12) front += (poziom - 0.08) * CFG.szybkoscWzrostu * dt;
+      else front -= CFG.topnienie * dt;
+      front = clamp(front, CFG.wzrostMin, CFG.wzrostMax);
+      break;
+    }
+    case "responding": {
+      jasnosc = 0.78 + poziom * 0.38;
+      front += (CFG.wzrostMax - front) * Math.min(1, dt * 2.0);  // cała szyba zamarza
+      blyskiAkum += dt * CFG.blyskiResponding * (0.3 + poziom);
+      break;
+    }
+    case "processing": {
+      jasnosc = 0.85;
+      // Wzrost wędruje po szybie: front faluje, pierścień światła idzie od środka.
+      front += ((0.82 + 0.14 * Math.sin(t * 0.7)) - front) * Math.min(1, dt * 1.2);
+      fala = (t * 0.45) % 1.25 - 0.1;
+      break;
+    }
+    case "connecting": {
+      jasnosc = 0.55 + 0.3 * Math.sin(t * 1.0);
+      // Pierwsze kwiaty mrozu w rogach, potem pełznie ku środkowi, cykl od nowa.
+      const postep = (wiekStanu % 6.0) / 6.0;
+      front = 0.06 + postep * 0.52;
+      break;
+    }
+    case "success": {
+      jasnosc = 1.0;
+      front += (CFG.wzrostMax - front) * Math.min(1, dt * 3);
+      break;
+    }
+    case "update": {
+      jasnosc = 0.7 + 0.4 * Math.sin(t * 4.5);
+      front += (CFG.wzrostMax - front) * Math.min(1, dt * 3);
+      break;
+    }
+    case "error": {
+      jasnosc = 0.55 + 0.45 * Math.sin(t * 6.0);   // szybkie migotanie
+      // Mróz pęka i topnieje chaotycznie — front szarpie się w dół.
+      const cel = 0.26 + 0.07 * Math.sin(t * 11.0) + 0.05 * Math.sin(t * 23.7);
+      front += (cel - front) * Math.min(1, dt * 3.2);
+      peknieta = true;
+      break;
+    }
+  }
+
+  rozblysk = Math.max(0, rozblysk - dt * 1.5);
+  const wejscie = Math.min(1, wiekStanu / 0.2);
+  const alfa = wejscie * clamp(jasnosc, 0, 1.15);
+
+  // Delikatna poświata w kolorze stanu pod mrozem.
+  const R = CFG.zasieg * S;
+  const poswiata = ctx.createRadialGradient(cx, cy, R * 0.1, cx, cy, R * 1.3);
+  poswiata.addColorStop(0, rgba(baza, 0.12 * alfa + rozblysk * 0.14));
+  poswiata.addColorStop(0.65, rgba(baza, 0.045 * alfa));
+  poswiata.addColorStop(1, rgba(baza, 0));
+  ctx.fillStyle = poswiata;
+  ctx.beginPath();
+  ctx.arc(cx, cy, R * 1.3, 0, Math.PI * 2);
+  ctx.fill();
+
+  rysujMroz(cx, cy, S, lod, baza, { front: front, alfa: alfa, fala: fala, t: t });
+  rysujZarodek(cx, cy, S, lod, baza, poziom, alfa, t);
+  if (peknieta) rysujPekniecia(cx, cy, S, baza, alfa, Math.min(1, wiekStanu / 0.35));
+
+  // Akcent głosu: błyski i drobny skok frontu.
+  if ((currentState === "listening" || currentState === "responding") &&
+      poziom - poziomPoprzedni > CFG.progAkcentu) {
+    const ile = currentState === "listening" ? 7 : 5;
+    for (let i = 0; i < ile; i++) dodajBlysk(0.8 + poziom);
+    if (currentState === "listening") front = clamp(front + 0.012, CFG.wzrostMin, CFG.wzrostMax);
+  }
+  while (blyskiAkum >= 1) { blyskiAkum -= 1; dodajBlysk(1); }
+  poziomPoprzedni = poziom;
+
+  rysujBlyski(dt, cx, cy, S, lod);
+}
+
+function animate() {
+  if (!isAnimating) return;
+  const t = performance.now() / 1000;
+  // Linux/WebKitGTK: po hidden jeszcze ~1,5 s przezroczystych klatek,
+  // żeby wyczyszczona klatka na pewno się zaprezentowała.
+  if (hiddenSince !== null) {
+    if (currentState !== "hidden") {
+      hiddenSince = null;
+    } else if (performance.now() - hiddenSince > 1500) {
+      hiddenSince = null;
+      isAnimating = false;
+      animationFrameId = null;
+      ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+      return;
+    }
+  }
+  animationFrameId = requestAnimationFrame(animate);
+  const dt = Math.min(0.05, Math.max(0.001, t - lastFrame));
+  lastFrame = t;
+  if (DEMO) demoTick(t);
+  rysuj(t, dt);
+}
+function startAnimation() {
+  if (isAnimating) return;
+  isAnimating = true;
+  lastFrame = performance.now() / 1000;
+  animate();
+}
+function stopAnimation() {
+  hideErrorText();
+  hideSuccessText();
+  if (!isAnimating) { ctx.clearRect(0, 0, window.innerWidth, window.innerHeight); return; }
+  if (navigator.userAgent.includes("Linux")) {
+    hiddenSince = performance.now();
+    return;
+  }
+  isAnimating = false;
+  if (animationFrameId) { cancelAnimationFrame(animationFrameId); animationFrameId = null; }
+  ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+}
+
+/* ================= Zmiana stanu (jak w oryginale) ================= */
+function changeState(newState, data) {
+  data = data || {};
+  if (currentState === newState && !data?.errorMessage && !data?.successMessage) return;
+  hideErrorText();
+  hideSuccessText();
+  if (newState === "hidden") hideResponseText();
+  audioBuffer = []; // reset bufora przy zmianie stanu
+  currentState = newState;
+  stateSince = performance.now() / 1000;
+  poziomPoprzedni = 0;
+
+  if (newState === "error" && data.errorMessage) errorMessage = data.errorMessage;
+  if ((newState === "success" || newState === "connecting" || newState === "update") && data.successMessage) {
+    successMessage = data.successMessage;
+  }
+
+  if (newState === "hidden") { stopAnimation(); if (DEMO) demoOdswiez(); return; }
+
+  if (newState === "listening") front = CFG.wzrostMin;  // mróz buduje się od nowa
+  if (newState === "success" || newState === "update") {
+    rozblysk = 1;   // pełny rozkwit mrozu z deszczem błysków
+    front = Math.max(front, 0.92);
+    for (let i = 0; i < 26; i++) dodajBlysk(1.15);
+  }
+
+  if (newState === "error") showErrorText(errorMessage);
+  else if (newState === "success") showSuccessText(successMessage, "#4caf50");
+  else if (newState === "connecting") showSuccessText(successMessage, "#ffeb3b");
+  else if (newState === "update") showSuccessText(successMessage, "#00e5ff");
+
+  startAnimation();
+  if (DEMO) demoOdswiez();
+}
+
+/* ================= WebSocket (protokół oryginału) ================= */
+function initWebSocket() {
+  GLaSSISTOverlay.fitArtwork(0.7);
+  GLaSSISTOverlay.connect(packet => {
+    if (packet.type === 'state_change' && packet.state !== 'responding') hideResponseText();
+    handleWebSocketMessage(packet);
+  }, () => currentState);
+}
+function handleWebSocketMessage(data) {
+  switch (data.type) {
+    case "state_change": changeState(data.state, data); break;
+    case "audio_data": audioData = data.fft || []; break;
+    case "response_text": if (responseTextEnabled) showResponseText(data.text); break;
+    case "pong": break;
+    default: break;
+  }
+}
+
+/* ================= Demo (?demo=1): panel + symulacja głosu ================= */
+let demoPrzyciski = {};
+let demoGlos = true;
+let demoObwiednia = 0, demoCel = 0, demoNastepnaSylaba = 0;
+
+function demoTick(t) {
+  if (!demoGlos) { audioData = new Array(32).fill(0.02); return; }
+  if (t > demoNastepnaSylaba) {
+    demoNastepnaSylaba = t + 0.09 + Math.random() * 0.16;
+    demoCel = Math.random() < 0.22 ? 0.04 : 0.35 + Math.random() * 0.65;
+  }
+  demoObwiednia += (demoCel - demoObwiednia) * 0.45;
+  const fft = [];
+  let max = 0;
+  for (let i = 0; i < 32; i++) {
+    const v = demoObwiednia * Math.exp(-i / 9) * (0.55 + Math.random() * 0.7);
+    fft.push(v);
+    if (v > max) max = v;
+  }
+  audioData = max > 0 ? fft.map(v => v / max * demoObwiednia) : fft;
+}
+function demoOdswiez() {
+  for (const name in demoPrzyciski) {
+    demoPrzyciski[name].setAttribute("aria-pressed", name === currentState ? "true" : "false");
+  }
+}
+function demoInit() {
+  document.body.classList.add("demo");
+  const panel = document.createElement("div");
+  panel.id = "demoPanel";
+
+  const rzad1 = document.createElement("div");
+  rzad1.className = "row";
+  const etykieta = document.createElement("span");
+  etykieta.className = "label";
+  etykieta.textContent = "Mróz na szybie — demo";
+  rzad1.appendChild(etykieta);
+
+  const komunikaty = {
+    error: { errorMessage: "Błąd połączenia z asystentem" },
+    success: { successMessage: "Połączenie udane" },
+    connecting: { successMessage: "Łączenie…" },
+    update: { successMessage: "Dostępna nowa wersja" },
+  };
+  ["hidden", "listening", "processing", "responding", "connecting", "success", "error", "update"]
+    .forEach(name => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = name;
+      b.setAttribute("aria-pressed", "false");
+      b.addEventListener("click", () => {
+        changeState(name, komunikaty[name] || {});
+        if (name === "responding") showResponseText("Przykładowy tekst odpowiedzi asystenta.");
+      });
+      demoPrzyciski[name] = b;
+      rzad1.appendChild(b);
+    });
+
+  const rzad2 = document.createElement("div");
+  rzad2.className = "row";
+  const glosLabel = document.createElement("label");
+  glosLabel.className = "voice";
+  const glosBox = document.createElement("input");
+  glosBox.type = "checkbox";
+  glosBox.checked = true;
+  glosBox.addEventListener("change", () => { demoGlos = glosBox.checked; });
+  glosLabel.appendChild(glosBox);
+  glosLabel.appendChild(document.createTextNode("symulacja głosu"));
+  rzad2.appendChild(glosLabel);
+
+  ["ciemne", "jasne", "szachownica"].forEach((nazwa, idx) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = "tło: " + nazwa;
+    b.addEventListener("click", () => {
+      document.body.classList.toggle("light", idx === 1);
+      document.body.classList.toggle("checker", idx === 2);
+    });
+    rzad2.appendChild(b);
+  });
+
+  panel.appendChild(rzad1);
+  panel.appendChild(rzad2);
+  document.body.appendChild(panel);
+  demoPanelH = panel.offsetHeight + 28;
+  window.addEventListener("resize", () => { demoPanelH = panel.offsetHeight + 28; });
+  demoOdswiez();
+}
+
+/* ================= Start ================= */
+resize();
+if (DEMO) {
+  demoInit();
+  changeState("listening", {});
+} else {
+  initWebSocket();
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,902 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="light dark" />
+<link rel="icon" href="data:," />
+<title>HUD</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%;
+    background: transparent; /* nakładka: tło zawsze przezroczyste */
+    overflow: hidden;
+  }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    -webkit-app-region: drag; /* jak w oryginalnym frontendzie GLaSSIST */
+    padding-bottom: max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px));
+  }
+
+  /* ---------- scena: canvas na całe okno, animacja wyśrodkowana ---------- */
+  #app { height: 100%; display: grid; grid-template-columns: 1fr; }
+  body.demo #app { grid-template-columns: minmax(0, 1fr) 308px; }
+  #stage {
+    position: relative; min-width: 0; min-height: 0;
+    width: 100%; height: 100%;
+    background: transparent;
+  }
+  body.demo #stage.bg-dark  { background: #0a0c10; }
+  body.demo #stage.bg-light { background: #f4f5f7; }
+  body.demo #stage.bg-checker {
+    background:
+      conic-gradient(#2a2e36 25%, #1c1f26 0 50%, #2a2e36 0 75%, #1c1f26 0)
+      0 0 / 28px 28px;
+  }
+  #scene { position: absolute; inset: 0; }
+  #scene canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+
+  /* ---------- teksty komunikatów: te same id i style co w oryginale ---------- */
+  #errorText {
+    position: absolute;
+    top: 50%; left: 50%;
+    transform: translate(-50%, -50%);
+    color: #f44336;
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(244, 67, 54, 0.8);
+    pointer-events: none; z-index: 1000; display: none;
+    max-width: 280px; line-height: 1.4;
+    background: rgba(0, 0, 0, 0.7);
+    padding: 10px 15px; border-radius: 8px;
+    border: 1px solid #f44336;
+    animation: pulse-error 0.7s infinite alternate ease-in-out;
+  }
+  #successText {
+    position: absolute;
+    top: 50%; left: 50%;
+    transform: translate(-50%, -50%);
+    color: #4caf50;
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(76, 175, 80, 0.8);
+    pointer-events: none; z-index: 1000; display: none;
+    max-width: 280px; line-height: 1.4;
+    background: rgba(0, 0, 0, 0.7);
+    padding: 10px 15px; border-radius: 8px;
+    border: 1px solid #4caf50;
+  }
+  #responseText {
+    position: absolute;
+    bottom: 20%; left: 50%;
+    transform: translateX(-50%);
+    color: #2196f3;
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    font-size: 16px; font-weight: 500; text-align: center;
+    text-shadow: 0 0 10px rgba(33, 150, 243, 0.8);
+    pointer-events: none; z-index: 1000; display: none;
+    max-width: 80%; line-height: 1.5;
+    background: rgba(0, 0, 0, 0.8);
+    padding: 15px 20px; border-radius: 12px;
+    border: 1px solid #2196f3;
+    animation: typewriter 0.8s ease-out;
+  }
+  @keyframes pulse-error {
+    from { opacity: 0.8; text-shadow: 0 0 10px rgba(244, 67, 54, 0.8); }
+    to   { opacity: 1.0; text-shadow: 0 0 20px rgba(244, 67, 54, 1.0); }
+  }
+  @keyframes typewriter {
+    from { opacity: 0; transform: translateX(-50%) scale(0.9); }
+    to   { opacity: 1; transform: translateX(-50%) scale(1); }
+  }
+
+  /* ---------- panel demo (tylko ?demo=1) ---------- */
+  #panel { display: none; }
+  body.demo #panel {
+    display: block; overflow-y: auto;
+    -webkit-app-region: no-drag;
+    padding: 18px 18px calc(18px + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)));
+    background: #ffffff; color: #16181d;
+    border-left: 1px solid #e3e5ea;
+    font-size: 14px; line-height: 1.45;
+  }
+  @media (prefers-color-scheme: dark) {
+    body.demo #panel { background: #121419; color: #e8eaef; border-left-color: #262a33; }
+  }
+  #panel h1 { font-size: 15px; font-weight: 600; margin: 0 0 2px; letter-spacing: .01em; }
+  #panel .sub { margin: 0 0 18px; font-size: 12.5px; opacity: .62; }
+  #panel h2 {
+    font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase;
+    opacity: .55; margin: 20px 0 8px;
+  }
+  #panel h2:first-of-type { margin-top: 0; }
+
+  .states { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .states button, .row button, .seg button {
+    min-height: 40px; padding: 8px 10px;
+    font: inherit; font-size: 13px; text-align: left;
+    color: inherit; background: transparent;
+    border: 1px solid #d8dbe2; border-radius: 8px; cursor: pointer;
+  }
+  @media (prefers-color-scheme: dark) {
+    .states button, .row button, .seg button { border-color: #2c313c; }
+  }
+  .states button { display: flex; align-items: center; gap: 8px; }
+  .states button .dot {
+    width: 9px; height: 9px; border-radius: 50%; flex: none;
+    background: var(--c, #888);
+  }
+  .states button .key { margin-left: auto; font-size: 11px; opacity: .45; font-family: ui-monospace, Consolas, monospace; }
+  .states button[aria-pressed="true"] {
+    border-color: var(--c, #888);
+    box-shadow: inset 0 0 0 1px var(--c, #888);
+    font-weight: 600;
+  }
+  .states button:hover, .row button:hover, .seg button:hover { background: rgba(127,140,160,.10); }
+  button:focus-visible, input:focus-visible, summary:focus-visible {
+    outline: 2px solid #38bdf8; outline-offset: 2px;
+  }
+
+  .row { display: flex; gap: 6px; }
+  .row button { flex: 1; text-align: center; }
+  .row button[aria-pressed="true"] { border-color: #38bdf8; box-shadow: inset 0 0 0 1px #38bdf8; font-weight: 600; }
+
+  .slider-line { display: flex; align-items: center; gap: 10px; }
+  .slider-line output {
+    font-family: ui-monospace, Consolas, monospace; font-size: 12.5px;
+    width: 38px; text-align: right; opacity: .75;
+  }
+  input[type="range"] { flex: 1; min-height: 40px; accent-color: #38bdf8; margin: 0; }
+  .meter { height: 5px; border-radius: 3px; background: rgba(127,140,160,.22); overflow: hidden; margin-top: 2px; }
+  .meter i { display: block; height: 100%; width: 0%; background: #38bdf8; border-radius: 3px; }
+
+  .seg { display: flex; border: 1px solid #d8dbe2; border-radius: 8px; overflow: hidden; }
+  @media (prefers-color-scheme: dark) { .seg { border-color: #2c313c; } }
+  .seg button { flex: 1; border: 0; border-radius: 0; text-align: center; }
+  .seg button + button { border-left: 1px solid #d8dbe2; }
+  @media (prefers-color-scheme: dark) { .seg button + button { border-left-color: #2c313c; } }
+  .seg button[aria-pressed="true"] { background: rgba(127,140,160,.16); font-weight: 600; }
+
+  details { margin-top: 20px; font-size: 12.5px; }
+  summary { cursor: pointer; min-height: 32px; display: flex; align-items: center; opacity: .75; }
+  details pre {
+    margin: 8px 0 0; padding: 10px 12px; overflow-x: auto;
+    background: rgba(127,140,160,.12); border-radius: 8px;
+    font-family: ui-monospace, Consolas, monospace; font-size: 12px; line-height: 1.6;
+  }
+  details p { opacity: .7; margin: 8px 0 0; }
+
+  @media (max-width: 760px) {
+    body.demo #app { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) auto; }
+    body.demo #panel {
+      border-left: 0; border-top: 1px solid #e3e5ea;
+      max-height: 48dvh;
+    }
+    @media (prefers-color-scheme: dark) {
+      body.demo #panel { border-top-color: #262a33; }
+    }
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="stage" class="bg-dark">
+    <div id="scene">
+      <canvas id="rings" aria-hidden="true"></canvas>
+      <canvas id="ticks" aria-hidden="true"></canvas>
+    </div>
+    <div id="errorText"></div>
+    <div id="successText"></div>
+    <div id="responseText"></div>
+  </div>
+
+  <aside id="panel" aria-label="Panel testowy HUD">
+    <h1>HUD — podgląd</h1>
+    <p class="sub">Motyw nakładki GLaSSIST. Bez <code>?demo=1</code> strona jest czystym frontendem: łączy się przez WebSocket z aplikacją i pokazuje tylko animację oraz komunikaty.</p>
+
+    <h2>Stan asystenta</h2>
+    <div class="states" id="stateButtons"></div>
+
+    <h2>Dźwięk (symulacja FFT)</h2>
+    <div class="slider-line">
+      <input type="range" id="level" min="0" max="100" value="0" aria-label="Poziom dźwięku" />
+      <output id="levelOut">0.00</output>
+    </div>
+    <div class="meter" aria-hidden="true"><i id="meterFill"></i></div>
+    <div class="row" style="margin-top:8px">
+      <button type="button" id="voiceBtn" aria-pressed="false">Symulacja głosu</button>
+      <button type="button" id="responseBtn" aria-pressed="false">Napis odpowiedzi</button>
+    </div>
+
+    <h2>Tło podglądu</h2>
+    <div class="seg" id="bgSeg" role="group" aria-label="Tło podglądu">
+      <button type="button" data-bg="bg-dark" aria-pressed="true">Ciemne</button>
+      <button type="button" data-bg="bg-light" aria-pressed="false">Jasne</button>
+      <button type="button" data-bg="bg-checker" aria-pressed="false">Szachownica</button>
+    </div>
+
+    <details>
+      <summary>Protokół aplikacji</summary>
+      <pre>ws://localhost:8765
+(port z #animation_port=NNNN)
+
+serwer → frontend:
+{"type":"state_change","state":"listening"}
+{"type":"audio_data","fft":[32 liczby 0..1]}
+{"type":"response_text","text":"..."}
+
+frontend → serwer:
+{"type":"ready"}
+{"type":"ping"}              co 30 s
+{"type":"activate_voice_command"}
+                             klik przy hidden</pre>
+      <p>Stany: hidden, listening, processing, responding, connecting, success, error, update. Komunikaty przychodzą w polach <code>errorMessage</code> i <code>successMessage</code>, a czas ich wyświetlania steruje serwer.</p>
+    </details>
+  </aside>
+</div>
+
+<script src="theme-runtime.js"></script>
+<script>
+'use strict';
+/* =====================================================================
+   HUD — motyw nakładki asystenta GLaSSIST (zamienny frontend)
+   Protokół i logika jak w oryginalnym frontend/index.html:
+   WebSocket ws://localhost:PORT (port z #animation_port=NNNN,
+   domyślnie 8765), komunikaty state_change / audio_data (FFT 32 biny)
+   / response_text, klik przy hidden = activate_voice_command.
+   Scena logiczna 500×500 wyśrodkowana w oknie, tło przezroczyste.
+   Dwa canvas'y: pierścienie (spód) + kreski dźwięku (wierzch).
+   ===================================================================== */
+var CFG = {
+  // kolory stanów [R, G, B] — dokładnie jak w oryginale
+  colors: {
+    listening:  [79, 195, 247],   // #4fc3f7
+    processing: [255, 152, 0],    // #ff9800
+    responding: [156, 39, 176],   // #9c27b0
+    error:      [244, 67, 54],    // #f44336
+    success:    [76, 175, 80],    // #4caf50
+    connecting: [255, 235, 59],   // #ffeb3b
+    update:     [0, 229, 255]     // #00e5ff
+  },
+  // prędkości pulsowania jasności jak w shaderze oryginału
+  // (pulse = 0.6 + 0.4 * sin(time * pulseSpeed))
+  pulseSpeed: { processing: 2.0, error: 6.0, connecting: 1.0, update: 4.5 },
+  tickCount: 48,          // liczba kresek wskaźnika dźwięku
+  tickMaxLen: 28,         // maks. długość kreski (px w skali 500)
+  tickStubLen: 3,         // długość kreski w ciszy
+  // prędkości rotacji pierścieni [rad/s] dla poszczególnych warstw
+  rotOuterTicks: 0.05,    // zewnętrzna podziałka — bardzo wolno
+  rotMiddle: -0.22,       // segmenty środkowe — przeciwnie do wewnętrznych
+  rotInner: 0.34,         // jasne łuki wewnętrzne
+  rotOuterArcs: -0.14,    // krótkie łuki na pierścieniu zewnętrznym
+  // prędkość obiegu pojedynczego segmentu [rad/s]
+  orbitProcessing: 2.3,   // processing — wyraźny, zapętlony obieg
+  orbitConnecting: 0.85,  // connecting — spokojny obieg
+  // mnożnik prędkości rotacji pierścieni per stan (tylko wygląd)
+  speedFactor: { listening: 1, processing: 0.55, responding: 1.9, connecting: 0.45, success: 0.8, error: 0.5, update: 0.8, hidden: 0.3 }
+};
+
+var STATES = ['hidden','listening','processing','responding','connecting','success','error','update'];
+var params = new URLSearchParams(location.search);
+var DEMO = params.get('demo') === '1';
+if (DEMO) document.body.classList.add('demo');
+
+/* ---------------- stan wewnętrzny (jak w oryginale) ---------------- */
+var currentState = 'hidden';
+var audioData = [];
+var isAnimating = false;
+var animationFrameId = null;
+var hiddenSince = null;
+var errorMessage = '';
+var successMessage = '';
+var responseTextEnabled = true;
+var currentResponseText = '';
+var responseTextTimeout = null;
+
+// normalizacja audio — zmienne jak w oryginale
+var audioBuffer = [];
+var AUDIO_BUFFER_SIZE = 5;    // bufor wygładzania
+var audioBaseline = 0.15;     // minimalny poziom (cisza)
+var audioMax = 0.5;           // maksymalny poziom (limiter)
+var audioHistory = [];        // historia do normalizacji adaptacyjnej
+var HISTORY_SIZE = 100;       // długość historii
+
+// wygląd HUD-a
+var color = CFG.colors.listening.slice();
+var audioLevel = 0;           // poziom po normalizacji (processAudioLevel)
+var pulseFactor = 1;          // jasność wg logiki stanów oryginału
+var speedNow = CFG.speedFactor.hidden;
+var tickFactorNow = 0;        // wygładzona widoczność kresek dźwięku
+var orbitFactor = 0;          // 0 = łuki, 1 = pojedynczy segment obiegu
+var orbitSpeedNow = CFG.orbitProcessing;
+var tickVals = new Float32Array(CFG.tickCount); // wygładzone wartości kresek
+var angTicks = 0, angMiddle = 0, angInner = 0, angOuter = 0, angOrbit = -Math.PI / 2;
+var reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/* ---------------- canvas / skalowanie ---------------- */
+var stage = document.getElementById('stage');
+var ringsCv = document.getElementById('rings');
+var ticksCv = document.getElementById('ticks');
+var rctx = ringsCv.getContext('2d');
+var tctx = ticksCv.getContext('2d');
+var scale = 1, offsetX = 0, offsetY = 0;
+
+function resize() {
+  var w = stage.clientWidth, h = stage.clientHeight;
+  var dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+  [ringsCv, ticksCv].forEach(function (cv) {
+    cv.width = Math.max(1, Math.round(w * dpr));
+    cv.height = Math.max(1, Math.round(h * dpr));
+  });
+  // animacja wyśrodkowana, rozmiar od min(szerokość, wysokość) okna;
+  // lekki margines, żeby zewnętrzna podziałka nie dotykała krawędzi
+  var size = Math.min(w, h) * (DEMO ? 0.97 : 0.57 * GLaSSISTOverlay.scale) * dpr;
+  scale = size / 500; // scena logiczna 500×500
+  offsetX = (ringsCv.width - size) / 2;
+  offsetY = (ringsCv.height - size) / 2;
+  if (!isAnimating) renderTransparent();
+}
+window.addEventListener('resize', resize);
+if (window.ResizeObserver) new ResizeObserver(resize).observe(stage);
+resize();
+
+/* ---------------- pomocnicze ---------------- */
+function clamp01(x) {
+  x = Number(x);
+  if (!isFinite(x)) return 0;
+  return x < 0 ? 0 : x > 1 ? 1 : x;
+}
+function rgba(c, a) {
+  return 'rgba(' + (c[0] | 0) + ',' + (c[1] | 0) + ',' + (c[2] | 0) + ',' + a + ')';
+}
+// jaśniejsza odmiana koloru stanu (domieszka bieli) do najjaśniejszych elementów
+function bright(c, mix) {
+  return [c[0] + (255 - c[0]) * mix, c[1] + (255 - c[1]) * mix, c[2] + (255 - c[2]) * mix];
+}
+function arc(ctx, r, a0, a1, width, style) {
+  ctx.beginPath();
+  ctx.arc(250, 250, r, a0, a1);
+  ctx.lineWidth = width;
+  ctx.strokeStyle = style;
+  ctx.stroke();
+}
+function perfNow() { return performance.now() / 1000; }
+
+/* ---------------- teksty komunikatów (jak w oryginale) ---------------- */
+function showErrorText(message) {
+  var el = document.getElementById('errorText');
+  if (el && message) {
+    el.textContent = message;
+    el.style.display = 'block';
+  }
+}
+function hideErrorText() {
+  var el = document.getElementById('errorText');
+  if (el) el.style.display = 'none';
+}
+function showSuccessText(message, textColor) {
+  var el = document.getElementById('successText');
+  if (el && message) {
+    el.textContent = message;
+    el.style.color = textColor || '#4caf50';
+    el.style.textShadow = '0 0 10px ' + (textColor || '#4caf50') + '88';
+    el.style.display = 'block';
+  }
+}
+function hideSuccessText() {
+  var el = document.getElementById('successText');
+  if (el) el.style.display = 'none';
+}
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  var el = document.getElementById('responseText');
+  if (el) {
+    if (responseTextTimeout) clearTimeout(responseTextTimeout);
+    el.textContent = text;
+    el.style.display = 'block';
+    currentResponseText = text;
+    // napis zostaje do przejścia w hidden — bez własnego timeoutu
+  }
+}
+function hideResponseText() {
+  var el = document.getElementById('responseText');
+  if (el) {
+    el.style.display = 'none';
+    currentResponseText = '';
+  }
+  if (responseTextTimeout) {
+    clearTimeout(responseTextTimeout);
+    responseTextTimeout = null;
+  }
+  if (DEMO) syncDemoResponseBtn();
+}
+
+/* ---------------- poziom audio: ta sama logika co oryginał ---------------- */
+function normalizeAudioLevel(rawLevel) {
+  var cappedLevel = Math.min(rawLevel, audioMax);
+  var range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+  if (cappedLevel < audioBaseline) {
+    return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  }
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+
+function processAudioLevel(data) {
+  if (!data || data.length === 0) return 0;
+
+  // ważona średnia pierwszych 20 binów, niższe częstotliwości ważą więcej
+  var avgLevel = 0, count = 0;
+  var relevantRange = Math.min(data.length, 20);
+  for (var i = 0; i < relevantRange; i++) {
+    var weight = (relevantRange - i) / relevantRange;
+    avgLevel += data[i] * weight;
+    count += weight;
+  }
+  if (count <= 0) return 0;
+  var rawLevel = avgLevel / count;
+
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+
+  // baseline = 15. percentyl, max = 90. percentyl, aktualizacja z bezwładnością
+  if (audioHistory.length > 10) {
+    var sortedHistory = audioHistory.slice().sort(function (a, b) { return a - b; });
+    var baselineIndex = Math.floor(sortedHistory.length * 0.15);
+    var maxIndex = Math.floor(sortedHistory.length * 0.9);
+    audioBaseline = audioBaseline * 0.9 + sortedHistory[baselineIndex] * 0.1;
+    audioMax = audioMax * 0.9 + sortedHistory[maxIndex] * 0.1;
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+
+  var normalizedLevel = normalizeAudioLevel(rawLevel);
+
+  audioBuffer.push(normalizedLevel);
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+  var smoothedLevel = 0;
+  for (var j = 0; j < audioBuffer.length; j++) smoothedLevel += audioBuffer[j];
+  smoothedLevel /= audioBuffer.length;
+
+  return smoothedLevel;
+}
+
+/* ---------------- zmiana stanu (jak w oryginale) ---------------- */
+function changeState(newState, data) {
+  data = data || {};
+  if (currentState === newState && !data.errorMessage && !data.successMessage) return;
+  if (STATES.indexOf(newState) === -1) return;
+
+  // Schowaj poprzedni komunikat przed zmianą stanu.
+  hideErrorText();
+  hideSuccessText();
+  if (newState !== 'responding') hideResponseText();
+
+  audioBuffer = []; // reset bufora wygładzania przy zmianie stanu
+  currentState = newState;
+  if (CFG.colors[newState]) color = CFG.colors[newState].slice();
+
+  if (newState === 'error' && data.errorMessage) {
+    errorMessage = data.errorMessage;
+  }
+  if ((newState === 'success' || newState === 'connecting' || newState === 'update') && data.successMessage) {
+    successMessage = data.successMessage;
+  }
+
+  if (DEMO) syncDemoButtons();
+
+  if (newState === 'hidden') {
+    stopAnimation();
+    return;
+  }
+
+  hiddenSince = null;
+  if (newState === 'error') {
+    showErrorText(errorMessage);
+  } else if (newState === 'success') {
+    showSuccessText(successMessage, '#4caf50');
+  } else if (newState === 'connecting') {
+    showSuccessText(successMessage, '#ffeb3b');
+  } else if (newState === 'update') {
+    showSuccessText(successMessage, '#00e5ff');
+  }
+
+  if (!isAnimating) startAnimation();
+}
+
+/* ---------------- pętla animacji (start/stop jak w oryginale) ---------------- */
+function renderTransparent() {
+  [rctx, tctx].forEach(function (ctx) {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+  });
+}
+
+var lastT = perfNow();
+function frame() {
+  if (!isAnimating) return;
+
+  // Linux/WebKitGTK: po 'hidden' jeszcze ~1,5 s renderowania przezroczystych
+  // klatek, żeby wyczyszczona klatka na pewno się zaprezentowała,
+  // potem pętla zatrzymuje się na dobre (jak w oryginale).
+  if (hiddenSince !== null) {
+    if (currentState !== 'hidden') {
+      hiddenSince = null;
+    } else if (performance.now() - hiddenSince > 1500) {
+      hiddenSince = null;
+      isAnimating = false;
+      animationFrameId = null;
+      renderTransparent();
+      return;
+    }
+  }
+
+  animationFrameId = requestAnimationFrame(frame);
+  var t = perfNow();
+  var dt = Math.min(0.05, Math.max(0, t - lastT));
+  lastT = t;
+  if (dt === 0) return;
+
+  if (currentState === 'hidden') {
+    renderTransparent();
+    return;
+  }
+
+  if (DEMO) demoTick(t);
+
+  // poziom audio i jasność wg stanu — jak updateAnimation() w oryginale:
+  // listening/responding reagują na dźwięk, processing/connecting/error/
+  // update pulsują z własną prędkością, success ma stałą jasność (0.8).
+  audioLevel = GLaSSISTOverlay.level ?? processAudioLevel(audioData);
+  if (currentState === 'listening' || currentState === 'responding') {
+    pulseFactor = 0.7 + audioLevel * 0.3;
+  } else if (currentState === 'success') {
+    pulseFactor = 0.7 + 0.8 * 0.3;
+  } else {
+    pulseFactor = 0.6 + 0.4 * Math.sin(t * (CFG.pulseSpeed[currentState] || 2.0));
+  }
+
+  // wygładzone przejścia wyglądu: prędkość rotacji, kreski, segment obiegu
+  var ks = 1 - Math.exp(-dt / 0.18);
+  speedNow += (CFG.speedFactor[currentState] - speedNow) * ks;
+  var tickTargetFactor = (currentState === 'listening' || currentState === 'responding') ? 1 : 0;
+  tickFactorNow += (tickTargetFactor - tickFactorNow) * (1 - Math.exp(-dt / 0.14));
+  var orbiting = currentState === 'processing' || currentState === 'connecting';
+  orbitFactor += ((orbiting ? 1 : 0) - orbitFactor) * (1 - Math.exp(-dt / 0.16));
+  var orbitTarget = currentState === 'connecting' ? CFG.orbitConnecting : CFG.orbitProcessing;
+  orbitSpeedNow += (orbitTarget - orbitSpeedNow) * ks;
+  angOrbit += orbitSpeedNow * dt * (reducedMotion ? 0.4 : 1);
+
+  var sp = speedNow * (reducedMotion ? 0.25 : 1);
+  angTicks += CFG.rotOuterTicks * sp * dt;
+  angMiddle += CFG.rotMiddle * sp * dt;
+  angInner += CFG.rotInner * sp * dt;
+  angOuter += CFG.rotOuterArcs * sp * dt;
+
+  // wartości kresek z prawdziwych binów FFT: szybki atak, wolniejsze opadanie
+  for (var j = 0; j < CFG.tickCount; j++) {
+    var target = tickTarget(j);
+    var kt = target > tickVals[j] ? 1 - Math.exp(-dt / 0.035) : 1 - Math.exp(-dt / 0.15);
+    tickVals[j] += (target - tickVals[j]) * kt;
+  }
+
+  rctx.setTransform(1, 0, 0, 1, 0, 0);
+  rctx.clearRect(0, 0, ringsCv.width, ringsCv.height);
+  tctx.setTransform(1, 0, 0, 1, 0, 0);
+  tctx.clearRect(0, 0, ticksCv.width, ticksCv.height);
+  rctx.setTransform(scale, 0, 0, scale, offsetX, offsetY);
+  tctx.setTransform(scale, 0, 0, scale, offsetX, offsetY);
+  drawRings();
+  drawTicks();
+}
+
+function startAnimation() {
+  if (isAnimating) return;
+  isAnimating = true;
+  lastT = perfNow();
+  animationFrameId = requestAnimationFrame(frame);
+}
+
+function stopAnimation() {
+  hideErrorText();
+  hideSuccessText();
+  renderTransparent();
+  if (!isAnimating) return;
+
+  // Linux/WebKitGTK nigdy nie prezentuje klatki wyrenderowanej synchronicznie
+  // po cancelAnimationFrame — poprzedni stan zostaje zamrożony na ekranie.
+  // Zamiast tego pętla żyje jeszcze chwilę i sama się zatrzymuje (frame()).
+  if (navigator.userAgent.indexOf('Linux') !== -1) {
+    hiddenSince = performance.now();
+    return;
+  }
+
+  isAnimating = false;
+  if (animationFrameId) {
+    cancelAnimationFrame(animationFrameId);
+    animationFrameId = null;
+  }
+  renderTransparent();
+}
+
+/* ---------------- kreski dźwięku: mapowanie binów FFT ---------------- */
+// 48 kresek na 32 biny z audio_data, interpolacja liniowa dookoła pierścienia
+function tickTarget(i) {
+  if (!audioData || audioData.length === 0) return 0;
+  var pos = (i / CFG.tickCount) * audioData.length;
+  var idx = Math.floor(pos) % audioData.length;
+  var next = (idx + 1) % audioData.length;
+  var frac = pos - Math.floor(pos);
+  return clamp01(audioData[idx] * (1 - frac) + audioData[next] * frac);
+}
+
+/* ---------------- rysowanie: pierścienie ---------------- */
+function drawRings() {
+  var ctx = rctx;
+  var c = color;
+  var lite = bright(c, 0.38);
+  var base = pulseFactor;
+  ctx.lineCap = 'round';
+
+  // zewnętrzna podziałka: drobne kreski, co 30° dłuższe
+  ctx.save();
+  ctx.translate(250, 250);
+  ctx.rotate(angTicks);
+  for (var i = 0; i < 72; i++) {
+    var major = i % 6 === 0;
+    var a = (i / 72) * Math.PI * 2;
+    var r0 = 228, r1 = major ? 241 : 235;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * r0, Math.sin(a) * r0);
+    ctx.lineTo(Math.cos(a) * r1, Math.sin(a) * r1);
+    ctx.lineWidth = major ? 1.6 : 1;
+    ctx.strokeStyle = rgba(c, base * (major ? 0.62 : 0.36));
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // pierścień zewnętrzny (przygaszona baza)
+  arc(ctx, 222, 0, Math.PI * 2, 1.2, rgba(c, base * 0.38));
+  arc(ctx, 214, 0, Math.PI * 2, 1, rgba(c, base * 0.14));
+
+  // krótkie jasne łuki na pierścieniu zewnętrznym (znikają, gdy trwa obieg segmentu)
+  var arcsAlpha = base * (1 - orbitFactor);
+  if (arcsAlpha > 0.01) {
+    var outerArcs = [[0, 0.62], [2.35, 0.34], [4.15, 0.48]];
+    for (var j = 0; j < outerArcs.length; j++) {
+      var s = angOuter + outerArcs[j][0];
+      arc(ctx, 222, s, s + outerArcs[j][1], 5, rgba(c, arcsAlpha * 0.13)); // poświata
+      arc(ctx, 222, s, s + outerArcs[j][1], 2, rgba(lite, arcsAlpha * 0.85));
+    }
+  }
+
+  // pojedynczy segment obiegu: processing (z ogonem) / connecting (spokojny)
+  if (orbitFactor > 0.01) {
+    var segLen = currentState === 'connecting' ? 0.75 : 1.15;
+    var steps = 26;
+    for (var k = steps - 1; k >= 0; k--) {
+      var f = k / steps;                       // 0 = głowa, 1 = koniec ogona
+      var a0 = angOrbit - segLen * (k + 1) / steps;
+      var a1 = angOrbit - segLen * k / steps + 0.012;
+      var fade = Math.pow(1 - f, 1.6);
+      arc(ctx, 222, a0, a1, 6, rgba(c, orbitFactor * fade * 0.16 * base));
+      arc(ctx, 222, a0, a1, 2.4, rgba(bright(c, 0.35 + 0.45 * fade),
+          orbitFactor * (0.12 + 0.88 * fade) * base));
+    }
+  }
+
+  // pierścień środkowy: segmentowany, przygaszona baza
+  for (var m = 0; m < 12; m++) {
+    var ms = (m / 12) * Math.PI * 2 + 0.045;
+    arc(ctx, 202, ms, ms + (Math.PI * 2 / 12) - 0.09, 2, rgba(c, base * 0.42));
+  }
+  // jaśniejsze segmenty środkowe — rotują przeciwnie do wewnętrznych
+  var midArcs = [[0, 0.72], [2.5, 0.4], [4.35, 0.55]];
+  for (var q = 0; q < midArcs.length; q++) {
+    var ms2 = angMiddle + midArcs[q][0];
+    arc(ctx, 202, ms2, ms2 + midArcs[q][1], 6, rgba(c, base * 0.12));
+    arc(ctx, 202, ms2, ms2 + midArcs[q][1], 2.6, rgba(lite, base * 0.9));
+  }
+
+  // cienki pierścień przerywany między środkowym a wewnętrznym
+  ctx.save();
+  ctx.setLineDash([2, 7]);
+  ctx.lineDashOffset = -angMiddle * 178;
+  arc(ctx, 178, 0, Math.PI * 2, 1, rgba(c, base * 0.20));
+  ctx.restore();
+
+  // pierścień wewnętrzny + jasne łuki (środek zostaje wolny)
+  arc(ctx, 156, 0, Math.PI * 2, 1.4, rgba(c, base * 0.50));
+  arc(ctx, 148, 0, Math.PI * 2, 1, rgba(c, base * 0.14));
+  var innerArcs = [[0, 0.95], [3.35, 0.36]];
+  for (var p = 0; p < innerArcs.length; p++) {
+    var is = angInner + innerArcs[p][0];
+    arc(ctx, 156, is, is + innerArcs[p][1], 5, rgba(c, base * 0.14));
+    arc(ctx, 156, is, is + innerArcs[p][1], 2, rgba(lite, base * 0.95));
+  }
+}
+
+/* ---------------- rysowanie: kreski dźwięku (osobny canvas) ---------------- */
+function drawTicks() {
+  var ctx = tctx;
+  if (tickFactorNow < 0.01) return;
+
+  var c = color;
+  var lite = bright(c, 0.45);
+  ctx.lineCap = 'round';
+  var n = CFG.tickCount;
+  for (var i = 0; i < n; i++) {
+    var v = tickVals[i];
+    var len = CFG.tickStubLen + v * CFG.tickMaxLen;
+    var a = (i / n) * Math.PI * 2 - Math.PI / 2;
+    var ca = Math.cos(a), sa = Math.sin(a);
+    var r0 = 163, r1 = r0 + len;
+    var alpha = tickFactorNow * (0.20 + 0.80 * Math.min(1, v * 1.35));
+    if (alpha < 0.01) continue;
+    ctx.beginPath();
+    ctx.moveTo(250 + ca * r0, 250 + sa * r0);
+    ctx.lineTo(250 + ca * r1, 250 + sa * r1);
+    ctx.lineWidth = 2.4;
+    ctx.strokeStyle = rgba(v > 0.55 ? lite : c, Math.min(1, alpha));
+    ctx.stroke();
+    if (v > 0.62) { // jasny punkt na końcu mocnej kreski
+      ctx.beginPath();
+      ctx.arc(250 + ca * (r1 + 3.5), 250 + sa * (r1 + 3.5), 1.7, 0, Math.PI * 2);
+      ctx.fillStyle = rgba(lite, Math.min(1, alpha));
+      ctx.fill();
+    }
+  }
+}
+
+/* ---------------- WebSocket: protokół aplikacji GLaSSIST ---------------- */
+function initWebSocket() {
+  GLaSSISTOverlay.connect(handleWebSocketMessage, () => currentState);
+}
+
+function handleWebSocketMessage(data) {
+  switch (data.type) {
+    case 'state_change':
+      changeState(data.state, data);
+      break;
+    case 'audio_data':
+      audioData = data.fft || [];
+      break;
+    case 'response_text':
+      if (responseTextEnabled) showResponseText(data.text);
+      break;
+    case 'pong':
+      break;
+    default:
+      if (window.console) console.log('Unknown message:', data);
+  }
+}
+
+// klik przy hidden = aktywacja komendy głosowej (jak w oryginale)
+
+/* =====================================================================
+   Panel demo — tylko przy ?demo=1 (bez WebSocketu). Stany i dźwięk
+   idą tą samą drogą co komunikaty z aplikacji: changeState()
+   i audioData z 32 binami FFT.
+   ===================================================================== */
+var demoEls = null;
+function syncDemoButtons() {
+  if (!demoEls) return;
+  demoEls.stateBtns.forEach(function (b) {
+    b.setAttribute('aria-pressed', b.dataset.state === currentState ? 'true' : 'false');
+  });
+  var col = CFG.colors[currentState];
+  if (demoEls.meterFill && col) demoEls.meterFill.style.background = rgba(col, 1);
+}
+function syncDemoResponseBtn() {
+  if (!demoEls || !demoEls.responseBtn) return;
+  var shown = document.getElementById('responseText').style.display === 'block';
+  demoEls.responseBtn.setAttribute('aria-pressed', shown ? 'true' : 'false');
+}
+function demoTick() { /* nadpisywane w trybie demo */ }
+
+if (DEMO) {
+  // przykładowe komunikaty do podglądu tekstów w panelu
+  var demoMessages = {
+    connecting: { successMessage: 'Łączenie…' },
+    success: { successMessage: 'Połączenie udane' },
+    update: { successMessage: 'Dostępna aktualizacja' },
+    error: { errorMessage: 'Błąd połączenia' }
+  };
+  var wrap = document.getElementById('stateButtons');
+  var btns = STATES.map(function (name, idx) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.dataset.state = name;
+    b.setAttribute('aria-pressed', 'false');
+    var col = CFG.colors[name] || [140, 145, 155];
+    b.style.setProperty('--c', rgba(col, 1));
+    b.innerHTML = '<span class="dot"></span>' + name +
+      '<span class="key">' + (idx + 1) + '</span>';
+    b.addEventListener('click', function () { changeState(name, demoMessages[name] || {}); });
+    wrap.appendChild(b);
+    return b;
+  });
+
+  var slider = document.getElementById('level');
+  var out = document.getElementById('levelOut');
+  var meterFill = document.getElementById('meterFill');
+  var voiceBtn = document.getElementById('voiceBtn');
+  var responseBtn = document.getElementById('responseBtn');
+  var simVoice = false;
+  var simBase = 0;             // amplituda z suwaka albo symulacji głosu
+  var simTarget = 0, simNextChange = 0, simPauseUntil = 0;
+
+  slider.addEventListener('input', function () {
+    simVoice = false;
+    voiceBtn.setAttribute('aria-pressed', 'false');
+    simBase = slider.value / 100;
+  });
+  voiceBtn.addEventListener('click', function () {
+    simVoice = !simVoice;
+    voiceBtn.setAttribute('aria-pressed', simVoice ? 'true' : 'false');
+    if (!simVoice) { simBase = 0; slider.value = 0; }
+  });
+  responseBtn.addEventListener('click', function () {
+    if (document.getElementById('responseText').style.display === 'block') {
+      hideResponseText();
+    } else {
+      showResponseText('To jest przykładowa odpowiedź asystenta.');
+      syncDemoResponseBtn();
+    }
+  });
+
+  var bgSeg = document.getElementById('bgSeg');
+  bgSeg.addEventListener('click', function (e) {
+    var b = e.target.closest('button[data-bg]');
+    if (!b) return;
+    stage.className = b.dataset.bg;
+    bgSeg.querySelectorAll('button').forEach(function (x) {
+      x.setAttribute('aria-pressed', x === b ? 'true' : 'false');
+    });
+    resize();
+  });
+
+  window.addEventListener('keydown', function (e) {
+    if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+    var idx = parseInt(e.key, 10) - 1;
+    if (idx >= 0 && idx < STATES.length) changeState(STATES[idx], demoMessages[STATES[idx]] || {});
+  });
+
+  demoEls = { stateBtns: btns, meterFill: meterFill, responseBtn: responseBtn };
+
+  // symulacja dźwięku: generuje 32 biny FFT jak audio_data z aplikacji,
+  // więc normalizacja poziomu i kreski działają tą samą drogą
+  demoTick = function (t) {
+    if (simVoice) {
+      if (t > simNextChange) {
+        simNextChange = t + 0.07 + Math.random() * 0.13;
+        if (Math.random() < 0.18) simPauseUntil = t + 0.25 + Math.random() * 0.5;
+        simTarget = t < simPauseUntil ? 0 : 0.25 + Math.random() * 0.7;
+      }
+      simBase += (simTarget - simBase) * 0.45;
+      slider.value = Math.round(simBase * 100);
+    }
+    var bins = new Array(32);
+    for (var i = 0; i < 32; i++) {
+      var shape = Math.exp(-i / 13); // niższe częstotliwości mocniejsze
+      var variation = 0.62
+        + 0.26 * Math.sin(t * 13.0 + i * 2.11)
+        + 0.18 * Math.sin(t * 7.3 - i * 1.37);
+      bins[i] = clamp01(simBase * shape * Math.max(0.05, variation) * 1.6);
+    }
+    audioData = bins;
+    out.textContent = audioLevel.toFixed(2);
+    meterFill.style.width = (audioLevel * 100).toFixed(1) + '%';
+  };
+
+  changeState('listening', {});
+} else {
+  // czysty frontend: połączenie z aplikacją jak w oryginale
+  window.addEventListener('load', function () {
+    initWebSocket();
+  });
+}
+</script>
+</body>
+</html>

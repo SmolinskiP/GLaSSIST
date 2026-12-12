@@ -1,0 +1,632 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>Glowing Plankton — GLaSSIST</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { background:transparent; overflow:hidden; height:100%; }
+  body { -webkit-app-region: drag; font-family:'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+  #container { width:100vw; height:100vh; position:relative; background:transparent; }
+  #canvas { display:block; width:100%; height:100%; background:transparent; }
+
+  #errorText, #successText {
+    position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+    font-size:14px; font-weight:bold; text-align:center; pointer-events:none;
+    z-index:1000; display:none; max-width:280px; line-height:1.4;
+    background:rgba(0,0,0,.7); padding:10px 15px; border-radius:8px;
+  }
+  #errorText { color:#f44336; border:1px solid #f44336;
+    text-shadow:0 0 10px rgba(244,67,54,.8); animation:pulse-error .7s infinite alternate ease-in-out; }
+  #successText { color:#4caf50; border:1px solid #4caf50; text-shadow:0 0 10px rgba(76,175,80,.8); }
+  #responseText {
+    position:absolute; bottom:20%; left:50%; transform:translateX(-50%);
+    color:#2196f3; font-size:16px; font-weight:500; text-align:center;
+    text-shadow:0 0 10px rgba(33,150,243,.8); pointer-events:none; z-index:1000;
+    display:none; max-width:80%; line-height:1.5; background:rgba(0,0,0,.8);
+    padding:15px 20px; border-radius:12px; border:1px solid #2196f3;
+    animation:typewriter .8s ease-out;
+  }
+  @keyframes pulse-error { from{opacity:.8} to{opacity:1} }
+  @keyframes typewriter { from{opacity:0; transform:translateX(-50%) scale(.9)}
+                          to{opacity:1; transform:translateX(-50%) scale(1)} }
+
+  #demo { position:fixed; left:10px; bottom:10px; z-index:2000; display:none;
+    gap:6px; flex-wrap:wrap; max-width:92vw; -webkit-app-region:no-drag; }
+  #demo button { min-height:36px; padding:6px 12px; border-radius:8px; cursor:pointer;
+    border:1px solid rgba(255,255,255,.35); background:rgba(10,10,14,.85); color:#eee; font-size:13px; }
+  #demo button.on { border-color:#fff; background:rgba(60,60,80,.9); }
+</style>
+</head>
+<body>
+<div id="container">
+  <canvas id="canvas"></canvas>
+  <div id="errorText"></div>
+  <div id="successText"></div>
+  <div id="responseText"></div>
+</div>
+<div id="demo"></div>
+
+<script src="theme-runtime.js"></script>
+<script>
+'use strict';
+/* Motyw Świecący plankton dla GLaSSIST — zamienny frontend na protokół
+   animation_server.py. WebSocket ws://localhost:8765 (port z hasha
+   #animation_port), komunikaty state_change / audio_data (FFT, 32 biny) /
+   response_text; klient wysyła ready, ping co 30 s, klik przy hidden =
+   activate_voice_command. Kolory stanów, teksty i normalizacja poziomu
+   identyczne jak w oryginale. Podgląd bez serwera: dopisz ?demo=1. */
+
+const CFG = {
+  circleR: 0.36,     // promień koła morza jako ułamek min(szerokość, wysokość)
+  plankton: 900,     // drobinki bioluminescencyjnego planktonu w toni
+  stars: 90,         // gwiazdy nad wodą
+  fillTime: 5.5,     // sekundy wypełniania koła wodą przy connecting
+};
+
+const stateColors = {
+  hidden:'#000000', listening:'#4fc3f7', processing:'#ff9800',
+  responding:'#9c27b0', error:'#f44336', success:'#4caf50',
+  connecting:'#ffeb3b', update:'#00e5ff'
+};
+/* naturalny błękit planktonu; kolor stanu stopniowo go przejmuje */
+const PLANKTON = '#2fe8ff';
+
+let currentState = 'hidden', audioData = [];
+let errorMessage = '', successMessage = '', responseTextEnabled = true;
+let isAnimating = false, animationFrameId = null, hiddenSince = null;
+
+/* --- normalizacja poziomu: identyczna jak w oryginalnym frontendzie --- */
+let audioBuffer = [], audioHistory = [];
+const AUDIO_BUFFER_SIZE = 5, HISTORY_SIZE = 100;
+let audioBaseline = 0.15, audioMax = 0.5;
+
+function normalizeAudioLevel(rawLevel) {
+  const cappedLevel = Math.min(rawLevel, audioMax);
+  const range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+  if (cappedLevel < audioBaseline) return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+function processAudioLevel(data) {
+  if (!data || data.length === 0) return 0;
+  let avgLevel = 0, count = 0;
+  const relevantRange = Math.min(data.length, 20);
+  for (let i = 0; i < relevantRange; i++) {
+    const weight = (relevantRange - i) / relevantRange;
+    avgLevel += data[i] * weight; count += weight;
+  }
+  if (count <= 0) return 0;
+  const rawLevel = avgLevel / count;
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+  if (audioHistory.length > 10) {
+    const sorted = [...audioHistory].sort((a, b) => a - b);
+    audioBaseline = audioBaseline * 0.9 + sorted[Math.floor(sorted.length * 0.15)] * 0.1;
+    audioMax = audioMax * 0.9 + sorted[Math.floor(sorted.length * 0.9)] * 0.1;
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+  audioBuffer.push(normalizeAudioLevel(rawLevel));
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+  return audioBuffer.reduce((a, b) => a + b, 0) / audioBuffer.length;
+}
+
+/* --- rysowanie --- */
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, DPR = 1;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = W * DPR; canvas.height = H * DPR;
+}
+window.addEventListener('resize', resize); resize();
+
+function hexRGB(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [n >> 16 & 255, n >> 8 & 255, n & 255];
+}
+const rgba = (hex, a) => { const c = hexRGB(hex); return `rgba(${c[0]},${c[1]},${c[2]},${a})`; };
+const clamp01 = v => Math.max(0, Math.min(1, v));
+function mix(a, b, f) {
+  const ca = hexRGB(a), cb = hexRGB(b);
+  return [0, 1, 2].map(i => Math.round(ca[i] + (cb[i] - ca[i]) * f));
+}
+const rgbaMix = (a, b, f, alpha) => {
+  const c = mix(a, b, f);
+  return `rgba(${c[0]},${c[1]},${c[2]},${alpha})`;
+};
+const rgbStr = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
+
+/* miękki sprite poświaty, tintowany per kolor (cache) */
+const spriteCache = new Map();
+function glowSprite(rgb) {
+  const key = rgb.join(',');
+  let s = spriteCache.get(key);
+  if (s) return s;
+  s = document.createElement('canvas'); s.width = s.height = 64;
+  const g = s.getContext('2d');
+  const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grad.addColorStop(0, 'rgba(255,255,255,1)');
+  grad.addColorStop(0.18, rgbStr(rgb, 0.85));
+  grad.addColorStop(0.45, rgbStr(rgb, 0.28));
+  grad.addColorStop(1, rgbStr(rgb, 0));
+  g.fillStyle = grad; g.fillRect(0, 0, 64, 64);
+  if (spriteCache.size > 24) spriteCache.clear();
+  spriteCache.set(key, s);
+  return s;
+}
+
+/* stałe losowe parametry (raz, żeby nie migotały) */
+const starSeed = Array.from({ length: CFG.stars }, () => ({
+  x: Math.random() * 2 - 1, y: -1 + Math.random() * 0.95,
+  r: 0.5 + Math.random() * 1.3, tw: 0.6 + Math.random() * 2.2,
+  ph: Math.random() * Math.PI * 2,
+}));
+/* plankton: pozycja bazowa we współrzędnych koła (-1..1), gęściej przy powierzchni */
+const plankton = Array.from({ length: CFG.plankton }, () => {
+  let x, y;
+  do {
+    x = Math.random() * 2 - 1;
+    y = -0.28 + Math.pow(Math.random(), 0.72) * 1.10;   // od tuż pod powierzchnią do plaży
+  } while (x * x + y * y > 0.97);
+  return {
+    x, y,
+    r: 0.6 + Math.random() * 1.8,
+    ph: Math.random() * Math.PI * 2,
+    drift: 0.25 + Math.random() * 0.7,
+    tw: 0.8 + Math.random() * 2.4,
+    glow: 0,                       // bieżące pobudzenie, gaśnie wykładniczo
+    a: Math.atan2(y, x),           // kąt do wiru (processing)
+    d: Math.hypot(x, y),
+    wake: Math.random(),           // kolejność zapalania przy connecting
+  };
+});
+/* ziarna piasku na plaży, część świeci po przejściu fali */
+const sandSeed = Array.from({ length: 260 }, () => ({
+  x: Math.random() * 2 - 1, off: Math.random(),
+  r: 0.5 + Math.random() * 1.2, ph: Math.random() * Math.PI * 2,
+}));
+
+let splashes = [];   // zaburzenia wody: pierścienie zapalające plankton
+let lastT = 0, stateSince = 0, smoothBins = new Array(32).fill(0);
+let levelSm = 0, prevLevel = 0, fillSm = 0.78, procMix = 0, ringTimer = 0, splashTimer = 0;
+
+function spawnSplash(x, y, strength, speed) {
+  splashes.push({ x, y, r: 0.02, strength, speed: speed || 0.55 });
+  if (splashes.length > 26) splashes.splice(0, splashes.length - 26);
+}
+
+function draw(t, dt) {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  if (currentState === 'hidden') return;
+
+  const color = stateColors[currentState] || '#4fc3f7';
+  const audioMode = currentState === 'listening' || currentState === 'responding';
+  const level = audioMode ? (GLaSSISTOverlay.level ?? processAudioLevel(audioData))
+              : currentState === 'success' ? 0.85 : 0.3;
+  levelSm += (level - levelSm) * Math.min(1, dt * 10);
+  const spike = Math.max(0, level - prevLevel);
+  prevLevel = level;
+  const stateAge = t - stateSince;
+
+  for (let i = 0; i < 32; i++) {
+    const v = audioMode ? clamp01((audioData[i] || 0) * 1.6) : 0;
+    smoothBins[i] += (v - smoothBins[i]) * Math.min(1, dt * (v > smoothBins[i] ? 22 : 7));
+  }
+
+  const pulse = currentState === 'processing' ? 0.6 + 0.4 * Math.sin(t * 2)
+              : currentState === 'error' ? 0.6 + 0.4 * Math.sin(t * 6)
+              : currentState === 'connecting' ? 0.6 + 0.4 * Math.sin(t * 1)
+              : currentState === 'update' ? 0.6 + 0.4 * Math.sin(t * 4.5)
+              : currentState === 'success' ? 1
+              : 0.7 + levelSm * 0.3;
+  const dim = currentState === 'connecting' ? 0.6 : 1;
+  const storm = currentState === 'error';
+  /* jak mocno kolor stanu przejmuje błękit planktonu */
+  const tintF = storm ? 0.6
+    : currentState === 'success' || currentState === 'update' ? 0.55
+    : currentState === 'processing' ? 0.4
+    : currentState === 'responding' ? 0.38
+    : currentState === 'connecting' ? 0.35 : 0.2;
+
+  const cx = W / 2, cy = H / 2, R = Math.min(W, H) * CFG.circleR;
+
+  /* poziom wody: connecting wypełnia koło od dołu */
+  const fillTarget = currentState === 'connecting'
+    ? 0.08 + 0.70 * clamp01(stateAge / CFG.fillTime) : 0.78;
+  fillSm += (fillTarget - fillSm) * Math.min(1, dt * 2.2);
+  const surfBase = cy + R * (1 - fillSm * 1.55);      // y spokojnej powierzchni
+  /* linia brzegu plaży: łagodny łuk u dołu koła, przypływ ją zalewa */
+  const tide = currentState === 'processing'
+    ? Math.sin(t * 0.55) * R * 0.035           // spokojny przypływ i odpływ
+    : Math.sin(t * 0.8) * R * 0.012 - levelSm * R * 0.02;
+  const shoreY = x => cy + R * 0.80 + Math.pow(Math.abs((x - cx) / R), 2) * R * 0.10 + tide;
+
+  /* fala powierzchni; amplituda rośnie z głosem, przy error poszarpana */
+  const amp = R * (0.020 + levelSm * 0.055) * (storm ? 1.5 : 1);
+  const chop = storm ? 2.1 : 1;
+  function surfY(x, phase) {
+    const u = (x - cx) / R;
+    return surfBase
+      + Math.sin(u * 3.1 * chop + t * 1.35 + phase) * amp
+      + Math.sin(u * 5.7 * chop - t * 1.9 + phase * 1.7) * amp * 0.55
+      + Math.sin(u * 11.0 * chop + t * 3.1 + phase) * amp * 0.22;
+  }
+  /* jak bardzo grzbiet fali w danym x jest "załamany" (0..1) */
+  function crestAt(x, phase) {
+    return clamp01((surfBase - surfY(x, phase)) / (amp * 1.55) * 0.5 + 0.28);
+  }
+
+  /* zaburzenia: akcenty głosu chlapią wodą, responding wysyła pierścienie */
+  splashTimer -= dt;
+  if (audioMode && spike > 0.10 && splashTimer <= 0) {
+    const sx = cx + (Math.random() * 1.5 - 0.75) * R;
+    spawnSplash(sx, surfY(sx, 0) + R * 0.05, 0.5 + spike * 1.6, 0.5 + spike);
+    splashTimer = 0.14;
+  }
+  ringTimer -= dt;
+  if (currentState === 'responding' && ringTimer <= 0) {
+    spawnSplash(cx, surfBase + R * 0.16, 0.45 + levelSm * 0.9, 0.62);
+    ringTimer = 1.15 - levelSm * 0.55;
+  }
+  if ((currentState === 'success' || currentState === 'update') && stateAge < dt * 1.5)
+    spawnSplash(cx, surfBase + R * 0.2, 1.6, 0.85);
+  for (const s of splashes) { s.r += s.speed * dt; s.strength *= Math.pow(0.45, dt); }
+  splashes = splashes.filter(s => s.r < 1.25 && s.strength > 0.03);
+
+  /* wir przy processing wchodzi i wychodzi płynnie */
+  procMix += ((currentState === 'processing' ? 1 : 0) - procMix) * Math.min(1, dt * 2.4);
+
+  ctx.save();
+  ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.clip();
+
+  /* niebo i głębia */
+  const bg = ctx.createLinearGradient(cx, cy - R, cx, cy + R);
+  bg.addColorStop(0, storm ? '#120a10' : '#04101f');
+  bg.addColorStop(0.42, storm ? '#0d0a14' : '#03182b');
+  bg.addColorStop(0.62, '#02121f');
+  bg.addColorStop(1, '#01060d');
+  ctx.fillStyle = bg;
+  ctx.fillRect(cx - R, cy - R, R * 2, R * 2);
+
+  /* gwiazdy i księżyc nad wodą */
+  for (const s of starSeed) {
+    const x = cx + s.x * R, y = cy + s.y * R;
+    if (y > surfBase - R * 0.06) continue;
+    const a = (0.25 + 0.55 * (0.5 + 0.5 * Math.sin(t * s.tw + s.ph))) * dim;
+    ctx.fillStyle = `rgba(210,230,255,${a * 0.8})`;
+    ctx.beginPath(); ctx.arc(x, y, s.r, 0, Math.PI * 2); ctx.fill();
+  }
+  const moonX = cx + R * 0.52, moonY = cy - R * 0.58, moonR = R * 0.085;
+  if (moonY < surfBase - R * 0.1) {
+    const halo = ctx.createRadialGradient(moonX, moonY, 0, moonX, moonY, moonR * 4.2);
+    halo.addColorStop(0, `rgba(200,225,255,${0.20 * dim})`);
+    halo.addColorStop(1, 'rgba(200,225,255,0)');
+    ctx.fillStyle = halo;
+    ctx.beginPath(); ctx.arc(moonX, moonY, moonR * 4.2, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = `rgba(226,238,250,${0.92 * dim})`;
+    ctx.beginPath(); ctx.arc(moonX, moonY, moonR, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = storm ? '#120a10' : '#04101f';
+    ctx.beginPath(); ctx.arc(moonX + moonR * 0.42, moonY - moonR * 0.22, moonR * 0.86, 0, Math.PI * 2); ctx.fill();
+    /* smuga księżyca na wodzie */
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < 26; i++) {
+      const yy = surfBase + R * 0.03 + i * R * 0.028;
+      if (yy > shoreY(moonX)) break;
+      const wob = Math.sin(t * 2.2 + i * 1.7) * R * 0.012 * (1 + levelSm * 2);
+      const wdt = R * (0.02 + i * 0.004) * (0.6 + 0.4 * Math.sin(t * 3 + i * 2.3));
+      ctx.fillStyle = `rgba(170,210,240,${(0.10 - i * 0.0032) * dim})`;
+      ctx.fillRect(moonX - wdt / 2 + wob, yy, wdt, Math.max(1, R * 0.008));
+    }
+    ctx.globalCompositeOperation = 'source-over';
+  }
+
+  /* warstwy fal: ciemne pasma z błękitnym grzbietem */
+  const layers = [
+    { phase: 2.4, drop: R * 0.055, fill: 'rgba(4,34,54,0.55)', crestA: 0.16 },
+    { phase: 1.2, drop: R * 0.028, fill: 'rgba(3,26,44,0.65)', crestA: 0.30 },
+    { phase: 0.0, drop: 0,          fill: 'rgba(2,18,33,0.78)', crestA: 0.55 },
+  ];
+  const step = Math.max(3, R / 90);
+  for (const L of layers) {
+    ctx.beginPath();
+    for (let x = cx - R; x <= cx + R; x += step) {
+      const y = surfY(x, L.phase) + L.drop;
+      if (x === cx - R) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.lineTo(cx + R, cy + R); ctx.lineTo(cx - R, cy + R); ctx.closePath();
+    ctx.fillStyle = L.fill; ctx.fill();
+    /* grzbiet: jasność podąża za załamaniem fali i głosem */
+    ctx.lineCap = 'round';
+    for (let x = cx - R; x < cx + R; x += step) {
+      const c = crestAt(x, L.phase);
+      const bin = smoothBins[Math.min(31, Math.max(0, Math.floor((x - (cx - R)) / (2 * R) * 32)))];
+      const a = L.crestA * Math.pow(c, 2.2) * (0.35 + levelSm * 0.9 + bin * 0.8) * dim;
+      if (a < 0.012) continue;
+      ctx.strokeStyle = rgbaMix(PLANKTON, color, tintF, Math.min(0.95, a));
+      ctx.lineWidth = Math.max(1, R * 0.006 * (0.6 + c));
+      ctx.beginPath();
+      ctx.moveTo(x, surfY(x, L.phase) + L.drop);
+      ctx.lineTo(x + step, surfY(x + step, L.phase) + L.drop);
+      ctx.stroke();
+    }
+  }
+
+  /* poświata toni pod powierzchnią, rośnie z głosem */
+  const deep = ctx.createLinearGradient(cx, surfBase, cx, cy + R);
+  deep.addColorStop(0, rgbaMix(PLANKTON, color, tintF, (0.05 + levelSm * 0.13) * pulse * dim));
+  deep.addColorStop(0.55, rgba(PLANKTON, 0.015 * dim));
+  deep.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = deep;
+  ctx.fillRect(cx - R, surfBase - R * 0.1, R * 2, R * 1.2);
+
+  /* --- plankton --- */
+  const sprite = glowSprite(mix(PLANKTON, color, tintF));
+  const decay = Math.pow(storm ? 0.10 : 0.34, dt);   // przy error gaśnie szybko
+  const sweepX = currentState === 'update'
+    ? ((t * 0.35) % 1.6) - 0.3                       // wędrujący pas połysku
+    : currentState === 'success'
+      ? clamp01(stateAge / 1.1) * 1.5 - 0.25         // fala zapłonu po sukcesie
+      : -10;
+  const wakeFrac = currentState === 'connecting'
+    ? clamp01(stateAge / CFG.fillTime) : 1;          // ile planktonu już się obudziło
+
+  ctx.globalCompositeOperation = 'lighter';
+  for (const p of plankton) {
+    /* pozycja: dryf + ewentualny wir processing */
+    const dx = Math.sin(t * 0.35 * p.drift + p.ph) * 0.018;
+    const dy = Math.cos(t * 0.28 * p.drift + p.ph * 1.3) * 0.014;
+    let ux = p.x + dx, uy = p.y + dy;
+    if (procMix > 0.01) {
+      p.a -= dt * (0.35 + 1.1 / (0.3 + p.d)) * procMix;
+      const vx = Math.cos(p.a) * p.d * 0.92;
+      const vy = 0.14 + Math.sin(p.a) * p.d * 0.68;
+      ux += (vx - ux) * procMix;
+      uy += (vy - uy) * procMix;
+    }
+    const x = cx + ux * R, y = cy + uy * R;
+    if ((y < surfY(x, 0) - R * 0.015 || y > shoreY(x) + R * 0.01) && procMix < 0.5) {
+      p.glow *= decay; continue;
+    }
+
+    /* pobudzenie: grzbiet fali nad cząstką + bin FFT w jej kolumnie */
+    const depth = clamp01((y - surfY(x, 0)) / (R * 0.85));
+    const crest = crestAt(x, 0);
+    const binIdx = Math.min(31, Math.max(0, Math.floor((ux + 1) / 2 * 32)));
+    const bin = smoothBins[binIdx];
+    let excite = Math.pow(crest, 3) * (1 - depth * 0.85)
+               * (0.10 + levelSm * 1.15 + bin * 1.5);
+    if (currentState === 'processing') {
+      /* świecenie wędruje spokojną falą przez toń */
+      const wander = 0.5 + 0.5 * Math.sin(ux * 4.2 - t * 1.1 + uy * 2.0);
+      excite += (0.18 + 0.5 * wander) * pulse * (1 - p.d * 0.4) * procMix;
+    }
+    if (currentState === 'success')
+      excite += Math.max(0, 1 - Math.abs(ux - sweepX) * 2.6) * 1.5;
+    if (currentState === 'update')
+      excite += Math.max(0, 1 - Math.abs(ux - sweepX) * 3.2) * 0.9;
+    if (currentState === 'connecting' && p.wake < wakeFrac)
+      excite += 0.35 * pulse * (0.4 + 0.6 * Math.max(0, Math.sin(t * 2 + p.ph)));
+    /* pierścienie zaburzeń zapalają front fali */
+    for (const s of splashes) {
+      const dist = Math.hypot(x - s.x, (y - s.y) * 1.35) / R;
+      const front = Math.abs(dist - s.r);
+      if (front < 0.09) excite += (1 - front / 0.09) * s.strength * 1.25;
+    }
+    if (storm) excite *= 0.16 + 0.3 * Math.max(0, Math.sin(t * 9 + p.ph * 7));
+
+    p.glow = Math.min(1.6, p.glow * decay + excite * dt * 7);
+    const twinkle = 0.5 + 0.5 * Math.sin(t * p.tw + p.ph);
+    const awake = p.wake < wakeFrac ? 1 : 0.15;
+    const base = (storm ? 0.012 : 0.035 + twinkle * 0.05) * awake;
+    const g = (base + p.glow) * dim;
+    if (g < 0.02) continue;
+    const size = p.r * (2.6 + p.glow * 7.5) * (R / 260 + 0.55);
+    ctx.globalAlpha = Math.min(1, g);
+    ctx.drawImage(sprite, x - size / 2, y - size / 2, size, size);
+    if (p.glow > 0.55) {  // gorące jądro najjaśniejszych drobinek
+      ctx.globalAlpha = Math.min(1, (p.glow - 0.55) * 1.1);
+      ctx.fillStyle = '#eaffff';
+      ctx.beginPath(); ctx.arc(x, y, Math.max(0.7, p.r * 0.55), 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  ctx.globalAlpha = 1;
+
+  /* pierścienie zaburzeń widoczne jako cienkie łuki na wodzie */
+  for (const s of splashes) {
+    ctx.strokeStyle = rgbaMix(PLANKTON, color, tintF, Math.min(0.5, s.strength * 0.4) * dim);
+    ctx.lineWidth = Math.max(1, R * 0.005);
+    ctx.beginPath();
+    ctx.ellipse(s.x, s.y, s.r * R, s.r * R / 1.35, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.globalCompositeOperation = 'source-over';
+
+  /* --- ciemna plaża u dołu, piana na brzegu świeci planktonem --- */
+  ctx.beginPath();
+  for (let x = cx - R; x <= cx + R; x += step) {
+    const y = shoreY(x);
+    if (x === cx - R) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.lineTo(cx + R, cy + R); ctx.lineTo(cx - R, cy + R); ctx.closePath();
+  const sand = ctx.createLinearGradient(cx, cy + R * 0.78, cx, cy + R);
+  sand.addColorStop(0, '#0a0d12');
+  sand.addColorStop(1, '#04060a');
+  ctx.fillStyle = sand; ctx.fill();
+
+  ctx.globalCompositeOperation = 'lighter';
+  /* mokry pas piasku i piana: jasność faluje z przypływem i głosem */
+  for (let x = cx - R; x < cx + R; x += step) {
+    const bin = smoothBins[Math.min(31, Math.max(0, Math.floor((x - (cx - R)) / (2 * R) * 32)))];
+    const foam = 0.5 + 0.5 * Math.sin((x - cx) / R * 6.0 + t * 1.6);
+    const a = (0.10 + foam * 0.22 + levelSm * 0.35 + bin * 0.3) * pulse * dim;
+    ctx.strokeStyle = rgbaMix(PLANKTON, color, tintF, Math.min(0.8, a));
+    ctx.lineWidth = Math.max(1.2, R * 0.009);
+    ctx.beginPath();
+    ctx.moveTo(x, shoreY(x));
+    ctx.lineTo(x + step, shoreY(x + step));
+    ctx.stroke();
+    ctx.strokeStyle = rgbaMix(PLANKTON, color, tintF, Math.min(0.35, a * 0.4));
+    ctx.lineWidth = Math.max(2, R * 0.03);
+    ctx.beginPath();
+    ctx.moveTo(x, shoreY(x) + R * 0.022);
+    ctx.lineTo(x + step, shoreY(x + step) + R * 0.022);
+    ctx.stroke();
+  }
+  /* iskry planktonu zostawione na mokrym piasku */
+  for (const s of sandSeed) {
+    const x = cx + s.x * R;
+    const y = shoreY(x) + s.off * R * 0.16;
+    if (y > cy + R * 0.99) continue;
+    const tw = Math.max(0, Math.sin(t * 1.8 + s.ph));
+    const a = Math.pow(tw, 3) * (0.25 + levelSm * 0.6) * (1 - s.off) * dim;
+    if (a < 0.02) continue;
+    const size = s.r * 5 * (R / 260 + 0.55);
+    ctx.globalAlpha = Math.min(1, a);
+    ctx.drawImage(sprite, x - size / 2, y - size / 2, size, size);
+  }
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
+
+  /* winieta głębi */
+  const vig = ctx.createRadialGradient(cx, cy, R * 0.55, cx, cy, R);
+  vig.addColorStop(0, 'rgba(0,0,0,0)');
+  vig.addColorStop(1, 'rgba(0,0,0,0.42)');
+  ctx.fillStyle = vig;
+  ctx.fillRect(cx - R, cy - R, R * 2, R * 2);
+
+  ctx.restore(); // koniec przycięcia koła
+
+  /* obręcz koła */
+  ctx.strokeStyle = rgba(color, 0.5 * pulse * dim);
+  ctx.lineWidth = Math.max(1.4, R * 0.011);
+  ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.stroke();
+  ctx.strokeStyle = rgba(PLANKTON, 0.16 * pulse * dim);
+  ctx.lineWidth = Math.max(1, R * 0.005);
+  ctx.beginPath(); ctx.arc(cx, cy, R * 1.025, 0, Math.PI * 2); ctx.stroke();
+}
+
+function animate(now) {
+  if (!isAnimating) return;
+  if (hiddenSince !== null) {
+    if (currentState !== 'hidden') hiddenSince = null;
+    else if (performance.now() - hiddenSince > 1500) {
+      hiddenSince = null; isAnimating = false; animationFrameId = null;
+      draw(0, 0); return;
+    }
+  }
+  animationFrameId = requestAnimationFrame(animate);
+  const t = now * 0.001, dt = Math.min(0.05, lastT ? t - lastT : 0.016);
+  lastT = t;
+  draw(t, dt);
+}
+function startAnimation() {
+  if (isAnimating) return;
+  isAnimating = true; lastT = 0;
+  animationFrameId = requestAnimationFrame(animate);
+}
+function stopAnimation() {
+  hideErrorText(); hideSuccessText();
+  if (!isAnimating) { draw(0, 0); return; }
+  if (navigator.userAgent.includes('Linux')) { hiddenSince = performance.now(); return; }
+  isAnimating = false;
+  if (animationFrameId) cancelAnimationFrame(animationFrameId);
+  animationFrameId = null;
+  draw(0, 0);
+}
+
+/* --- teksty: jak w oryginale --- */
+const $ = id => document.getElementById(id);
+function showErrorText(m) { if (m) { $('errorText').textContent = m; $('errorText').style.display = 'block'; } }
+function hideErrorText() { $('errorText').style.display = 'none'; }
+function showSuccessText(m, color = '#4caf50') {
+  if (!m) return;
+  const el = $('successText');
+  el.textContent = m; el.style.color = color;
+  el.style.borderColor = color; el.style.textShadow = `0 0 10px ${color}88`;
+  el.style.display = 'block';
+}
+function hideSuccessText() { $('successText').style.display = 'none'; }
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  $('responseText').textContent = text;
+  $('responseText').style.display = 'block';
+}
+function hideResponseText() { $('responseText').style.display = 'none'; }
+
+function changeState(newState, data = {}) {
+  if (currentState === newState && !data?.errorMessage && !data?.successMessage) return;
+  hideErrorText(); hideSuccessText();
+  if (newState === 'hidden') hideResponseText();
+  audioBuffer = [];
+  currentState = newState;
+  stateSince = performance.now() * 0.001;
+  if (newState === 'connecting') fillSm = 0.06; // koło wypełnia się od nowa
+  if (newState === 'error' && data.errorMessage) errorMessage = data.errorMessage;
+  if (['success', 'connecting', 'update'].includes(newState) && data.successMessage)
+    successMessage = data.successMessage;
+  if (newState === 'hidden') { stopAnimation(); return; }
+  if (newState === 'error') showErrorText(errorMessage);
+  else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+  else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+  else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+  startAnimation();
+}
+
+/* --- WebSocket: protokół animation_server.py --- */
+const DEMO = new URLSearchParams(location.search).has('demo');
+function initWebSocket() {
+  GLaSSISTOverlay.fitArtwork(0.7);
+  GLaSSISTOverlay.connect(packet => {
+    if (packet.type === 'state_change' && packet.state !== 'responding') hideResponseText();
+    handleWebSocketMessage(packet);
+  }, () => currentState);
+}
+function handleWebSocketMessage(data) {
+  switch (data.type) {
+    case 'state_change': changeState(data.state, data); break;
+    case 'audio_data': audioData = data.fft || []; break;
+    case 'response_text': showResponseText(data.text); break;
+    case 'pong': break;
+  }
+}
+
+/* --- demo (?demo=1): panel stanów + symulowany głos --- */
+if (DEMO) {
+  document.body.style.background =
+    'radial-gradient(ellipse at 50% 35%, #06263d 0%, #031627 55%, #010a14 100%)';
+  const bar = $('demo'); bar.style.display = 'flex';
+  const msgs = { error: { errorMessage: 'Brak połączenia z serwerem' },
+                 success: { successMessage: 'Połączenie udane' },
+                 connecting: { successMessage: 'Łączenie…' },
+                 update: { successMessage: 'Dostępna nowa wersja' } };
+  ['hidden','listening','processing','responding','connecting','success','error','update']
+    .forEach(s => {
+      const b = document.createElement('button');
+      b.textContent = s;
+      b.onclick = () => {
+        bar.querySelectorAll('button').forEach(x => x.classList.remove('on'));
+        b.classList.add('on');
+        changeState(s, msgs[s] || {});
+        if (s === 'responding') showResponseText('Jasne, już sprawdzam.');
+      };
+      bar.appendChild(b);
+    });
+  setInterval(() => { // symulacja widma głosu: sylaby + pauzy
+    const t = performance.now() * 0.001;
+    const env = Math.max(0, Math.sin(t * 1.7)) * (0.55 + 0.45 * Math.sin(t * 7.3));
+    audioData = Array.from({ length: 32 }, (_, i) =>
+      Math.max(0, env * Math.exp(-i / 11) * (0.7 + 0.5 * Math.random())));
+  }, 50);
+  changeState('listening');
+}
+
+initWebSocket();
+</script>
+</body>
+</html>

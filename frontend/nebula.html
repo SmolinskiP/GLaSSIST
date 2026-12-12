@@ -1,0 +1,793 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:,">
+<title>Nebula — GLaSSIST</title>
+<link rel="stylesheet" href="theme-edge-fade.css" />
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { background: transparent; overflow: hidden; }
+  body { -webkit-app-region: drag; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+  /* Tylko tryb demo (?demo=1): ciemne tło pod podgląd.
+     Bez parametru tło jest w pełni przezroczyste, jak w oryginalnej nakładce. */
+  body.demo { background: radial-gradient(circle at 50% 42%, #14102e 0%, #0a0820 55%, #030210 100%); }
+  #container { width: 100vw; height: 100vh; position: relative; background: transparent; }
+  #canvas { display: block; width: 100%; height: 100%; background: transparent; }
+
+  /* Teksty — identyczne id i style jak w oryginalnym frontendzie GLaSSIST */
+  #errorText {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    color: #f44336; font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(244, 67, 54, 0.8); pointer-events: none; z-index: 1000;
+    display: none; max-width: 280px; line-height: 1.4;
+    background: rgba(0, 0, 0, 0.7); padding: 10px 15px; border-radius: 8px;
+    border: 1px solid #f44336; animation: pulse-error 0.7s infinite alternate ease-in-out;
+  }
+  #successText {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    color: #4caf50; font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(76, 175, 80, 0.8); pointer-events: none; z-index: 1000;
+    display: none; max-width: 280px; line-height: 1.4;
+    background: rgba(0, 0, 0, 0.7); padding: 10px 15px; border-radius: 8px;
+    border: 1px solid #4caf50;
+  }
+  #responseText {
+    position: absolute; bottom: 20%; left: 50%; transform: translateX(-50%);
+    color: #2196f3; font-size: 16px; font-weight: 500; text-align: center;
+    text-shadow: 0 0 10px rgba(33, 150, 243, 0.8); pointer-events: none; z-index: 1000;
+    display: none; max-width: 80%; line-height: 1.5;
+    background: rgba(0, 0, 0, 0.8); padding: 15px 20px; border-radius: 12px;
+    border: 1px solid #2196f3; animation: typewriter 0.8s ease-out;
+  }
+  @keyframes pulse-error {
+    from { opacity: 0.8; text-shadow: 0 0 10px rgba(244, 67, 54, 0.8); }
+    to   { opacity: 1.0; text-shadow: 0 0 20px rgba(244, 67, 54, 1.0); }
+  }
+  @keyframes typewriter {
+    from { opacity: 0; transform: translateX(-50%) scale(0.9); }
+    to   { opacity: 1; transform: translateX(-50%) scale(1); }
+  }
+
+  /* Panel testowy — istnieje tylko w trybie ?demo=1 */
+  #demoPanel {
+    position: absolute; left: 50%; bottom: max(10px, env(safe-area-inset-bottom, 0px));
+    transform: translateX(-50%); z-index: 2000; display: none; flex-wrap: wrap;
+    gap: 6px; justify-content: center; align-items: center; max-width: 96vw;
+    padding: 8px 10px; border-radius: 12px; background: rgba(10, 8, 26, 0.82);
+    border: 1px solid rgba(255,255,255,0.14); -webkit-app-region: no-drag;
+  }
+  #demoPanel button {
+    min-height: 36px; padding: 6px 12px; border-radius: 8px; cursor: pointer;
+    border: 1px solid rgba(255,255,255,0.2); background: rgba(255,255,255,0.06);
+    color: #ece8fc; font: 13px 'Segoe UI', Tahoma, sans-serif;
+  }
+  #demoPanel button.active { background: rgba(179, 136, 255, 0.30); border-color: #b388ff; }
+  #demoPanel label { color: #cfc6ee; font-size: 13px; display: flex; align-items: center; gap: 6px; min-height: 36px; }
+  #demoPanel input[type="range"] { width: 110px; min-height: 36px; }
+</style>
+</head>
+<body>
+<div id="container">
+  <canvas id="canvas"></canvas>
+  <div id="errorText"></div>
+  <div id="successText"></div>
+  <div id="responseText"></div>
+  <div id="demoPanel"></div>
+</div>
+
+<script src="theme-runtime.js"></script>
+<script>
+'use strict';
+/* =====================================================================
+   Mgławica — zamienny frontend nakładki GLaSSIST (drop-in zamiast
+   frontend/index.html). Ten sam protokół WebSocket, te same teksty,
+   kolory stanów i logika poziomu audio co oryginał. Zero zasobów,
+   jeden canvas 2D. Testy wyglądu: dopisz ?demo=1 do adresu.
+
+   Scena: okrągła mgławica — warstwowe, półprzezroczyste chmury gazu
+   w fioletach, błękitach i różach, ciemne pasma pyłu i gwiazdy
+   o różnej jasności. Głos rozświetla i faluje chmury, a na akcentach
+   rodzą się nowe gwiazdy; przy processing gaz wiruje wokół środka,
+   przy responding fale jasności przechodzą przez chmury.
+   ===================================================================== */
+
+// ---------- Strojenie (CFG) ----------
+const CFG = {
+  discRadius: 0.94,        // promień mgławicy (ułamek połowy sceny)
+  clouds: 46,              // liczba chmur gazu
+  cloudAlpha: 0.16,        // bazowa kryjącość chmury
+  cloudAlphaVoice: 0.16,   // przyrost kryjącości z głosem
+  driftSpeed: 0.008,       // bazowy dryf orbitalny chmur (rad/s)
+  swirlSpeed: 0.14,        // processing: prędkość wirowania gazu (rad/s)
+  breatheVoice: 0.10,      // pęcznienie chmur z głosem (ułamek rozmiaru)
+  dustLanes: 9,            // ciemne pasma pyłu
+  fieldStars: 240,         // drobne gwiazdy tła
+  heroStars: 26,           // jasne gwiazdy z kolcami dyfrakcyjnymi
+  starPulse: 0.7,          // puls jasnych gwiazd z binem FFT
+  accentJump: 0.16,        // skok poziomu uznawany za akcent (narodziny gwiazdy)
+  accentCooldownMs: 170,   // minimalny odstęp między akcentami
+  newbornLife: 6,          // sekundy życia nowo narodzonej gwiazdy
+  condenseSeconds: 2.8,    // connecting: czas zbierania się mgławicy z ciemności
+  glowAlpha: 0.16,         // siła poświaty w kolorze stanu za mgławicą
+  tintAlpha: 0.20,         // domieszka koloru stanu w gazie
+
+  // Kolory stanów — dokładnie jak w oryginale
+  colors: {
+    hidden:     '#000000',
+    listening:  '#4fc3f7',
+    processing: '#ff9800',
+    responding: '#9c27b0',
+    error:      '#f44336',
+    success:    '#4caf50',
+    connecting: '#ffeb3b',
+    update:     '#00e5ff'
+  },
+  // Paleta gazu: głębokie fiolety, błękity, róże i ciepły rdzeń
+  gas: ['#4a2f7d', '#5b3a8e', '#2c3e8f', '#2456a6', '#1f7a8c',
+        '#8e3a7a', '#b84a7a', '#6a3fa0', '#31549e', '#7d2f66'],
+  gasCore: ['#d98a4a', '#e8b06a', '#c96a5a'],
+  starTints: ['#ffffff', '#cfe4ff', '#ffe9c4', '#ffd2e0', '#b8f0ff']
+};
+
+// ---------- Stan aplikacji (jak w oryginale) ----------
+let currentState = 'hidden';
+let audioData = [];
+let isAnimating = false;
+let animationFrameId = null;
+let errorMessage = '';
+let successMessage = '';
+let responseTextEnabled = true;
+let currentResponseText = '';
+let responseTextTimeout = null;
+let hiddenSince = null;
+
+const DEMO = new URLSearchParams(window.location.search).get('demo') === '1';
+
+// ---------- Poziom audio — logika 1:1 z oryginału ----------
+let audioBuffer = [];
+const AUDIO_BUFFER_SIZE = 5;
+let audioBaseline = 0.15;
+let audioMax = 0.5;
+let audioHistory = [];
+const HISTORY_SIZE = 100;
+
+function normalizeAudioLevel(rawLevel) {
+  const cappedLevel = Math.min(rawLevel, audioMax);
+  const range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+  if (cappedLevel < audioBaseline) {
+    return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  }
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+
+function processAudioLevel(data) {
+  if (!data || data.length === 0) return 0;
+  let avgLevel = 0, count = 0;
+  const relevantRange = Math.min(data.length, 20);
+  for (let i = 0; i < relevantRange; i++) {
+    const weight = (relevantRange - i) / relevantRange;
+    avgLevel += data[i] * weight;
+    count += weight;
+  }
+  if (count <= 0) return 0;
+  const rawLevel = avgLevel / count;
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+  if (audioHistory.length > 10) {
+    const sortedHistory = [...audioHistory].sort((a, b) => a - b);
+    const baselineIndex = Math.floor(sortedHistory.length * 0.15);
+    const maxIndex = Math.floor(sortedHistory.length * 0.9);
+    audioBaseline = audioBaseline * 0.9 + sortedHistory[baselineIndex] * 0.1;
+    audioMax = audioMax * 0.9 + sortedHistory[maxIndex] * 0.1;
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+  const normalizedLevel = normalizeAudioLevel(rawLevel);
+  audioBuffer.push(normalizedLevel);
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+  let smoothedLevel = 0;
+  for (let i = 0; i < audioBuffer.length; i++) smoothedLevel += audioBuffer[i];
+  smoothedLevel /= audioBuffer.length;
+  return smoothedLevel;
+}
+
+// ---------- Teksty (jak w oryginale) ----------
+function showErrorText(message) {
+  const el = document.getElementById('errorText');
+  if (el && message) { el.textContent = message; el.style.display = 'block'; }
+}
+function hideErrorText() { document.getElementById('errorText').style.display = 'none'; }
+function showSuccessText(message, color) {
+  const el = document.getElementById('successText');
+  if (el && message) {
+    el.textContent = message;
+    el.style.color = color || '#4caf50';
+    el.style.textShadow = '0 0 10px ' + (color || '#4caf50') + '88';
+    el.style.borderColor = color || '#4caf50';
+    el.style.display = 'block';
+  }
+}
+function hideSuccessText() { document.getElementById('successText').style.display = 'none'; }
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  const el = document.getElementById('responseText');
+  if (responseTextTimeout) clearTimeout(responseTextTimeout);
+  el.textContent = text;
+  el.style.display = 'block';
+  currentResponseText = text;
+}
+function hideResponseText() {
+  const el = document.getElementById('responseText');
+  el.style.display = 'none';
+  currentResponseText = '';
+  if (responseTextTimeout) { clearTimeout(responseTextTimeout); responseTextTimeout = null; }
+}
+
+// ---------- Scena ----------
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, DPR = 1;
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = Math.round(W * DPR);
+  canvas.height = Math.round(H * DPR);
+}
+window.addEventListener('resize', resize);
+resize();
+
+function hexToRgb(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [n >> 16 & 255, n >> 8 & 255, n & 255];
+}
+function rgba(hex, a) {
+  const c = hexToRgb(hex);
+  return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + a + ')';
+}
+
+// Sprite chmury: kilka przesuniętych gradientów radialnych na jednym
+// płótnie, żeby gaz miał nieregularne, smugowate krawędzie.
+function makeCloudSprite(hex) {
+  const S = 256;
+  const c = document.createElement('canvas');
+  c.width = S; c.height = S;
+  const g = c.getContext('2d');
+  const blobs = 7;
+  for (let i = 0; i < blobs; i++) {
+    const a = (i / blobs) * Math.PI * 2 + Math.random() * 0.8;
+    const d = i === 0 ? 0 : S * (0.10 + Math.random() * 0.16);
+    const x = S / 2 + Math.cos(a) * d;
+    const y = S / 2 + Math.sin(a) * d * 0.72;
+    const r = S * (i === 0 ? 0.46 : 0.20 + Math.random() * 0.20);
+    const grad = g.createRadialGradient(x, y, 0, x, y, r);
+    grad.addColorStop(0, rgba(hex, i === 0 ? 0.55 : 0.34));
+    grad.addColorStop(0.55, rgba(hex, 0.16));
+    grad.addColorStop(1, rgba(hex, 0));
+    g.fillStyle = grad;
+    g.fillRect(0, 0, S, S);
+  }
+  return c;
+}
+const cloudSprites = {};
+for (const hex of CFG.gas.concat(CFG.gasCore)) cloudSprites[hex] = makeCloudSprite(hex);
+const dustSprite = makeCloudSprite('#05030f');
+
+// Chmury gazu: pozycja biegunowa względem środka (dryf i wirowanie),
+// rozmiar i kryjącość losowane raz; bliżej środka cieplejsze kolory.
+const clouds = [];
+for (let i = 0; i < CFG.clouds; i++) {
+  const r = Math.pow(Math.random(), 0.65) * 0.82;
+  const core = r < 0.30 && Math.random() < 0.55;
+  clouds.push({
+    angle: Math.random() * Math.PI * 2,
+    radius: r,
+    size: 0.34 + Math.random() * 0.62,
+    stretch: 0.55 + Math.random() * 0.5,
+    rot: Math.random() * Math.PI * 2,
+    rotSpeed: (Math.random() - 0.5) * 0.03,
+    orbitMul: 0.5 + Math.random(),
+    alphaMul: 0.55 + Math.random() * 0.9,
+    phase: Math.random() * Math.PI * 2,
+    bin: Math.floor(Math.random() * 24),
+    sprite: cloudSprites[core
+      ? CFG.gasCore[Math.floor(Math.random() * CFG.gasCore.length)]
+      : CFG.gas[Math.floor(Math.random() * CFG.gas.length)]]
+  });
+}
+
+// Ciemne pasma pyłu przecinające mgławicę
+const dust = [];
+for (let i = 0; i < CFG.dustLanes; i++) {
+  dust.push({
+    angle: Math.random() * Math.PI * 2,
+    radius: 0.15 + Math.random() * 0.7,
+    size: 0.5 + Math.random() * 0.7,
+    stretch: 0.28 + Math.random() * 0.22,
+    rot: Math.random() * Math.PI * 2,
+    alpha: 0.30 + Math.random() * 0.30,
+    phase: Math.random() * Math.PI * 2
+  });
+}
+
+// Gwiazdy tła i jasne gwiazdy (każda jasna ma swój bin FFT)
+function randomInDisc(maxR) {
+  const a = Math.random() * Math.PI * 2;
+  const r = Math.sqrt(Math.random()) * maxR;
+  return [Math.cos(a) * r, Math.sin(a) * r];
+}
+const fieldStars = [];
+for (let i = 0; i < CFG.fieldStars; i++) {
+  const p = randomInDisc(0.98);
+  fieldStars.push({
+    x: p[0], y: p[1],
+    size: 0.4 + Math.pow(Math.random(), 2.2) * 1.5,
+    base: 0.25 + Math.random() * 0.65,
+    phase: Math.random() * Math.PI * 2,
+    twinkle: 0.6 + Math.random() * 2.2,
+    tint: CFG.starTints[Math.floor(Math.random() * CFG.starTints.length)]
+  });
+}
+const heroStars = [];
+for (let i = 0; i < CFG.heroStars; i++) {
+  const p = randomInDisc(0.88);
+  heroStars.push({
+    x: p[0], y: p[1],
+    size: 1.4 + Math.random() * 1.8,
+    bin: Math.min(31, Math.floor(i * 32 / CFG.heroStars) + Math.floor(Math.random() * 2)),
+    phase: Math.random() * Math.PI * 2,
+    tint: CFG.starTints[Math.floor(Math.random() * CFG.starTints.length)]
+  });
+}
+
+// Nowo narodzone gwiazdy z akcentów głosu + iskry success/update
+const newborns = [];
+const sparks = [];
+function birthStar() {
+  const p = randomInDisc(0.8);
+  newborns.push({
+    x: p[0], y: p[1], life: 0,
+    maxLife: CFG.newbornLife * (0.7 + Math.random() * 0.6),
+    size: 1.6 + Math.random() * 1.6,
+    tint: CFG.starTints[Math.floor(Math.random() * CFG.starTints.length)]
+  });
+  if (newborns.length > 40) newborns.shift();
+}
+function spawnSparks(count, colors) {
+  for (let k = 0; k < count; k++) {
+    const p = randomInDisc(0.85);
+    sparks.push({
+      x: p[0], y: p[1] - 0.25,
+      vx: (Math.random() - 0.5) * 0.08,
+      vy: 0.16 + Math.random() * 0.30,
+      life: 0, maxLife: 1.4 + Math.random() * 1.6,
+      size: 0.8 + Math.random() * 1.6,
+      color: colors[Math.floor(Math.random() * colors.length)]
+    });
+  }
+}
+
+// ---------- Rysowanie ----------
+let lastFrameAt = performance.now();
+let stateEnteredAt = 0;
+let sceneAlpha = 0;      // pojawianie się sceny po hidden
+let rimAngle = 0;        // obrót przerywanego obramowania
+let swirlAngle = 0;      // wspólny obrót gazu (processing)
+let prevLevel = 0;
+let lastAccentAt = 0;
+let flash = 0;           // rozbłysk przy success/update
+
+function drawStar(x, y, size, alpha, tint, spike) {
+  if (alpha <= 0.01) return;
+  ctx.fillStyle = rgba(tint, Math.min(1, alpha));
+  ctx.beginPath();
+  ctx.arc(x, y, size, 0, Math.PI * 2);
+  ctx.fill();
+  if (spike > 0.02) {
+    const len = size * 7 * spike;
+    ctx.strokeStyle = rgba(tint, Math.min(0.85, alpha * 0.8));
+    ctx.lineWidth = Math.max(0.6, size * 0.42);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x - len, y); ctx.lineTo(x + len, y);
+    ctx.moveTo(x, y - len); ctx.lineTo(x, y + len);
+    ctx.stroke();
+    const halo = ctx.createRadialGradient(x, y, 0, x, y, size * 5);
+    halo.addColorStop(0, rgba(tint, alpha * 0.35));
+    halo.addColorStop(1, rgba(tint, 0));
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(x, y, size * 5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function draw() {
+  const now = performance.now();
+  const dt = Math.min(0.05, (now - lastFrameAt) / 1000);
+  lastFrameAt = now;
+  const t = now * 0.001;
+  const stateAge = t - stateEnteredAt;
+
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  if (currentState === 'hidden') { sceneAlpha = 0; return; }
+
+  const cx = W / 2, cy = H / 2;
+  const half = Math.min(W, H) / 2;
+  const Rd = half * CFG.discRadius;
+  const unit = Rd / 250; // skala detali względem sceny 500 px
+  const color = CFG.colors[currentState];
+
+  // Poziom głosu i akcenty (narodziny gwiazd)
+  const voice = (currentState === 'listening' || currentState === 'responding')
+    ? (GLaSSISTOverlay.level ?? processAudioLevel(audioData)) : 0;
+  if ((currentState === 'listening' || currentState === 'responding') &&
+      voice - prevLevel > CFG.accentJump && now - lastAccentAt > CFG.accentCooldownMs) {
+    lastAccentAt = now;
+    birthStar();
+    if (voice > 0.75) birthStar();
+  }
+  prevLevel = voice;
+
+  // Jasność/puls per stan — jak w oryginale
+  let brightness = 1;
+  if (currentState === 'processing') brightness = 0.82 + 0.18 * Math.sin(t * 2.2);
+  else if (currentState === 'error') brightness = 0.75 + 0.25 * Math.sin(t * 9);
+  else if (currentState === 'connecting') brightness = 0.7 + 0.3 * Math.sin(t * 1.1);
+  else if (currentState === 'update') brightness = 0.85 + 0.15 * Math.sin(t * 7);
+  else if (currentState === 'success') brightness = 1.12;
+  else brightness = 0.9 + voice * 0.35;
+
+  // Pojawianie się sceny; connecting dodatkowo zbiera gaz z ciemności
+  sceneAlpha = Math.min(1, sceneAlpha + dt / 0.45);
+  const condense = currentState === 'connecting'
+    ? Math.min(1, stateAge / CFG.condenseSeconds) : 1;
+  const spread = 1 + (1 - condense) * 0.45;         // gaz rozproszony → skupiony
+  const dim = sceneAlpha * (0.25 + 0.75 * condense);
+  flash = Math.max(0, flash - dt * 1.6);
+
+  // Wirowanie gazu: processing kręci, reszta tylko dryfuje
+  const swirl = currentState === 'processing' ? CFG.swirlSpeed
+    : CFG.driftSpeed * (1 + voice * 2.5);
+  swirlAngle += dt * swirl;
+
+  ctx.save();
+  ctx.globalAlpha = dim;
+
+  // Poświata w kolorze stanu za mgławicą
+  const glow = ctx.createRadialGradient(cx, cy, Rd * 0.2, cx, cy, Rd * 1.35);
+  glow.addColorStop(0, rgba(color, CFG.glowAlpha * brightness + flash * 0.25));
+  glow.addColorStop(1, rgba(color, 0));
+  ctx.fillStyle = glow;
+  ctx.fillRect(cx - Rd * 1.4, cy - Rd * 1.4, Rd * 2.8, Rd * 2.8);
+
+  // --- wnętrze mgławicy (klip koła) ---
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, Rd, 0, Math.PI * 2);
+  ctx.clip();
+
+  // Głębia kosmosu pod gazem
+  const deep = ctx.createRadialGradient(cx - Rd * 0.2, cy - Rd * 0.25, Rd * 0.1, cx, cy, Rd);
+  deep.addColorStop(0, '#171036');
+  deep.addColorStop(0.55, '#0d0a26');
+  deep.addColorStop(1, '#05030f');
+  ctx.fillStyle = deep;
+  ctx.fillRect(cx - Rd, cy - Rd, Rd * 2, Rd * 2);
+
+  // Gwiazdy tła pod gazem (część prześwituje przez chmury)
+  const starDim = currentState === 'error' ? 0.3 : 1;
+  for (const s of fieldStars) {
+    const tw = 0.65 + 0.35 * Math.sin(t * s.twinkle + s.phase);
+    drawStar(cx + s.x * Rd, cy + s.y * Rd, s.size * unit,
+             s.base * tw * brightness * starDim * 0.8, s.tint, 0);
+  }
+
+  // Chmury gazu (tryb screen: światło się sumuje)
+  ctx.globalCompositeOperation = 'screen';
+  const jitter = currentState === 'error' ? 0.012 : 0;
+  for (const c of clouds) {
+    const ang = c.angle + swirlAngle * c.orbitMul;
+    const wave = currentState === 'responding'
+      ? 0.5 + 0.5 * Math.sin(c.radius * 9 - t * 5.2) : 0; // fala jasności
+    const binLvl = audioData[c.bin] || 0;
+    const breathe = 1 + Math.sin(t * 0.5 + c.phase) * 0.05
+      + voice * CFG.breatheVoice + binLvl * 0.06;
+    const px = cx + Math.cos(ang) * c.radius * Rd * spread
+      + (jitter ? (Math.random() - 0.5) * jitter * Rd : 0);
+    const py = cy + Math.sin(ang) * c.radius * Rd * spread
+      + (jitter ? (Math.random() - 0.5) * jitter * Rd : 0);
+    const size = c.size * Rd * breathe;
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.rotate(c.rot + t * c.rotSpeed + swirlAngle * 0.35);
+    ctx.scale(1, c.stretch);
+    ctx.globalAlpha = dim * brightness * c.alphaMul *
+      (CFG.cloudAlpha + voice * CFG.cloudAlphaVoice + wave * voice * 0.14
+       + flash * 0.10) * (currentState === 'error' ? 0.75 : 1);
+    ctx.drawImage(c.sprite, -size / 2, -size / 2, size, size);
+    ctx.restore();
+  }
+
+  // Domieszka koloru stanu — dominujący kolor gazu przechodzi w kolor stanu
+  const tint = ctx.createRadialGradient(cx, cy, 0, cx, cy, Rd);
+  tint.addColorStop(0, rgba(color, CFG.tintAlpha * brightness + flash * 0.3));
+  tint.addColorStop(0.7, rgba(color, CFG.tintAlpha * 0.45 * brightness));
+  tint.addColorStop(1, rgba(color, 0));
+  ctx.fillStyle = tint;
+  ctx.fillRect(cx - Rd, cy - Rd, Rd * 2, Rd * 2);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = dim;
+
+  // Ciemne pasma pyłu na gazie
+  for (const d of dust) {
+    const ang = d.angle + swirlAngle * 0.6;
+    const px = cx + Math.cos(ang) * d.radius * Rd * spread;
+    const py = cy + Math.sin(ang) * d.radius * Rd * spread;
+    const size = d.size * Rd;
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.rotate(d.rot + swirlAngle * 0.2);
+    ctx.scale(1, d.stretch);
+    ctx.globalAlpha = dim * d.alpha;
+    ctx.drawImage(dustSprite, -size / 2, -size / 2, size, size);
+    ctx.restore();
+  }
+  ctx.globalAlpha = dim;
+
+  // Jasne gwiazdy nad gazem — każda pulsuje swoim binem FFT
+  for (const s of heroStars) {
+    const binLvl = audioData[s.bin] || 0;
+    const pulse = 0.55 + 0.25 * Math.sin(t * 1.7 + s.phase)
+      + binLvl * CFG.starPulse + voice * 0.25;
+    drawStar(cx + s.x * Rd, cy + s.y * Rd,
+             s.size * unit * (0.8 + pulse * 0.35),
+             Math.min(1, pulse) * brightness * starDim, s.tint,
+             Math.min(1, pulse) * (currentState === 'error' ? 0.25 : 1));
+  }
+
+  // Nowo narodzone gwiazdy: rozbłysk, pierścień i powolne gaśnięcie
+  for (let i = newborns.length - 1; i >= 0; i--) {
+    const n = newborns[i];
+    n.life += dt;
+    if (n.life > n.maxLife) { newborns.splice(i, 1); continue; }
+    const k = n.life / n.maxLife;
+    const flare = Math.exp(-n.life * 2.6);
+    const alpha = (1 - k) * (0.45 + flare * 0.55) * starDim;
+    const x = cx + n.x * Rd, y = cy + n.y * Rd;
+    drawStar(x, y, n.size * unit * (1 + flare * 1.3), alpha, n.tint,
+             0.35 + flare * 0.65);
+    if (n.life < 1.1) {
+      ctx.strokeStyle = rgba(n.tint, (1 - n.life / 1.1) * 0.5);
+      ctx.lineWidth = Math.max(0.7, 1.4 * unit);
+      ctx.beginPath();
+      ctx.arc(x, y, (4 + n.life * 42) * unit, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+
+  // Deszcz iskier (success/update)
+  for (let i = sparks.length - 1; i >= 0; i--) {
+    const s = sparks[i];
+    s.life += dt;
+    if (s.life > s.maxLife) { sparks.splice(i, 1); continue; }
+    s.x += s.vx * dt; s.y += s.vy * dt;
+    const a = (1 - s.life / s.maxLife) * 0.9;
+    drawStar(cx + s.x * Rd, cy + s.y * Rd, s.size * unit, a, s.color, 0.4);
+  }
+
+  // update: pas światła wędrujący po mgławicy
+  if (currentState === 'update') {
+    const sweepX = cx - Rd + ((stateAge % 1.8) / 1.8) * Rd * 2;
+    const sg = ctx.createLinearGradient(sweepX - Rd * 0.25, 0, sweepX + Rd * 0.25, 0);
+    sg.addColorStop(0, rgba(color, 0));
+    sg.addColorStop(0.5, rgba(color, 0.20));
+    sg.addColorStop(1, rgba(color, 0));
+    ctx.fillStyle = sg;
+    ctx.fillRect(cx - Rd, cy - Rd, Rd * 2, Rd * 2);
+  }
+
+  ctx.restore(); // koniec klipu koła
+
+  // Obramowanie mgławicy: przerywane łuki w kolorze stanu
+  ctx.lineCap = 'round';
+  const rimSegs = 64;
+  rimAngle += dt * (currentState === 'processing' ? 1.5 : 0.12 + voice * 0.5);
+  for (let i = 0; i < rimSegs; i++) {
+    const a0 = rimAngle + (i / rimSegs) * Math.PI * 2;
+    let boost = 0;
+    if (currentState === 'processing') {
+      const d = Math.abs(((i / rimSegs) * Math.PI * 2 + Math.PI) % (Math.PI * 2) - Math.PI);
+      boost = Math.max(0, 1 - d / 1.1);
+    }
+    ctx.strokeStyle = rgba(color, (0.30 + boost * 0.6) * brightness + flash * 0.25);
+    ctx.lineWidth = Math.max(1, (2.4 + boost * 3.2) * unit);
+    ctx.beginPath();
+    ctx.arc(cx, cy, Rd + 3.5 * unit, a0, a0 + (Math.PI * 2 / rimSegs) * 0.66);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+// ---------- Pętla animacji (start/stop jak w oryginale) ----------
+function animate() {
+  if (!isAnimating) return;
+  // Linux/WebKitGTK: po 'hidden' jeszcze ~1,5 s przezroczystych klatek,
+  // żeby wyczyszczona klatka zdążyła się zaprezentować.
+  if (hiddenSince !== null) {
+    if (currentState !== 'hidden') {
+      hiddenSince = null;
+    } else if (performance.now() - hiddenSince > 1500) {
+      hiddenSince = null;
+      isAnimating = false;
+      animationFrameId = null;
+      draw();
+      return;
+    }
+  }
+  animationFrameId = requestAnimationFrame(animate);
+  draw();
+}
+
+function startAnimation() {
+  if (isAnimating) return;
+  isAnimating = true;
+  lastFrameAt = performance.now();
+  animate();
+}
+
+function stopAnimation() {
+  if (!isAnimating) return;
+  hideErrorText();
+  hideSuccessText();
+  if (navigator.userAgent.includes('Linux')) {
+    hiddenSince = performance.now();
+    return;
+  }
+  isAnimating = false;
+  if (animationFrameId) { cancelAnimationFrame(animationFrameId); animationFrameId = null; }
+  draw(); // jedna przezroczysta klatka
+}
+
+// ---------- Zmiana stanu ----------
+function changeState(newState, data) {
+  data = data || {};
+  if (!CFG.colors[newState]) newState = 'hidden';
+
+  // Komunikaty aktualizuj także przy tym samym stanie
+  if (newState === 'error' && data.errorMessage) errorMessage = data.errorMessage;
+  if ((newState === 'success' || newState === 'connecting' || newState === 'update') && data.successMessage) {
+    successMessage = data.successMessage;
+  }
+  if (currentState === newState) {
+    if (newState === 'error') showErrorText(errorMessage);
+    else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+    else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+    else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+    return;
+  }
+
+  hideErrorText();
+  hideSuccessText();
+  if (newState === 'hidden') hideResponseText();
+  audioBuffer = []; // reset bufora wygładzania jak w oryginale
+
+  const wasHidden = currentState === 'hidden';
+  currentState = newState;
+  stateEnteredAt = performance.now() * 0.001;
+  if (wasHidden) sceneAlpha = 0;
+  if (newState === 'success') { flash = 1; spawnSparks(46, ['#4caf50', '#c8f0c8', '#ffe9c4']); for (let i = 0; i < 5; i++) birthStar(); }
+  if (newState === 'update') { flash = 1; spawnSparks(34, ['#00e5ff', '#b8f0ff', '#ffffff']); }
+  if (newState === 'error') newborns.length = 0;
+
+  if (newState === 'hidden') { stopAnimation(); return; }
+
+  if (newState === 'error') showErrorText(errorMessage);
+  else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+  else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+  else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+
+  startAnimation();
+  if (DEMO) markDemoActive();
+}
+
+// ---------- WebSocket (protokół GLaSSIST) ----------
+function initWebSocket() {
+  GLaSSISTOverlay.fitArtwork(0.7);
+  GLaSSISTOverlay.connect(packet => {
+    if (packet.type === 'state_change' && packet.state !== 'responding') hideResponseText();
+    handleWebSocketMessage(packet);
+  }, () => currentState);
+}
+
+function handleWebSocketMessage(data) {
+  switch (data.type) {
+    case 'state_change': changeState(data.state, data); break;
+    case 'audio_data': audioData = data.fft || []; break;
+    case 'response_text': if (responseTextEnabled) showResponseText(data.text); break;
+    case 'pong': break;
+    default: console.log('Unknown message:', data);
+  }
+}
+
+
+
+// ---------- Tryb demo (?demo=1): panel testowy, bez WebSocketa ----------
+let markDemoActive = function () {};
+function initDemo() {
+  document.body.classList.add('demo');
+  const panel = document.getElementById('demoPanel');
+  panel.style.display = 'flex';
+  const demoMessages = {
+    error: { errorMessage: 'Nie udało się połączyć z asystentem' },
+    success: { successMessage: 'Połączenie udane' },
+    connecting: { successMessage: 'Łączenie…' },
+    update: { successMessage: 'Dostępna nowa wersja' }
+  };
+  const buttons = {};
+  ['hidden', 'listening', 'processing', 'responding', 'connecting', 'success', 'error', 'update']
+    .forEach(state => {
+      const b = document.createElement('button');
+      b.textContent = state;
+      b.addEventListener('click', () => {
+        changeState(state, demoMessages[state] || {});
+        if (state === 'responding') showResponseText('To jest przykładowa odpowiedź asystenta.');
+      });
+      buttons[state] = b;
+      panel.appendChild(b);
+    });
+  markDemoActive = function () {
+    Object.keys(buttons).forEach(s => buttons[s].classList.toggle('active', s === currentState));
+  };
+
+  const label = document.createElement('label');
+  label.textContent = 'głos';
+  const slider = document.createElement('input');
+  slider.type = 'range'; slider.min = '0'; slider.max = '1'; slider.step = '0.01'; slider.value = '0.45';
+  label.appendChild(slider);
+  panel.appendChild(label);
+
+  const autoLabel = document.createElement('label');
+  const auto = document.createElement('input');
+  auto.type = 'checkbox'; auto.checked = true;
+  autoLabel.appendChild(auto);
+  autoLabel.appendChild(document.createTextNode('symulacja'));
+  panel.appendChild(autoLabel);
+
+  // Sztuczne widmo FFT (32 biny) o poziomie ze suwaka / symulacji mowy
+  setInterval(() => {
+    let lvl = parseFloat(slider.value);
+    if (auto.checked) {
+      const t = performance.now() * 0.001;
+      lvl = Math.max(0, Math.min(1,
+        0.45 + 0.35 * Math.sin(t * 2.7) * Math.sin(t * 0.9 + 1.3) +
+        (Math.random() - 0.5) * 0.25));
+      slider.value = lvl.toFixed(2);
+    }
+    const fft = [];
+    for (let i = 0; i < 32; i++) {
+      const shape = Math.exp(-i / 9);
+      fft.push(Math.max(0, Math.min(1, lvl * shape * (0.75 + Math.random() * 0.5))));
+    }
+    audioData = fft;
+  }, 50);
+
+  changeState('listening', {});
+  markDemoActive();
+}
+
+window.addEventListener('load', function () {
+  if (DEMO) {
+    initDemo();
+  } else {
+    initWebSocket();
+  }
+});
+</script>
+</body>
+</html>

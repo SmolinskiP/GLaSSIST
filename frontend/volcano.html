@@ -1,0 +1,1155 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="data:">
+<title>Volcano — GLaSSIST</title>
+<link rel="stylesheet" href="theme-edge-fade.css" />
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { background: transparent; overflow: hidden; }
+  body { -webkit-app-region: drag; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+  /* Tylko tryb demo (?demo=1): ciemne tło pod podgląd.
+     Bez parametru tło jest w pełni przezroczyste, jak w oryginalnej nakładce. */
+  body.demo { background: radial-gradient(circle at 50% 42%, #1c0f14 0%, #0d060a 55%, #040203 100%); }
+  #container { width: 100vw; height: 100vh; position: relative; background: transparent; }
+  #canvas { display: block; width: 100%; height: 100%; background: transparent; }
+
+  /* Teksty — identyczne id i style jak w oryginalnym frontendzie GLaSSIST */
+  #errorText {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    color: #f44336; font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(244, 67, 54, 0.8); pointer-events: none; z-index: 1000;
+    display: none; max-width: 280px; line-height: 1.4;
+    background: rgba(0, 0, 0, 0.7); padding: 10px 15px; border-radius: 8px;
+    border: 1px solid #f44336; animation: pulse-error 0.7s infinite alternate ease-in-out;
+  }
+  #successText {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    color: #4caf50; font-size: 14px; font-weight: bold; text-align: center;
+    text-shadow: 0 0 10px rgba(76, 175, 80, 0.8); pointer-events: none; z-index: 1000;
+    display: none; max-width: 280px; line-height: 1.4;
+    background: rgba(0, 0, 0, 0.7); padding: 10px 15px; border-radius: 8px;
+    border: 1px solid #4caf50;
+  }
+  #responseText {
+    position: absolute; bottom: 20%; left: 50%; transform: translateX(-50%);
+    color: #2196f3; font-size: 16px; font-weight: 500; text-align: center;
+    text-shadow: 0 0 10px rgba(33, 150, 243, 0.8); pointer-events: none; z-index: 1000;
+    display: none; max-width: 80%; line-height: 1.5;
+    background: rgba(0, 0, 0, 0.8); padding: 15px 20px; border-radius: 12px;
+    border: 1px solid #2196f3; animation: typewriter 0.8s ease-out;
+  }
+  @keyframes pulse-error {
+    from { opacity: 0.8; text-shadow: 0 0 10px rgba(244, 67, 54, 0.8); }
+    to   { opacity: 1.0; text-shadow: 0 0 20px rgba(244, 67, 54, 1.0); }
+  }
+  @keyframes typewriter {
+    from { opacity: 0; transform: translateX(-50%) scale(0.9); }
+    to   { opacity: 1; transform: translateX(-50%) scale(1); }
+  }
+
+  /* Panel testowy — istnieje tylko w trybie ?demo=1 */
+  #demoPanel {
+    position: absolute; left: 50%; bottom: max(10px, env(safe-area-inset-bottom, 0px));
+    transform: translateX(-50%); z-index: 2000; display: none; flex-wrap: wrap;
+    gap: 6px; justify-content: center; align-items: center; max-width: 96vw;
+    padding: 8px 10px; border-radius: 12px; background: rgba(16, 8, 10, 0.85);
+    border: 1px solid rgba(255,255,255,0.14); -webkit-app-region: no-drag;
+  }
+  #demoPanel button {
+    min-height: 36px; padding: 6px 12px; border-radius: 8px; cursor: pointer;
+    border: 1px solid rgba(255,255,255,0.2); background: rgba(255,255,255,0.06);
+    color: #f5e9e2; font: 13px 'Segoe UI', Tahoma, sans-serif;
+  }
+  #demoPanel button.active { background: rgba(255, 112, 67, 0.3); border-color: #ff7043; }
+  #demoPanel label { color: #e8d5cc; font-size: 13px; display: flex; align-items: center; gap: 6px; min-height: 36px; }
+  #demoPanel input[type="range"] { width: 110px; min-height: 36px; }
+</style>
+</head>
+<body>
+<div id="container">
+  <canvas id="canvas"></canvas>
+  <div id="errorText"></div>
+  <div id="successText"></div>
+  <div id="responseText"></div>
+  <div id="demoPanel"></div>
+</div>
+
+<script src="theme-runtime.js"></script>
+<script>
+'use strict';
+/* =====================================================================
+   Wulkan — zamienny frontend nakładki GLaSSIST (drop-in zamiast
+   frontend/index.html). Ten sam protokół WebSocket, te same teksty,
+   kolory stanów i logika poziomu audio co oryginał. Zero zasobów,
+   jeden canvas 2D. Testy wyglądu: dopisz ?demo=1 do adresu.
+
+   Scena: okrągły „obraz" nocnego wulkanu — stożek z żarzącym się
+   kraterem, strumienie lawy spływające zboczami (każdy ma swój bin
+   FFT i wydłuża się z głosem), słup dymu, popiół i iskry. Akcenty
+   głosu wywołują erupcję bomb wulkanicznych z krateru.
+   ===================================================================== */
+
+// ---------- Strojenie (CFG) ----------
+const CFG = {
+  discRadius: 0.94,        // promień obrazu (ułamek połowy sceny)
+  craterY: -0.10,          // wysokość krateru (współrzędne obrazu -1..1)
+  craterRx: 0.17,          // połowa szerokości krateru
+  baseY: 0.80,             // podstawa stożka
+  baseRx: 0.96,            // połowa szerokości podstawy
+  lavaFlowSpeed: 26,       // prędkość płynięcia lawy (px/s przy scenie 500)
+  lavaFlowVoice: 90,       // przyrost prędkości płynięcia z głosem
+  smokeRate: 14,           // cząstki dymu na sekundę (baza)
+  smokeRateVoice: 46,      // przyrost emisji dymu z głosem
+  emberRate: 6,            // iskry unoszące się stale z krateru (na sekundę)
+  accentJump: 0.16,        // skok poziomu uznawany za akcent (erupcja)
+  accentCooldownMs: 180,   // minimalny odstęp między erupcjami
+  glowAlpha: 0.15,         // siła poświaty w kolorze stanu za obrazem
+
+  // Kolory stanów — dokładnie jak w oryginale
+  colors: {
+    hidden:     '#000000',
+    listening:  '#4fc3f7',
+    processing: '#ff9800',
+    responding: '#9c27b0',
+    error:      '#f44336',
+    success:    '#4caf50',
+    connecting: '#ffeb3b',
+    update:     '#00e5ff'
+  },
+  // Paleta lawy: od białego żaru przez żółć i pomarańcz do ciemnej czerwieni
+  lava: ['#fff3c4', '#ffd54f', '#ffb300', '#fb8c00', '#e65100', '#bf360c']
+};
+
+// ---------- Stan aplikacji (jak w oryginale) ----------
+let currentState = 'hidden';
+let audioData = [];
+let isAnimating = false;
+let animationFrameId = null;
+let errorMessage = '';
+let successMessage = '';
+let responseTextEnabled = true;
+let currentResponseText = '';
+let responseTextTimeout = null;
+let hiddenSince = null;
+
+const DEMO = new URLSearchParams(window.location.search).get('demo') === '1';
+
+// ---------- Poziom audio — logika 1:1 z oryginału ----------
+let audioBuffer = [];
+const AUDIO_BUFFER_SIZE = 5;
+let audioBaseline = 0.15;
+let audioMax = 0.5;
+let audioHistory = [];
+const HISTORY_SIZE = 100;
+
+function normalizeAudioLevel(rawLevel) {
+  const cappedLevel = Math.min(rawLevel, audioMax);
+  const range = audioMax - audioBaseline;
+  if (range <= 0) return 0;
+  if (cappedLevel < audioBaseline) {
+    return Math.max(0, cappedLevel / audioBaseline * 0.1);
+  }
+  return 0.1 + 0.9 * (cappedLevel - audioBaseline) / range;
+}
+
+function processAudioLevel(data) {
+  if (!data || data.length === 0) return 0;
+  let avgLevel = 0, count = 0;
+  const relevantRange = Math.min(data.length, 20);
+  for (let i = 0; i < relevantRange; i++) {
+    const weight = (relevantRange - i) / relevantRange;
+    avgLevel += data[i] * weight;
+    count += weight;
+  }
+  if (count <= 0) return 0;
+  const rawLevel = avgLevel / count;
+  audioHistory.push(rawLevel);
+  if (audioHistory.length > HISTORY_SIZE) audioHistory.shift();
+  if (audioHistory.length > 10) {
+    const sortedHistory = [...audioHistory].sort((a, b) => a - b);
+    const baselineIndex = Math.floor(sortedHistory.length * 0.15);
+    const maxIndex = Math.floor(sortedHistory.length * 0.9);
+    audioBaseline = audioBaseline * 0.9 + sortedHistory[baselineIndex] * 0.1;
+    audioMax = audioMax * 0.9 + sortedHistory[maxIndex] * 0.1;
+    audioBaseline = Math.max(0.05, audioBaseline);
+    audioMax = Math.max(audioBaseline * 1.5, audioMax);
+  }
+  const normalizedLevel = normalizeAudioLevel(rawLevel);
+  audioBuffer.push(normalizedLevel);
+  if (audioBuffer.length > AUDIO_BUFFER_SIZE) audioBuffer.shift();
+  let smoothedLevel = 0;
+  for (let i = 0; i < audioBuffer.length; i++) smoothedLevel += audioBuffer[i];
+  smoothedLevel /= audioBuffer.length;
+  return smoothedLevel;
+}
+
+// ---------- Teksty (jak w oryginale) ----------
+function showErrorText(message) {
+  const el = document.getElementById('errorText');
+  if (el && message) { el.textContent = message; el.style.display = 'block'; }
+}
+function hideErrorText() { document.getElementById('errorText').style.display = 'none'; }
+function showSuccessText(message, color) {
+  const el = document.getElementById('successText');
+  if (el && message) {
+    el.textContent = message;
+    el.style.color = color || '#4caf50';
+    el.style.textShadow = '0 0 10px ' + (color || '#4caf50') + '88';
+    el.style.borderColor = color || '#4caf50';
+    el.style.display = 'block';
+  }
+}
+function hideSuccessText() { document.getElementById('successText').style.display = 'none'; }
+function showResponseText(text) {
+  if (!responseTextEnabled || !text) return;
+  const el = document.getElementById('responseText');
+  if (responseTextTimeout) clearTimeout(responseTextTimeout);
+  el.textContent = text;
+  el.style.display = 'block';
+  currentResponseText = text;
+}
+function hideResponseText() {
+  const el = document.getElementById('responseText');
+  el.style.display = 'none';
+  currentResponseText = '';
+  if (responseTextTimeout) { clearTimeout(responseTextTimeout); responseTextTimeout = null; }
+}
+
+// ---------- Scena ----------
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+let W = 0, H = 0, DPR = 1;
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = Math.round(W * DPR);
+  canvas.height = Math.round(H * DPR);
+}
+window.addEventListener('resize', resize);
+resize();
+
+function hexToRgb(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [n >> 16 & 255, n >> 8 & 255, n & 255];
+}
+function rgba(hex, a) {
+  const c = hexToRgb(hex);
+  return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + a + ')';
+}
+function mix(hexA, hexB, t) {
+  const a = hexToRgb(hexA), b = hexToRgb(hexB);
+  return 'rgb(' + a.map((v, i) => Math.round(v + (b[i] - v) * t)).join(',') + ')';
+}
+// Deterministyczny szum 0..1 z ziarna — ten sam kształt skał przy każdym starcie
+function hash(n) {
+  const s = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+  return s - Math.floor(s);
+}
+
+// Gwiazdy nad wulkanem: pozycja, rozmiar, bin FFT, faza migotania
+const STARS = [];
+for (let i = 0; i < 90; i++) {
+  const x = (hash(i * 3 + 1) * 2 - 1) * 0.97;
+  const y = -0.98 + hash(i * 3 + 2) * 0.85; // tylko górna część obrazu
+  if (x * x + y * y > 0.96) continue;
+  STARS.push({
+    x, y,
+    r: 0.6 + hash(i * 3 + 3) * 1.5,
+    bin: Math.min(31, 4 + (i % 24)),
+    phase: hash(i * 7) * Math.PI * 2
+  });
+}
+
+// Profil zbocza: połowa szerokości stożka na danej wysokości.
+// Zbocza lekko wklęsłe (jak prawdziwy stratowulkan) + skalny szum.
+function slopeHalfWidth(y) {
+  const k = Math.max(0, Math.min(1, (y - CFG.craterY) / (CFG.baseY - CFG.craterY)));
+  return CFG.craterRx + (CFG.baseRx - CFG.craterRx) * Math.pow(k, 1.35);
+}
+
+// Strumienie lawy: ścieżki od krawędzi krateru w dół zboczy.
+// side: -1 lewe zbocze, +1 prawe, 0 środek (front). bin: pasmo FFT.
+const STREAM_DEFS = [
+  { side: -1, start: 0.85, reach: 0.92, width: 1.0, bin: 2,  seed: 11 },
+  { side:  1, start: 0.80, reach: 0.88, width: 0.9, bin: 5,  seed: 23 },
+  { side: -1, start: 0.45, reach: 0.70, width: 0.7, bin: 8,  seed: 37 },
+  { side:  1, start: 0.40, reach: 0.78, width: 0.75, bin: 11, seed: 41 },
+  { side:  0, start: 0.05, reach: 0.62, width: 0.85, bin: 14, seed: 53 },
+  { side: -1, start: 0.15, reach: 0.52, width: 0.55, bin: 18, seed: 67 },
+  { side:  1, start: 0.12, reach: 0.48, width: 0.5, bin: 22, seed: 71 }
+];
+// Budowa punktów ścieżki strumienia (współrzędne obrazu), z meandrami
+function buildStream(def) {
+  const pts = [];
+  const steps = 26;
+  for (let i = 0; i <= steps; i++) {
+    const k = i / steps;
+    const y = CFG.craterY + 0.015 + k * def.reach * (CFG.baseY - CFG.craterY);
+    const hw = slopeHalfWidth(y);
+    // strumień startuje przy kraterze i schodzi, trzymając się proporcji zbocza
+    let x = def.side * def.start * hw * (0.35 + 0.65 * k);
+    x += Math.sin(k * 9 + def.seed) * 0.022 * k;          // meandry
+    x += (hash(def.seed * 100 + i) - 0.5) * 0.018 * k;    // skalne załamania
+    pts.push([x, y]);
+  }
+  return { def, pts, flow: hash(def.seed) * 40 };
+}
+const STREAMS = STREAM_DEFS.map(buildStream);
+
+// Żarzące się pęknięcia u podnóża i na zboczach (krótkie łamane)
+const CRACKS = [];
+for (let i = 0; i < 22; i++) {
+  const side = i % 2 === 0 ? -1 : 1;
+  const y0 = 0.35 + hash(i * 5 + 1) * 0.5;
+  const x0 = side * slopeHalfWidth(y0) * (0.25 + hash(i * 5 + 2) * 0.65);
+  const pts = [[x0, y0]];
+  let x = x0, y = y0;
+  const segs = 3 + Math.floor(hash(i * 5 + 3) * 3);
+  for (let s = 0; s < segs; s++) {
+    x += (hash(i * 31 + s * 7) - 0.5) * 0.09;
+    y += 0.02 + hash(i * 31 + s * 7 + 1) * 0.045;
+    pts.push([x, y]);
+  }
+  CRACKS.push({ pts, phase: hash(i * 13) * Math.PI * 2, bin: Math.min(31, 3 + (i % 20)) });
+}
+
+// ---------- Cząstki: dym, iskry/bomby, popiół ----------
+const smoke = [];   // {x,y,vx,vy,r,life,maxLife,seed}
+const sparks = [];  // {x,y,vx,vy,r,life,maxLife,golden}
+const ash = [];     // {x,y,vx,vy,r,phase}
+let smokeAcc = 0, emberAcc = 0, ashAcc = 0;
+
+function spawnSmoke(strength, dark) {
+  smoke.push({
+    x: (Math.random() - 0.5) * CFG.craterRx * 1.1,
+    y: CFG.craterY - 0.02,
+    vx: (Math.random() - 0.5) * 0.03,
+    vy: -(0.10 + Math.random() * 0.10 + strength * 0.10),
+    r: 0.035 + Math.random() * 0.045,
+    life: 0,
+    maxLife: 3.2 + Math.random() * 2.6,
+    seed: Math.random() * Math.PI * 2,
+    dark: dark ? 1 : 0
+  });
+  if (smoke.length > 240) smoke.splice(0, smoke.length - 240);
+}
+
+// Erupcja: fontanna bomb wulkanicznych z krateru
+function erupt(count, power, golden) {
+  for (let i = 0; i < count; i++) {
+    const a = -Math.PI / 2 + (Math.random() - 0.5) * 0.85;
+    const v = (0.55 + Math.random() * 0.85) * power;
+    sparks.push({
+      x: (Math.random() - 0.5) * CFG.craterRx * 0.9,
+      y: CFG.craterY - 0.02,
+      vx: Math.cos(a) * v,
+      vy: Math.sin(a) * v,
+      r: 0.006 + Math.random() * 0.014,
+      life: 0,
+      maxLife: 1.1 + Math.random() * 1.3,
+      golden: !!golden
+    });
+  }
+  if (sparks.length > 420) sparks.splice(0, sparks.length - 420);
+}
+
+function spawnAsh() {
+  ash.push({
+    x: (Math.random() - 0.5) * 1.9,
+    y: -1.0,
+    vx: 0.012 + Math.random() * 0.03,
+    vy: 0.035 + Math.random() * 0.05,
+    r: 0.5 + Math.random() * 1.3,
+    phase: Math.random() * Math.PI * 2
+  });
+  if (ash.length > 130) ash.splice(0, ash.length - 130);
+}
+
+// ---------- Stan sceny ----------
+let sceneAlpha = 0;
+let stateEnteredAt = 0;
+let prevLevel = 0;
+let flash = 0;
+let lastAccentAt = 0;
+let rimAngle = 0;
+let craterPulse = 0;   // wygładzony żar krateru (niskie pasma FFT)
+let lastFrameAt = performance.now();
+
+function binLevel(bin) {
+  if (!audioData || audioData.length === 0) return 0;
+  const v = audioData[Math.min(bin, audioData.length - 1)] || 0;
+  return Math.max(0, Math.min(1, v));
+}
+
+// ---------- Rysowanie elementów sceny ----------
+// Wszystkie współrzędne w układzie obrazu (-1..1), przeliczane przez P().
+function drawSky(cx, cy, Rd, unit, t, brightness, dim) {
+  const sky = ctx.createRadialGradient(cx, cy - Rd * 0.55, Rd * 0.1, cx, cy, Rd * 1.3);
+  sky.addColorStop(0, '#241118');
+  sky.addColorStop(0.45, '#150a12');
+  sky.addColorStop(1, '#070308');
+  ctx.fillStyle = sky;
+  ctx.globalAlpha = sceneAlpha * dim;
+  ctx.fillRect(cx - Rd, cy - Rd, Rd * 2, Rd * 2);
+  ctx.globalAlpha = sceneAlpha;
+
+  // Łuna nad kraterem — niebo rozświetlone żarem lawy
+  const glowR = Rd * (0.55 + craterPulse * 0.35);
+  const lg = ctx.createRadialGradient(cx, cy + CFG.craterY * Rd, 0, cx, cy + CFG.craterY * Rd, glowR);
+  lg.addColorStop(0, rgba('#ff6d00', (0.20 + craterPulse * 0.22) * brightness));
+  lg.addColorStop(0.5, rgba('#bf360c', 0.08 * brightness));
+  lg.addColorStop(1, rgba('#bf360c', 0));
+  ctx.fillStyle = lg;
+  ctx.fillRect(cx - glowR, cy + CFG.craterY * Rd - glowR, glowR * 2, glowR * 2);
+
+  // Gwiazdy migoczą; jaśniejsze mają swój bin FFT
+  for (const st of STARS) {
+    const tw = 0.55 + 0.45 * Math.sin(t * 1.7 + st.phase);
+    const a = (0.25 + 0.55 * tw + binLevel(st.bin) * 0.5) * brightness * dim;
+    ctx.fillStyle = rgba('#e8e4f5', Math.min(1, a));
+    ctx.beginPath();
+    ctx.arc(cx + st.x * Rd, cy + st.y * Rd, Math.max(0.6, st.r * unit * 0.8), 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Dalekie grzbiety gór po bokach
+  ctx.fillStyle = rgba('#0d0609', 0.9 * dim);
+  for (const side of [-1, 1]) {
+    ctx.beginPath();
+    ctx.moveTo(cx + side * Rd, cy + Rd * 0.82);
+    for (let i = 0; i <= 8; i++) {
+      const k = i / 8;
+      const x = side * (1.0 - k * 0.45);
+      const y = 0.82 - Math.sin(k * Math.PI) * (0.16 + hash(side * 10 + i) * 0.1);
+      ctx.lineTo(cx + x * Rd, cy + y * Rd);
+    }
+    ctx.lineTo(cx + side * Rd * 0.55, cy + Rd * 0.82);
+    ctx.closePath();
+    ctx.fill();
+  }
+}
+
+function conePath(cx, cy, Rd) {
+  ctx.beginPath();
+  const steps = 30;
+  // lewe zbocze: od podstawy do krateru
+  for (let i = 0; i <= steps; i++) {
+    const k = i / steps;
+    const y = CFG.baseY + (CFG.craterY - CFG.baseY) * k;
+    const jitter = (hash(i * 3 + 50) - 0.5) * 0.016 * Math.sin(k * Math.PI);
+    const x = -slopeHalfWidth(y) + jitter;
+    if (i === 0) ctx.moveTo(cx + x * Rd, cy + y * Rd);
+    else ctx.lineTo(cx + x * Rd, cy + y * Rd);
+  }
+  // krawędź krateru (lekki łuk w dół — wnętrze)
+  ctx.quadraticCurveTo(cx, cy + (CFG.craterY + 0.055) * Rd,
+                       cx + CFG.craterRx * Rd, cy + CFG.craterY * Rd);
+  // prawe zbocze: od krateru do podstawy
+  for (let i = steps; i >= 0; i--) {
+    const k = i / steps;
+    const y = CFG.baseY + (CFG.craterY - CFG.baseY) * k;
+    const jitter = (hash(i * 3 + 90) - 0.5) * 0.016 * Math.sin(k * Math.PI);
+    const x = slopeHalfWidth(y) + jitter;
+    ctx.lineTo(cx + x * Rd, cy + y * Rd);
+  }
+  ctx.closePath();
+}
+
+function drawCone(cx, cy, Rd, unit, t, brightness, dim, color) {
+  // Bryła stożka: ciemna skała, cieplejsza przy kraterze
+  const rock = ctx.createLinearGradient(cx, cy + CFG.craterY * Rd, cx, cy + CFG.baseY * Rd);
+  rock.addColorStop(0, '#3a1d16');
+  rock.addColorStop(0.25, '#241114');
+  rock.addColorStop(0.7, '#140a0e');
+  rock.addColorStop(1, '#0a0508');
+  conePath(cx, cy, Rd);
+  ctx.fillStyle = rock;
+  ctx.globalAlpha = sceneAlpha * dim;
+  ctx.fill();
+  ctx.globalAlpha = sceneAlpha;
+
+  // Żebra skalne zbiegające z krateru (bruzdowanie zboczy)
+  ctx.save();
+  conePath(cx, cy, Rd);
+  ctx.clip();
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 26; i++) {
+    const side = i % 2 === 0 ? -1 : 1;
+    const frac = 0.12 + hash(i * 7 + 3) * 0.85;
+    ctx.beginPath();
+    for (let s = 0; s <= 12; s++) {
+      const k = s / 12;
+      const y = CFG.craterY + 0.03 + k * (CFG.baseY - CFG.craterY - 0.05);
+      const x = side * frac * slopeHalfWidth(y) * (0.3 + 0.7 * k)
+              + Math.sin(k * 7 + i * 2.3) * 0.012 * k;
+      if (s === 0) ctx.moveTo(cx + x * Rd, cy + y * Rd);
+      else ctx.lineTo(cx + x * Rd, cy + y * Rd);
+    }
+    const lightSide = side > 0; // światło lawy mocniej z prawej
+    ctx.strokeStyle = lightSide
+      ? rgba('#5a2c1c', (0.10 + craterPulse * 0.10) * brightness * dim)
+      : rgba('#000000', 0.35 * dim);
+    ctx.lineWidth = Math.max(1, (2.2 + hash(i * 7) * 3) * unit);
+    ctx.stroke();
+  }
+  // Poświata żaru spływająca po górnej części zboczy
+  const heat = ctx.createRadialGradient(cx, cy + CFG.craterY * Rd, 0,
+                                        cx, cy + CFG.craterY * Rd, Rd * 0.62);
+  heat.addColorStop(0, rgba('#ff6d00', (0.16 + craterPulse * 0.20) * brightness));
+  heat.addColorStop(1, rgba('#ff6d00', 0));
+  ctx.fillStyle = heat;
+  ctx.fillRect(cx - Rd, cy - Rd, Rd * 2, Rd * 2);
+  ctx.restore();
+
+  // Sylwetka: cienka linia żaru wzdłuż grzbietów
+  conePath(cx, cy, Rd);
+  ctx.strokeStyle = rgba('#ff8a3c', (0.10 + craterPulse * 0.14) * brightness * dim);
+  ctx.lineWidth = Math.max(1, 1.2 * unit);
+  ctx.stroke();
+}
+
+// Strumień lawy: warstwy (ciemna skorupa, pomarańcz, żółty rdzeń),
+// płynięcie przez przesuwany dash, zasięg i jasność z binu FFT.
+function drawStream(cx, cy, Rd, unit, stream, t, voice, brightness, dim, color, dt) {
+  const def = stream.def;
+  const bin = (currentState === 'listening' || currentState === 'responding')
+    ? binLevel(def.bin) : 0.35 + 0.2 * Math.sin(t * 1.3 + def.seed);
+  const heat = Math.max(0, Math.min(1, 0.35 + bin * 0.75 + voice * 0.25));
+  // czoło strumienia: dalej, gdy głośniej / goręcej
+  const reachK = Math.min(1, 0.55 + heat * 0.55);
+  const pts = stream.pts;
+  const upto = Math.max(2, Math.floor(pts.length * reachK));
+
+  const flowSpeed = (CFG.lavaFlowSpeed + voice * CFG.lavaFlowVoice) * unit
+    * (currentState === 'processing' ? 0.55 : 1);
+  stream.flow += flowSpeed * dt;
+
+  const path = () => {
+    ctx.beginPath();
+    for (let i = 0; i < upto; i++) {
+      const px = cx + pts[i][0] * Rd, py = cy + pts[i][1] * Rd;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+  };
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  const w = def.width * unit;
+
+  // skorupa / koryto
+  path();
+  ctx.setLineDash([]);
+  ctx.strokeStyle = rgba('#2a0d06', 0.85 * dim);
+  ctx.lineWidth = Math.max(1.5, 9 * w);
+  ctx.stroke();
+  // główny nurt — kolor lawy przechodzi w kolor stanu przy gorącym czole
+  path();
+  ctx.strokeStyle = mix('#d84315', color, heat * 0.28);
+  ctx.globalAlpha = sceneAlpha * (0.55 + heat * 0.45) * dim;
+  ctx.lineWidth = Math.max(1, 6.2 * w * (0.8 + heat * 0.45));
+  ctx.stroke();
+  // płynące jasne fale (dash przesuwany w dół zbocza)
+  path();
+  ctx.setLineDash([10 * unit, 14 * unit]);
+  ctx.lineDashOffset = -stream.flow;
+  ctx.strokeStyle = mix('#ffb300', color, heat * 0.2);
+  ctx.globalAlpha = sceneAlpha * (0.35 + heat * 0.6) * brightness * dim;
+  ctx.lineWidth = Math.max(1, 3.6 * w * (0.8 + heat * 0.4));
+  ctx.stroke();
+  // białożółty rdzeń
+  path();
+  ctx.setLineDash([5 * unit, 19 * unit]);
+  ctx.lineDashOffset = -stream.flow * 1.25;
+  ctx.strokeStyle = '#fff3c4';
+  ctx.globalAlpha = sceneAlpha * heat * 0.85 * brightness * dim;
+  ctx.lineWidth = Math.max(0.8, 1.7 * w);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.globalAlpha = sceneAlpha;
+
+  // Żarzące się czoło strumienia
+  const head = pts[upto - 1];
+  const hr = (5 + heat * 7) * w;
+  const hg = ctx.createRadialGradient(cx + head[0] * Rd, cy + head[1] * Rd, 0,
+                                      cx + head[0] * Rd, cy + head[1] * Rd, hr * 2.2);
+  hg.addColorStop(0, rgba('#ffd54f', 0.75 * heat * brightness));
+  hg.addColorStop(0.4, rgba('#fb8c00', 0.35 * heat * brightness));
+  hg.addColorStop(1, rgba('#fb8c00', 0));
+  ctx.fillStyle = hg;
+  ctx.beginPath();
+  ctx.arc(cx + head[0] * Rd, cy + head[1] * Rd, hr * 2.2, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawCracks(cx, cy, Rd, unit, t, brightness, dim, color) {
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (const crack of CRACKS) {
+    const bin = (currentState === 'listening' || currentState === 'responding')
+      ? binLevel(crack.bin) : 0.3;
+    const pulse = 0.45 + 0.35 * Math.sin(t * 1.9 + crack.phase) + bin * 0.55;
+    ctx.beginPath();
+    crack.pts.forEach((p, i) => {
+      const px = cx + p[0] * Rd, py = cy + p[1] * Rd;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    });
+    ctx.strokeStyle = mix('#e65100', color, 0.15);
+    ctx.globalAlpha = sceneAlpha * Math.min(1, pulse) * 0.75 * brightness * dim;
+    ctx.lineWidth = Math.max(0.8, 1.6 * unit);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = sceneAlpha;
+}
+
+// Jezioro lawy w kraterze: bulgocze, jaśnieje z głosem i kolorem stanu
+function drawCrater(cx, cy, Rd, unit, t, voice, brightness, dim, color, stateFlash) {
+  const ex = cx, ey = cy + CFG.craterY * Rd;
+  const rx = CFG.craterRx * Rd * (1 + voice * 0.05);
+  const ry = rx * 0.30;
+
+  // wnętrze krateru (ciemna czara pod lawą)
+  ctx.beginPath();
+  ctx.ellipse(ex, ey + ry * 0.25, rx * 1.12, ry * 1.5, 0, 0, Math.PI * 2);
+  ctx.fillStyle = rgba('#1a0805', 0.95 * dim);
+  ctx.fill();
+
+  // poświata nad kraterem
+  const glowR = rx * (2.6 + craterPulse * 1.6 + stateFlash * 2.2);
+  const g = ctx.createRadialGradient(ex, ey, 0, ex, ey, glowR);
+  const glowColor = stateFlash > 0.05 ? color : '#ff6d00';
+  g.addColorStop(0, rgba(glowColor, (0.34 + craterPulse * 0.3 + stateFlash * 0.4) * brightness));
+  g.addColorStop(0.5, rgba('#e65100', 0.12 * brightness));
+  g.addColorStop(1, rgba('#e65100', 0));
+  ctx.fillStyle = g;
+  ctx.fillRect(ex - glowR, ey - glowR, glowR * 2, glowR * 2);
+
+  // powierzchnia lawy
+  ctx.save();
+  ctx.beginPath();
+  ctx.ellipse(ex, ey, rx, ry, 0, 0, Math.PI * 2);
+  ctx.clip();
+  const lake = ctx.createRadialGradient(ex, ey, 0, ex, ey, rx);
+  lake.addColorStop(0, mix('#fff8e1', color, stateFlash * 0.45));
+  lake.addColorStop(0.35, mix('#ffd54f', color, 0.12 + stateFlash * 0.4));
+  lake.addColorStop(0.7, mix('#fb8c00', color, 0.18));
+  lake.addColorStop(1, '#bf360c');
+  ctx.globalAlpha = sceneAlpha * (0.75 + craterPulse * 0.25) * dim;
+  ctx.fillStyle = lake;
+  ctx.fillRect(ex - rx, ey - ry, rx * 2, ry * 2);
+  ctx.globalAlpha = sceneAlpha;
+
+  // stygnące płyty skorupy dryfujące po jeziorze
+  for (let i = 0; i < 9; i++) {
+    const drift = t * (0.05 + hash(i * 3) * 0.05) * (i % 2 ? 1 : -1);
+    const px = ex + Math.sin(drift + i * 2.4) * rx * 0.72;
+    const py = ey + Math.cos(drift * 1.3 + i * 1.7) * ry * 0.55;
+    const pr = rx * (0.13 + hash(i * 3 + 1) * 0.16);
+    ctx.beginPath();
+    ctx.ellipse(px, py, pr, pr * 0.32, hash(i) * 0.8 - 0.4, 0, Math.PI * 2);
+    ctx.fillStyle = rgba('#2a0d06', 0.55 * dim);
+    ctx.fill();
+    ctx.strokeStyle = rgba('#ffb300', (0.25 + craterPulse * 0.4) * brightness);
+    ctx.lineWidth = Math.max(0.7, unit);
+    ctx.stroke();
+  }
+  // bąble: rosną i pękają, częściej przy głośniejszym głosie
+  const bubbles = 7;
+  for (let i = 0; i < bubbles; i++) {
+    const cyc = (t * (0.35 + voice * 0.9) + hash(i * 11) * 3) % 1;
+    const px = ex + (hash(i * 11 + 1) - 0.5) * rx * 1.5;
+    const py = ey + (hash(i * 11 + 2) - 0.5) * ry * 1.1;
+    const pr = (1.5 + cyc * 6 * (0.7 + voice)) * unit;
+    ctx.beginPath();
+    ctx.arc(px, py, pr, 0, Math.PI * 2);
+    ctx.fillStyle = rgba('#fff3c4', (1 - cyc) * (0.35 + craterPulse * 0.5) * brightness);
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // rozżarzona krawędź krateru
+  ctx.beginPath();
+  ctx.ellipse(ex, ey, rx * 1.04, ry * 1.12, 0, 0, Math.PI * 2);
+  ctx.strokeStyle = mix('#ff8a3c', color, 0.2 + stateFlash * 0.5);
+  ctx.globalAlpha = sceneAlpha * (0.35 + craterPulse * 0.55) * brightness * dim;
+  ctx.lineWidth = Math.max(1, 2.2 * unit);
+  ctx.stroke();
+  ctx.globalAlpha = sceneAlpha;
+}
+
+// Dym: słup nad kraterem, processing wiruje, error gęsty i ciemny
+function updateSmoke(dt, t, voice, dim) {
+  let rate = CFG.smokeRate + voice * CFG.smokeRateVoice;
+  if (currentState === 'processing') rate = CFG.smokeRate * 1.5;
+  if (currentState === 'error') rate = CFG.smokeRate * 3.2;
+  if (currentState === 'connecting') rate = CFG.smokeRate * 0.45;
+  if (currentState === 'success' || currentState === 'update') rate = CFG.smokeRate * 0.7;
+  smokeAcc += rate * dt;
+  while (smokeAcc >= 1) {
+    smokeAcc -= 1;
+    spawnSmoke(voice, currentState === 'error');
+  }
+  const wind = Math.sin(t * 0.23) * 0.035 + 0.02; // lekki wiatr w prawo
+  for (let i = smoke.length - 1; i >= 0; i--) {
+    const p = smoke[i];
+    p.life += dt;
+    if (p.life > p.maxLife || p.y < -1.15) { smoke.splice(i, 1); continue; }
+    const k = p.life / p.maxLife;
+    // processing: dym wiruje wokół osi słupa
+    const swirl = currentState === 'processing'
+      ? Math.sin(t * 2.2 + p.seed + p.y * 6) * 0.05 : 0;
+    p.x += (p.vx + wind * k + swirl) * dt;
+    p.y += p.vy * (1 - k * 0.45) * dt;
+    p.r += dt * 0.055;
+  }
+}
+
+function drawSmoke(cx, cy, Rd, unit, t, brightness, dim, color) {
+  for (const p of smoke) {
+    const k = p.life / p.maxLife;
+    const fade = Math.sin(Math.min(1, k) * Math.PI); // narasta i znika
+    const px = cx + p.x * Rd, py = cy + p.y * Rd;
+    const pr = p.r * Rd;
+    const base = p.dark ? '#120608' : '#3d2c33';
+    const g = ctx.createRadialGradient(px, py, 0, px, py, pr);
+    // dół słupa podświetlony żarem krateru, góra przechodzi w kolor stanu
+    const lit = Math.max(0, 1 - (CFG.craterY - p.y) * 1.6);
+    g.addColorStop(0, rgba(lit > 0.4 ? '#8a4a33' : base,
+                           fade * (p.dark ? 0.34 : 0.20) * dim));
+    g.addColorStop(0.6, rgba(base, fade * 0.13 * dim));
+    g.addColorStop(1, rgba(base, 0));
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(px, py, pr, 0, Math.PI * 2);
+    ctx.fill();
+    if (lit > 0.55) { // żarzące się wnętrze świeżego dymu
+      ctx.fillStyle = rgba(mix('#ff6d00', color, 0.25),
+                           fade * lit * 0.10 * brightness);
+      ctx.beginPath();
+      ctx.arc(px, py + pr * 0.3, pr * 0.55, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+}
+
+// Iskry i bomby wulkaniczne: balistyka, smugi, stygną od bieli do czerwieni
+function updateSparks(dt, voice) {
+  emberAcc += (CFG.emberRate + voice * 22) * dt;
+  while (emberAcc >= 1) {
+    emberAcc -= 1;
+    erupt(1, 0.32 + voice * 0.4, false); // pojedyncze iskry znad krateru
+  }
+  for (let i = sparks.length - 1; i >= 0; i--) {
+    const p = sparks[i];
+    p.life += dt;
+    if (p.life > p.maxLife || p.y > CFG.baseY + 0.1) { sparks.splice(i, 1); continue; }
+    p.vy += 0.85 * dt;          // grawitacja (współrzędne obrazu/s²)
+    p.vx *= (1 - 0.25 * dt);    // opór powietrza
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+  }
+}
+
+function drawSparks(cx, cy, Rd, unit, brightness, dim, color) {
+  ctx.lineCap = 'round';
+  ctx.globalCompositeOperation = 'lighter';
+  for (const p of sparks) {
+    const k = p.life / p.maxLife;
+    const px = cx + p.x * Rd, py = cy + p.y * Rd;
+    // smuga przeciwnie do prędkości
+    const tx = px - p.vx * Rd * 0.045, ty = py - p.vy * Rd * 0.045;
+    const hot = p.golden ? mix('#ffd54f', color, 0.35)
+      : k < 0.25 ? '#fff8e1' : k < 0.55 ? '#ffb300' : k < 0.8 ? '#fb8c00' : '#d84315';
+    ctx.strokeStyle = rgba(hot, (1 - k) * 0.9 * brightness * dim);
+    ctx.lineWidth = Math.max(0.8, p.r * Rd * (1 - k * 0.6));
+    ctx.beginPath();
+    ctx.moveTo(tx, ty);
+    ctx.lineTo(px, py);
+    ctx.stroke();
+    // głowica bomby
+    ctx.fillStyle = rgba(hot, (1 - k * 0.7) * brightness);
+    ctx.beginPath();
+    ctx.arc(px, py, Math.max(0.8, p.r * Rd * 0.55), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalCompositeOperation = 'source-over';
+}
+
+// Popiół opadający na scenę
+function updateAsh(dt, t) {
+  ashAcc += 9 * dt;
+  while (ashAcc >= 1) { ashAcc -= 1; spawnAsh(); }
+  for (let i = ash.length - 1; i >= 0; i--) {
+    const p = ash[i];
+    p.x += (p.vx + Math.sin(t * 1.4 + p.phase) * 0.02) * dt;
+    p.y += p.vy * dt;
+    if (p.y > 1.05 || p.x > 1.1) ash.splice(i, 1);
+  }
+}
+
+function drawAsh(cx, cy, Rd, unit, t, dim) {
+  for (const p of ash) {
+    if (p.x * p.x + p.y * p.y > 1) continue;
+    ctx.fillStyle = rgba('#cfc4c9', 0.35 * dim);
+    ctx.beginPath();
+    ctx.arc(cx + p.x * Rd, cy + p.y * Rd, Math.max(0.5, p.r * unit * 0.7), 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+// Pierwszy plan u dołu: ciemna ziemia z kałużami lawy
+function drawGround(cx, cy, Rd, unit, t, brightness, dim, color) {
+  ctx.beginPath();
+  ctx.moveTo(cx - Rd, cy + Rd);
+  ctx.lineTo(cx - Rd, cy + Rd * 0.80);
+  for (let i = 0; i <= 16; i++) {
+    const k = i / 16;
+    const x = -1 + k * 2;
+    const y = 0.80 + Math.sin(k * 9 + 2) * 0.018 + hash(i * 7 + 4) * 0.02;
+    ctx.lineTo(cx + x * Rd, cy + y * Rd);
+  }
+  ctx.lineTo(cx + Rd, cy + Rd);
+  ctx.closePath();
+  ctx.fillStyle = rgba('#0a0507', 0.96 * dim);
+  ctx.fill();
+
+  // kałuże lawy migoczą z niskimi pasmami
+  const pools = [[-0.55, 0.90, 0.16], [0.42, 0.93, 0.20], [0.05, 0.87, 0.10], [-0.15, 0.96, 0.13]];
+  pools.forEach((pool, i) => {
+    const flicker = 0.6 + 0.4 * Math.sin(t * 2.6 + i * 2.1) + craterPulse * 0.5;
+    const px = cx + pool[0] * Rd, py = cy + pool[1] * Rd;
+    const prx = pool[2] * Rd, pry = prx * 0.22;
+    const g = ctx.createRadialGradient(px, py, 0, px, py, prx);
+    g.addColorStop(0, rgba(mix('#ffb300', color, 0.15), 0.55 * flicker * brightness));
+    g.addColorStop(0.6, rgba('#e65100', 0.30 * flicker * brightness));
+    g.addColorStop(1, rgba('#bf360c', 0));
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.scale(1, pry / prx);
+    ctx.translate(-px, -py);
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(px, py, prx, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  });
+}
+
+function draw() {
+  const now = performance.now();
+  const dt = Math.min(0.05, (now - lastFrameAt) / 1000);
+  lastFrameAt = now;
+  const t = now * 0.001;
+  const stateAge = t - stateEnteredAt;
+
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  if (currentState === 'hidden') return;
+
+  // Poziom audio i parametry per stan — jak w oryginale
+  const level = (GLaSSISTOverlay.level ?? processAudioLevel(audioData));
+  let brightness, voice = 0;
+  switch (currentState) {
+    case 'listening':  voice = level; brightness = 0.55 + level * 0.45; break;
+    case 'responding': voice = level; brightness = 0.55 + level * 0.45; break;
+    case 'processing': brightness = 0.6 + 0.4 * Math.sin(t * 2.0); break;
+    case 'error':      brightness = 0.6 + 0.4 * Math.sin(t * 6.0); break;
+    case 'connecting': brightness = 0.6 + 0.4 * Math.sin(t * 1.0); break;
+    case 'success':    brightness = 0.7 + 0.8 * 0.3; break;
+    case 'update':     brightness = 0.6 + 0.4 * Math.sin(t * 4.5); break;
+    default:           brightness = 0.7;
+  }
+  const dim = currentState === 'connecting' ? 0.55 : 1;
+
+  // Żar krateru podąża za niskimi pasmami FFT (wygładzony)
+  const lowBins = (binLevel(0) + binLevel(1) + binLevel(2) + binLevel(3)) / 4;
+  const craterTarget = (currentState === 'listening' || currentState === 'responding')
+    ? Math.min(1, lowBins * 1.4 + voice * 0.35)
+    : currentState === 'error' ? 1
+    : currentState === 'processing' ? 0.45 + 0.25 * Math.sin(t * 2.0)
+    : 0.4;
+  craterPulse += (craterTarget - craterPulse) * Math.min(1, dt * 7);
+
+  // Erupcja iskier na akcencie głosu (listening/responding)
+  if ((currentState === 'listening' || currentState === 'responding') &&
+      level - prevLevel > CFG.accentJump && now - lastAccentAt > CFG.accentCooldownMs) {
+    flash = 1;
+    lastAccentAt = now;
+    erupt(currentState === 'responding' ? 34 : 22, 0.85 + level * 0.55, false);
+  }
+  // error: ciągła pełna erupcja
+  if (currentState === 'error' && Math.random() < dt * 7) {
+    erupt(16, 1.15, false);
+  }
+  prevLevel = level;
+  flash = Math.max(0, flash - dt * 3.0);
+  sceneAlpha = Math.min(1, sceneAlpha + dt * 4);
+
+  updateSmoke(dt, t, voice, dim);
+  updateSparks(dt, voice);
+  updateAsh(dt, t);
+
+  const cx0 = W / 2, cy0 = H / 2;
+  const half = Math.min(W, H) / 2;
+  const unit = half / 250;
+  const color = CFG.colors[currentState] || CFG.colors.listening;
+  const R = half * CFG.discRadius;
+
+  // error: obraz drży od erupcji; responding: lekki puls skali z głosem
+  const shake = currentState === 'error' ? Math.sin(t * 31) * 2.6 * unit : 0;
+  const scalePulse = currentState === 'responding' ? 1 + voice * 0.025 : 1;
+  const cx = cx0 + shake, cy = cy0 + shake * 0.6;
+  const Rd = R * scalePulse;
+  const stateFlash = (currentState === 'success' || currentState === 'update')
+    ? Math.max(0, 1 - stateAge / 1.4) : 0;
+
+  ctx.save();
+  ctx.globalAlpha = sceneAlpha;
+
+  // Poświata w kolorze stanu za obrazem
+  const glowR = half * 1.08;
+  const glow = ctx.createRadialGradient(cx0, cy0, 0, cx0, cy0, glowR);
+  glow.addColorStop(0, rgba(color, CFG.glowAlpha * brightness + flash * 0.08));
+  glow.addColorStop(1, rgba(color, 0));
+  ctx.fillStyle = glow;
+  ctx.fillRect(cx0 - glowR, cy0 - glowR, glowR * 2, glowR * 2);
+
+  // ---- Obraz klipowany do koła ----
+  ctx.save();
+  ctx.beginPath(); ctx.arc(cx, cy, Rd, 0, Math.PI * 2); ctx.clip();
+
+  drawSky(cx, cy, Rd, unit, t, brightness, dim);
+  drawCone(cx, cy, Rd, unit, t, brightness, dim, color);
+  drawCracks(cx, cy, Rd, unit, t, brightness, dim, color);
+  for (const stream of STREAMS) {
+    drawStream(cx, cy, Rd, unit, stream, t, voice, brightness, dim, color, dt);
+  }
+  drawGround(cx, cy, Rd, unit, t, brightness, dim, color);
+  drawCrater(cx, cy, Rd, unit, t, voice, brightness, dim, color, stateFlash);
+  drawSmoke(cx, cy, Rd, unit, t, brightness, dim, color);
+  drawSparks(cx, cy, Rd, unit, brightness, dim, color);
+  drawAsh(cx, cy, Rd, unit, t, dim);
+
+  // Barwna mgiełka stanu: responding fiolet, error czerwień, update cyjan
+  if (currentState === 'responding' || currentState === 'error' || currentState === 'update') {
+    ctx.fillStyle = rgba(color, currentState === 'error' ? 0.12 * brightness
+                                                       : 0.06 + voice * 0.06);
+    ctx.fillRect(cx - Rd, cy - Rd, Rd * 2, Rd * 2);
+  }
+  // update: pas światła wędrujący po obrazie
+  if (currentState === 'update') {
+    const sweepX = cx - Rd + ((stateAge % 1.8) / 1.8) * Rd * 2;
+    const sg = ctx.createLinearGradient(sweepX - Rd * 0.25, 0, sweepX + Rd * 0.25, 0);
+    sg.addColorStop(0, rgba(color, 0));
+    sg.addColorStop(0.5, rgba(color, 0.20));
+    sg.addColorStop(1, rgba(color, 0));
+    ctx.fillStyle = sg;
+    ctx.fillRect(cx - Rd, cy - Rd, Rd * 2, Rd * 2);
+  }
+
+  ctx.restore(); // koniec klipu koła
+
+  // Obramowanie obrazu: przerywane pociągnięcia w kolorze stanu
+  ctx.lineCap = 'round';
+  const rimSegs = 64;
+  rimAngle += dt * (currentState === 'processing' ? 1.5 : 0.12 + voice * 0.5);
+  for (let i = 0; i < rimSegs; i++) {
+    const a0 = rimAngle + (i / rimSegs) * Math.PI * 2;
+    // kometa przy processing: jaśniejszy łuk podąża za rimAngle
+    let boost = 0;
+    if (currentState === 'processing') {
+      const d = Math.abs(((i / rimSegs) * Math.PI * 2 + Math.PI) % (Math.PI * 2) - Math.PI);
+      boost = Math.max(0, 1 - d / 1.1);
+    }
+    ctx.strokeStyle = rgba(i % 5 === 0 ? '#ffb300' : color,
+                           (0.35 + boost * 0.6) * brightness * dim + flash * 0.2);
+    ctx.lineWidth = Math.max(1, (2.6 + boost * 3.2) * unit);
+    ctx.beginPath();
+    ctx.arc(cx, cy, Rd + 3.5 * unit, a0, a0 + (Math.PI * 2 / rimSegs) * 0.66);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+// ---------- Pętla animacji (start/stop jak w oryginale) ----------
+function animate() {
+  if (!isAnimating) return;
+  // Linux/WebKitGTK: po 'hidden' jeszcze ~1,5 s przezroczystych klatek,
+  // żeby wyczyszczona klatka zdążyła się zaprezentować.
+  if (hiddenSince !== null) {
+    if (currentState !== 'hidden') {
+      hiddenSince = null;
+    } else if (performance.now() - hiddenSince > 1500) {
+      hiddenSince = null;
+      isAnimating = false;
+      animationFrameId = null;
+      draw();
+      return;
+    }
+  }
+  animationFrameId = requestAnimationFrame(animate);
+  draw();
+}
+
+function startAnimation() {
+  if (isAnimating) return;
+  isAnimating = true;
+  lastFrameAt = performance.now();
+  animate();
+}
+
+function stopAnimation() {
+  if (!isAnimating) return;
+  hideErrorText();
+  hideSuccessText();
+  if (navigator.userAgent.includes('Linux')) {
+    hiddenSince = performance.now();
+    return;
+  }
+  isAnimating = false;
+  if (animationFrameId) { cancelAnimationFrame(animationFrameId); animationFrameId = null; }
+  draw(); // jedna przezroczysta klatka
+}
+
+// ---------- Zmiana stanu ----------
+function changeState(newState, data) {
+  data = data || {};
+  if (!CFG.colors[newState]) newState = 'hidden';
+
+  // Komunikaty aktualizuj także przy tym samym stanie
+  if (newState === 'error' && data.errorMessage) errorMessage = data.errorMessage;
+  if ((newState === 'success' || newState === 'connecting' || newState === 'update') && data.successMessage) {
+    successMessage = data.successMessage;
+  }
+  if (currentState === newState) {
+    if (newState === 'error') showErrorText(errorMessage);
+    else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+    else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+    else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+    return;
+  }
+
+  hideErrorText();
+  hideSuccessText();
+  if (newState === 'hidden') hideResponseText();
+  audioBuffer = []; // reset bufora wygładzania jak w oryginale
+
+  const wasHidden = currentState === 'hidden';
+  currentState = newState;
+  stateEnteredAt = performance.now() * 0.001;
+  if (wasHidden) sceneAlpha = 0;
+  // Rozbłysk krateru kolorem stanu / pełna erupcja przy error
+  if (newState === 'success') erupt(40, 1.0, true);
+  if (newState === 'update') erupt(30, 0.9, true);
+  if (newState === 'error') erupt(70, 1.35, false);
+  if (newState === 'connecting') { smoke.length = 0; sparks.length = 0; }
+
+  if (newState === 'hidden') { stopAnimation(); return; }
+
+  if (newState === 'error') showErrorText(errorMessage);
+  else if (newState === 'success') showSuccessText(successMessage, '#4caf50');
+  else if (newState === 'connecting') showSuccessText(successMessage, '#ffeb3b');
+  else if (newState === 'update') showSuccessText(successMessage, '#00e5ff');
+
+  startAnimation();
+  if (DEMO) markDemoActive();
+}
+
+// ---------- WebSocket (protokół GLaSSIST) ----------
+function initWebSocket() {
+  GLaSSISTOverlay.fitArtwork(0.7);
+  GLaSSISTOverlay.connect(packet => {
+    if (packet.type === 'state_change' && packet.state !== 'responding') hideResponseText();
+    handleWebSocketMessage(packet);
+  }, () => currentState);
+}
+
+function handleWebSocketMessage(data) {
+  switch (data.type) {
+    case 'state_change': changeState(data.state, data); break;
+    case 'audio_data': audioData = data.fft || []; break;
+    case 'response_text': if (responseTextEnabled) showResponseText(data.text); break;
+    case 'pong': break;
+    default: console.log('Unknown message:', data);
+  }
+}
+
+
+
+// ---------- Tryb demo (?demo=1): panel testowy, bez WebSocketa ----------
+let markDemoActive = function () {};
+function initDemo() {
+  document.body.classList.add('demo');
+  const panel = document.getElementById('demoPanel');
+  panel.style.display = 'flex';
+  const demoMessages = {
+    error: { errorMessage: 'Nie udało się połączyć z asystentem' },
+    success: { successMessage: 'Połączenie udane' },
+    connecting: { successMessage: 'Łączenie…' },
+    update: { successMessage: 'Dostępna nowa wersja' }
+  };
+  const buttons = {};
+  ['hidden', 'listening', 'processing', 'responding', 'connecting', 'success', 'error', 'update']
+    .forEach(state => {
+      const b = document.createElement('button');
+      b.textContent = state;
+      b.addEventListener('click', () => {
+        changeState(state, demoMessages[state] || {});
+        if (state === 'responding') showResponseText('To jest przykładowa odpowiedź asystenta.');
+      });
+      buttons[state] = b;
+      panel.appendChild(b);
+    });
+  markDemoActive = function () {
+    Object.keys(buttons).forEach(s => buttons[s].classList.toggle('active', s === currentState));
+  };
+
+  const label = document.createElement('label');
+  label.textContent = 'głos';
+  const slider = document.createElement('input');
+  slider.type = 'range'; slider.min = '0'; slider.max = '1'; slider.step = '0.01'; slider.value = '0.45';
+  label.appendChild(slider);
+  panel.appendChild(label);
+
+  const autoLabel = document.createElement('label');
+  const auto = document.createElement('input');
+  auto.type = 'checkbox'; auto.checked = true;
+  autoLabel.appendChild(auto);
+  autoLabel.appendChild(document.createTextNode('symulacja'));
+  panel.appendChild(autoLabel);
+
+  // Sztuczne widmo FFT (32 biny) o poziomie ze suwaka / symulacji mowy
+  setInterval(() => {
+    let lvl = parseFloat(slider.value);
+    if (auto.checked) {
+      const t = performance.now() * 0.001;
+      lvl = Math.max(0, Math.min(1,
+        0.45 + 0.35 * Math.sin(t * 2.7) * Math.sin(t * 0.9 + 1.3) +
+        (Math.random() - 0.5) * 0.25));
+      slider.value = lvl.toFixed(2);
+    }
+    const fft = [];
+    for (let i = 0; i < 32; i++) {
+      const shape = Math.exp(-i / 9);
+      fft.push(Math.max(0, Math.min(1, lvl * shape * (0.75 + Math.random() * 0.5))));
+    }
+    audioData = fft;
+  }, 50);
+
+  changeState('listening', {});
+  markDemoActive();
+}
+
+window.addEventListener('load', function () {
+  if (DEMO) {
+    initDemo();
+  } else {
+    initWebSocket();
+  }
+});
+</script>
+</body>
+</html>
