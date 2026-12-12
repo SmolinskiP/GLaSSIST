@@ -41,6 +41,30 @@ logger = utils.setup_logger()
 
 MIC_ON_DEMAND_CLOSE_DELAY = 1.0  # seconds without an active conversation before the mic closes
 
+
+def _startup_settings():
+    """Group settings tied to resources created at startup for the save dialog."""
+    get = utils.get_env
+    flag = utils.get_env_bool
+    mode = get("CONNECTION_MODE", "websocket").lower()
+    rooms = rooms_enabled()
+    wake = flag("HA_WAKE_WORD_ENABLED", False)
+    models = tuple(name.strip() for name in get("HA_WAKE_WORD_MODELS", "alexa").split(",") if name.strip())
+    return {
+        "Connection Mode": mode,
+        "Connection": (get("DEVICE_NAME", "GLaSSIST"), get("ESPHOME_PORT", 6053, int),
+                       get("HA_PIPELINE_ID", "")) if mode == "esphome" and not rooms else None,
+        "Rooms (beta)": rooms,
+        "Microphone": (get("HA_MICROPHONE_INDEX", -1, int), utils.get_capture_sample_rate(),
+                       get("HA_FRAME_DURATION_MS", 30, int), utils.get_mic_on_demand()) if not rooms else None,
+        "Wake Word": (models, get("HA_WAKE_WORD_VAD_THRESHOLD", 0.3, float),
+                      flag("HA_WAKE_WORD_NOISE_SUPPRESSION"), flag("HA_WAKE_WORD_SAVE_DETECTIONS")) if wake else None,
+        "Enable visual animations": flag("HA_ANIMATIONS_ENABLED", True),
+        "Animation Server Port": get("ANIMATION_PORT", DEFAULT_ANIMATION_PORT, int),
+        "Debug mode (detailed logs)": flag("DEBUG"),
+    }
+
+
 class HAAssistApp:
     """Main application class with enhanced features."""
 
@@ -51,6 +75,13 @@ class HAAssistApp:
         self.animation_server = None
         self.window = None
         self.settings_window = None
+        self._settings_lock = threading.Lock()
+        self._cleanup_done = False
+        self._startup_settings = _startup_settings()
+        self._hotkey = None
+        self._requested_hotkey = None
+        self._remove_hotkey = None
+        self._remove_escape = None
         self.is_running = False
         self.tray_icon = None
         self.window_visible = True
@@ -270,7 +301,7 @@ class HAAssistApp:
     def _build_tray_menu(self):
         """Construct tray menu reflecting current state."""
         return pystray.Menu(
-            item(i18n.t('🎤 Activate voice (%s)') % utils.get_env("HA_HOTKEY", "ctrl+shift+h"),
+            item(i18n.t('🎤 Activate voice (%s)') % (self._hotkey or utils.get_env("HA_HOTKEY", "ctrl+shift+h")),
                  self.trigger_voice_command),
             pystray.Menu.SEPARATOR,
             item(self._get_toggle_label(), self._toggle_wake_word_detection),
@@ -379,7 +410,7 @@ class HAAssistApp:
                     
                     if success:
                         pipelines = test_client.get_available_pipelines()
-                        current_pipeline = utils.get_env("HA_PIPELINE_ID", "(default)")
+                        current_pipeline = utils.get_env("HA_PIPELINE_ID") or "(default)"
                         
                         print(f"\n=== AVAILABLE PIPELINES ({len(pipelines)}) ===")
                         print(f"Currently used: {current_pipeline}")
@@ -527,7 +558,8 @@ class HAAssistApp:
         
         if self.is_windows:
             self.window.events.before_show += guard_webview2_cleanup
-        configure_classic_size(self.window, theme, size)
+        self._overlay = (theme, size)
+        self._scale_canvas = configure_classic_size(self.window, theme, size)
 
         logger.info(f"Webview window configured ({window_width}x{window_height}, hidden from taskbar)")
         return True
@@ -536,18 +568,15 @@ class HAAssistApp:
         """Open enhanced settings window."""
         logger.info("Opening enhanced settings...")
         try:
-            if self.settings_window and hasattr(self.settings_window, "is_alive"):
-                try:
-                    if self.settings_window.is_alive():
-                        logger.info("Settings window already open")
-                        return
-                except Exception:
-                    pass
-
             from flet_settings import show_flet_settings
-            self.settings_window = show_flet_settings(self.animation_server)            
+            with self._settings_lock:
+                if self._cleanup_done:
+                    return
+                if self.settings_window and self.settings_window.is_alive() and self.settings_window.bring_to_front():
+                    return
+                self.settings_window = show_flet_settings(self.animation_server, on_saved=self.reload_settings)
         except ImportError as e:
-            logger.error(f"improved_settings_dialog.py not found: {e}")
+            logger.error(f"Could not import flet_settings: {e}")
             
             import tkinter as tk
             from tkinter import messagebox
@@ -557,9 +586,7 @@ class HAAssistApp:
             
             messagebox.showerror(
                 "Settings Error", 
-                "improved_settings_dialog.py file not found!\n\n"
-                "Create this file in application folder\n"
-                "or check if all files were copied."
+                f"Could not load the settings window.\n\n{e}"
             )
             root.destroy()
             
@@ -578,6 +605,55 @@ class HAAssistApp:
                 "Check application logs for details."
             )
             root.destroy()
+
+    def _reload_overlay(self):
+        theme, size = utils.get_animation_theme(), utils.get_animation_size()
+        if (theme, size) == self._overlay:
+            return
+        path, url = overlay_page(theme, size, self.animation_server.port)
+        if not path.is_file():
+            raise FileNotFoundError(path)
+        # A hash-only navigation doesn't re-run the theme's startup script.
+        url = url.replace("#", f"?size={size}#", 1)
+        if self._scale_canvas:
+            self.window.events.loaded -= self._scale_canvas
+        self._scale_canvas = configure_classic_size(self.window, theme, size)
+        self.window.load_url(url)
+        self._overlay = (theme, size)
+
+    def reload_settings(self):
+        """Apply a successful save and report changes still pending since startup."""
+        current = _startup_settings()
+        pending = [group for group, value in current.items() if self._startup_settings[group] != value]
+        if self.multi_room_manager and current["Rooms (beta)"]:
+            if self.multi_room_manager.rooms != validate_rooms(configured_room_entries()):
+                pending.append("Rooms (beta)")
+
+        self.response_text_enabled = utils.get_env_bool("HA_RESPONSE_TEXT_ENABLED", True)
+        if self.connection_mode == current["Connection Mode"] == "websocket":
+            if self.ha_client:
+                self.ha_client.reload_on_next_connect()
+            else:
+                pending.append("Connection")
+
+        threshold = utils.get_env("HA_WAKE_WORD_THRESHOLD", 0.5, float)
+        detectors = self.multi_room_manager.detectors if self.multi_room_manager else [self.wake_word_detector]
+        for detector in detectors:
+            if detector and detector.enabled:
+                detector.update_threshold(threshold)
+
+        # Retry only a changed hotkey; one that can't be registered here won't work after a restart either.
+        if utils.get_env("HA_HOTKEY", "ctrl+shift+h") != self._requested_hotkey and not self.setup_hotkey():
+            pending.append("Activation Hotkey")
+        i18n.init_from_env()
+        self._refresh_tray_menu()
+        if self.animations_enabled and self.window:
+            try:
+                self._reload_overlay()
+            except Exception:
+                logger.exception("Could not reload animation")
+                pending.append("Animation theme")
+        return pending
 
     async def process_voice_command(self, cancel_event=None):
         """Enhanced voice command processing with pipeline validation."""
@@ -922,9 +998,9 @@ class HAAssistApp:
     def setup_hotkey(self):
         """Setup keyboard shortcut."""
         try:
+            hotkey = self._requested_hotkey = utils.get_env("HA_HOTKEY", "ctrl+shift+h")
             import keyboard
-            
-            hotkey = utils.get_env("HA_HOTKEY", "ctrl+shift+h")
+
             steps = keyboard.parse_hotkey_combinations(hotkey)
             if len(steps) == 1:
                 combinations = {frozenset(step) for step in steps[0]}
@@ -945,14 +1021,19 @@ class HAAssistApp:
                             active = chord
                             self.on_activation_hotkey()
 
-                keyboard.hook(on_key)
+                remove_hotkey = keyboard.hook(on_key)
             else:
-                keyboard.add_hotkey(hotkey, self.on_activation_hotkey)
+                remove_hotkey = keyboard.add_hotkey(hotkey, self.on_activation_hotkey)
+            if self._remove_hotkey:
+                self._remove_hotkey()
+            self._remove_hotkey = remove_hotkey
+            self._hotkey = hotkey
             logger.info(f"Keyboard shortcut set: {hotkey}")
             
             # Add escape key to hide interface quickly
-            keyboard.add_hotkey("escape", self.hide_interface)
-            logger.info("ESC key set to hide interface")
+            if not self._remove_escape:
+                self._remove_escape = keyboard.add_hotkey("escape", self.hide_interface)
+                logger.info("ESC key set to hide interface")
             
             return True
             
@@ -1275,33 +1356,28 @@ class HAAssistApp:
     
     def cleanup(self):
         """Clean up resources properly."""
-        # Prevent duplicate cleanup
-        if hasattr(self, '_cleanup_done') and self._cleanup_done:
-            logger.debug("Cleanup already performed, skipping")
-            return
-            
+        with self._settings_lock:
+            if self._cleanup_done:
+                return
+            self._cleanup_done = True
+            self.is_running = False
+            settings, self.settings_window = self.settings_window, None
+
         logger.info("Cleaning up resources...")
-        self._cleanup_done = True
-        self.is_running = False
-
-        # Close settings window if open
-        if self.settings_window:
+        if settings:
             try:
-                closed = False
-                try:
-                    closed = self.settings_window.close(timeout=2.0)
-                except TypeError:
-                    # Backward compatibility for legacy close() signatures.
-                    self.settings_window.close()
-                    closed = True
-
-                if closed:
+                if settings.close(timeout=3.0):
                     logger.info("Settings window closed")
                 else:
                     logger.warning("Settings window close request timed out")
-            except Exception as e:
-                logger.debug(f"Error closing settings window: {e}")
-            self.settings_window = None
+            except Exception:
+                logger.exception("Error closing settings window")
+        for remove in (self._remove_hotkey, self._remove_escape):
+            if remove:
+                try:
+                    remove()
+                except Exception:
+                    logger.exception("Error removing keyboard shortcut")
         # Stop wake word detection first
         self.stop_wake_word_detection()
 

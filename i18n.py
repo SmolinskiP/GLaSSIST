@@ -3,7 +3,7 @@ Minimal i18n for GLaSSIST Desktop.
 
 Translations live in locales/<code>.json as {"English text": "translated text"}.
 The language is chosen with HA_LANGUAGE in .env (e.g. "pl", "pt_BR"); "en" or an unknown
-code leaves every text untouched. Changes apply after restarting GLaSSIST.
+code leaves every text untouched. New controls use the language selected on save.
 
 Instead of touching every UI call, patch_flet() wraps the Flet controls so the
 user-visible text arguments are translated when the control is built (and when

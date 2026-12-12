@@ -96,6 +96,14 @@ class VoiceActivityDetector:
             logger.exception(f"Error processing audio: {str(e)}")
             return True, False
     
+    def reload_settings(self):
+        """Apply sensitivity between recordings without changing the open stream's format."""
+        mode = utils.get_env("HA_VAD_MODE", 3, int)
+        if mode != self.vad_mode and 0 <= mode <= 3:
+            self.vad.set_mode(mode)
+            self.vad_mode = mode
+        self.silence_threshold_sec = utils.get_env("HA_SILENCE_THRESHOLD_SEC", 0.8, float)
+
     def reset(self):
         """Reset detector state."""
         self.is_speech_active = False

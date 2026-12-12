@@ -27,8 +27,7 @@ i18n.init_from_env()
 i18n.patch_flet(ft)
 
 # Written only when set, so an emptied field must not bring back the old value.
-_OPTIONAL_ENV_KEYS = {'HA_PIPELINE_ID', 'HA_TIMER_SOUND',
-                      'HA_ROOMS_ENABLED', 'HA_ROOMS', 'HA_ROOMS_CONFIG'}
+_OPTIONAL_ENV_KEYS = {'HA_ROOMS_ENABLED', 'HA_ROOMS', 'HA_ROOMS_CONFIG'}
 
 def _preserved_env_lines(env_path, env_content):
     """Keep entries the dialog does not manage, e.g. ones added by hand."""
@@ -53,8 +52,13 @@ def _preserved_env_lines(env_path, env_content):
 
 
 class FletSettingsApp:
-    def __init__(self, animation_server=None):
+    def __init__(self, animation_server=None, on_saved=None):
         self.animation_server = animation_server
+        self.on_saved = on_saved
+        self._thread = None
+        self._loop = None
+        self._closing = threading.Event()
+        self._web_fallback = False
         self.pipelines_data = []
         self.test_client = None
         self.mic_mapping = {}
@@ -62,6 +66,12 @@ class FletSettingsApp:
         
     async def main(self, page: ft.Page):
         """Main Flet application entry point"""
+        self.page = page
+        self._loop = asyncio.get_running_loop()
+        if self._closing.is_set():
+            self._destroy_window()
+            return
+
         page.title = i18n.t("GLaSSIST Settings")
         page.theme_mode = ft.ThemeMode.SYSTEM
         page.window_width = 1400
@@ -99,23 +109,11 @@ class FletSettingsApp:
         except:
             pass
         
-        # Handle window closing properly
-        def on_window_event(e):
-            if e.data == "close":
-                logger.info("Settings window closing...")
-                try:
-                    # Cleanup and close
-                    page.window_destroy()
-                except:
-                    pass
-        
-        page.on_window_event = on_window_event
-        
         # Handle keyboard shortcuts
         def on_keyboard(e):
             if e.key == "Escape":
                 logger.info("Escape pressed - closing settings")
-                page.window_close()
+                page.window.close()
         
         page.on_keyboard_event = on_keyboard
         
@@ -123,8 +121,12 @@ class FletSettingsApp:
         current_settings = self._load_current_settings()
         
         # Create main layout
-        self.page = page
         await self._create_ui(current_settings)
+
+    async def _run_worker(self, work, timeout):
+        """Keep Flet responsive to close requests while waiting on devices or HA."""
+        future = asyncio.get_running_loop().run_in_executor(self.page.executor, work)
+        return await asyncio.wait_for(future, timeout)
         
     def _load_current_settings(self):
         """Load current settings from environment"""
@@ -406,21 +408,17 @@ class FletSettingsApp:
         )
         
         # Pipeline dropdown  
+        pipeline_id = current_settings['HA_PIPELINE_ID']
+        options = [ft.dropdown.Option(key="", text="(default)")]
+        if pipeline_id:
+            options.append(ft.dropdown.Option(key=pipeline_id, text=pipeline_id))
         self.pipeline_dropdown = ft.Dropdown(
             label="Assist Pipeline",
             helper_text="Test connection first to load available pipelines",
-            options=[ft.dropdown.Option("(default)", "")],
-            value="",
+            options=options,
+            value=pipeline_id,
             expand=True
         )
-        
-        # Set current pipeline
-        current_pipeline = current_settings.get('HA_PIPELINE_ID', '')
-        if current_pipeline:
-            self.pipeline_dropdown.options.append(
-                ft.dropdown.Option(f"Current: {current_pipeline}", current_pipeline)
-            )
-            self.pipeline_dropdown.value = current_pipeline
         
         return ft.Container(
             content=ft.Column([
@@ -1148,7 +1146,6 @@ class FletSettingsApp:
             value=current_settings['HA_ANIMATION_THEME'],
             options=[ft.dropdown.Option(key=key, text=label)
                      for key, label in utils.ANIMATION_THEMES.items()],
-            helper_text="Restart GLaSSIST to apply the animation theme.",
         )
         self.animation_size_value = ft.Text(
             f"{current_settings['HA_ANIMATION_SIZE']}%", width=48, text_align=ft.TextAlign.RIGHT,
@@ -1179,12 +1176,11 @@ class FletSettingsApp:
             active_color=ft.Colors.BLUE_600
         )
         
-        # Interface language (applies after restarting GLaSSIST)
+        # Interface language
         self.language_dropdown = ft.Dropdown(
             label="Language",
             value=current_settings['HA_LANGUAGE'],
             options=[ft.dropdown.Option(key=code, text=name) for code, name in i18n.LANGUAGES.items()],
-            helper_text="Interface language. Restart GLaSSIST to apply.",
             expand=True
         )
 
@@ -1591,11 +1587,7 @@ class FletSettingsApp:
                 except Exception as ex:
                     return False, str(ex), []
             
-            # Run in thread
-            import concurrent.futures
-            with concurrent.futures.ThreadPoolExecutor() as executor:
-                future = executor.submit(test_connection)
-                success, message, pipelines = future.result(timeout=30)
+            success, message, pipelines = await self._run_worker(test_connection, 30)
             
             if success:
                 self.connection_status.value = f"✅ {message}"
@@ -1616,7 +1608,7 @@ class FletSettingsApp:
                 if self.animation_server:
                     self.animation_server.show_error(f"Connection failed", duration=5.0)
                 
-        except concurrent.futures.TimeoutError:
+        except asyncio.TimeoutError:
             self.connection_status.value = "❌ Connection timeout (30s)"
             self.connection_status.color = ft.Colors.RED_600
         except Exception as ex:
@@ -1648,7 +1640,7 @@ class FletSettingsApp:
         self.pipeline_dropdown.options = options
         
         # Set current value if it exists
-        current_pipeline_id = utils.get_env('HA_PIPELINE_ID', '')
+        current_pipeline_id = self.pipeline_dropdown.value
         if current_pipeline_id:
             # Find matching option
             for option in options:
@@ -1658,7 +1650,7 @@ class FletSettingsApp:
             else:
                 # Current pipeline not found, add it
                 self.pipeline_dropdown.options.append(
-                    ft.dropdown.Option(f"⚠️ Unknown: {current_pipeline_id}", current_pipeline_id)
+                    ft.dropdown.Option(key=current_pipeline_id, text=f"⚠️ Unknown: {current_pipeline_id}")
                 )
                 self.pipeline_dropdown.value = current_pipeline_id
         
@@ -1675,11 +1667,7 @@ class FletSettingsApp:
                 temp_audio.close_audio()
                 return mics
             
-            # Run in thread
-            import concurrent.futures
-            with concurrent.futures.ThreadPoolExecutor() as executor:
-                future = executor.submit(get_mics)
-                microphones = future.result(timeout=10)
+            microphones = await self._run_worker(get_mics, 10)
             
             options = [ft.dropdown.Option(text="(automatic)", key=-1)]
             self.mic_mapping = {"(automatic)": -1}
@@ -1733,13 +1721,7 @@ class FletSettingsApp:
     async def _refresh_output_devices_async(self):
         """Refresh output device list"""
         try:
-            def get_outputs():
-                return utils.get_available_output_devices()
-            
-            import concurrent.futures
-            with concurrent.futures.ThreadPoolExecutor() as executor:
-                future = executor.submit(get_outputs)
-                output_devices = future.result(timeout=10)
+            output_devices = await self._run_worker(utils.get_available_output_devices, 10)
             
             options = [ft.dropdown.Option(text="(automatic)", key=-1)]
             self.output_device_mapping = {"(automatic)": -1}
@@ -1919,11 +1901,7 @@ class FletSettingsApp:
                     loop.run_until_complete(test_client.close())
                     loop.close()
             
-            # Run in thread
-            import concurrent.futures
-            with concurrent.futures.ThreadPoolExecutor() as executor:
-                future = executor.submit(get_media_players)
-                success, media_players = future.result(timeout=15)
+            success, media_players = await self._run_worker(get_media_players, 15)
             
             self.available_players_column.controls.clear()
             
@@ -2063,10 +2041,7 @@ class FletSettingsApp:
                 finally:
                     loop.close()
             
-            import concurrent.futures
-            with concurrent.futures.ThreadPoolExecutor() as executor:
-                future = executor.submit(load_pipelines)
-                success, pipelines = future.result(timeout=10)
+            success, pipelines = await self._run_worker(load_pipelines, 10)
             
             if success and pipelines:
                 self.pipelines_data = pipelines
@@ -2104,11 +2079,7 @@ class FletSettingsApp:
                 openwakeword.utils.download_models()
                 return True
             
-            # Run in thread
-            import concurrent.futures
-            with concurrent.futures.ThreadPoolExecutor() as executor:
-                future = executor.submit(download)
-                success = future.result(timeout=120)  # 2 minute timeout
+            success = await self._run_worker(download, 120)
             
             progress_dialog.open = False
             self.page.update()
@@ -2124,7 +2095,7 @@ class FletSettingsApp:
                 # Refresh models list after download
                 await self._refresh_wake_word_models()
             
-        except concurrent.futures.TimeoutError:
+        except asyncio.TimeoutError:
             progress_dialog.open = False
             self.page.update()
             await self._show_dialog("Error", "Download timeout. Please try again.")
@@ -2229,7 +2200,7 @@ class FletSettingsApp:
             dialog.content = ft.Column([
                 ft.Text("✅ Test completed!", color=ft.Colors.GREEN_600, 
                        weight=ft.FontWeight.BOLD, size=16),
-                ft.Text("For real wake word testing, save your settings and restart GLaSSIST.", 
+                ft.Text("For real wake word testing, save your settings and say your wake word.", 
                        size=14, color=ft.Colors.BLUE_600),
                 ft.Container(height=10),
                 ft.Text("💡 Tip: Adjust thresholds if you get too many false positives or missed detections.",
@@ -2264,14 +2235,13 @@ class FletSettingsApp:
                 await self._show_dialog("Validation Error", "Access token is required!")
                 return
             
-            # Validate wake word settings if enabled
+            # Keep the selected models when saving with detection switched off.
+            selected_models = []
+            for control in self.selected_models_column.controls:
+                if (hasattr(control, 'content') and hasattr(control.content, 'controls') and
+                    len(control.content.controls) > 1 and hasattr(control.content.controls[1], 'value')):
+                    selected_models.append(control.content.controls[1].value)
             if self.wake_word_enabled.value:
-                selected_models = []
-                for control in self.selected_models_column.controls:
-                    if (hasattr(control, 'content') and hasattr(control.content, 'controls') and
-                        len(control.content.controls) > 1 and hasattr(control.content.controls[1], 'value')):
-                        selected_models.append(control.content.controls[1].value)
-                
                 if not selected_models:
                     await self._show_dialog("Validation Error", "Select at least one wake word model when wake word detection is enabled!")
                     return
@@ -2282,7 +2252,7 @@ class FletSettingsApp:
                     await self._show_dialog("Validation Error", 
                         "openWakeWord not installed!\n\nInstall with: pip install openwakeword\nor disable wake word detection.")
                     return
-            else:
+            elif not selected_models:
                 selected_models = ['alexa']  # Default fallback
             
             # Validate animation port
@@ -2380,11 +2350,22 @@ class FletSettingsApp:
             result = self._save_env_file(new_settings)
             
             if result['success']:
-                await self._show_dialog("Settings Saved", 
-                    f"{result['message']}\n\nRestart GLaSSIST to apply changes.",
-                    on_close=lambda: self.page.window.close())
+                message = result['message']
+                if self.on_saved:
+                    try:
+                        pending = self.on_saved()
+                        i18n.patch_flet(ft)
+                        if pending:
+                            groups = "\n".join(f"• {i18n.t(group)}" for group in pending)
+                            message = i18n.t("Restart GLaSSIST to apply changes in these areas.") + "\n" + groups
+                        else:
+                            message = i18n.t("Settings saved. No restart needed.")
+                    except Exception:
+                        logger.exception("Settings saved but could not be applied")
+                        message = i18n.t("Settings saved. Restart GLaSSIST to finish applying them.")
+                await self._show_dialog("Settings Saved", message, on_close=self.page.window.close)
                 
-                if self.animation_server:
+                if self.animation_server and self.animation_server.current_state == "hidden":
                     self.animation_server.show_success("Settings saved", duration=3.0)
             else:
                 await self._show_dialog("Save Error", result['message'])
@@ -2416,8 +2397,8 @@ class FletSettingsApp:
                         env_content += f"{key}={value}\n"
             env_content += f"HA_HOST={settings['HA_HOST']}\n"
             env_content += f"HA_TOKEN={settings['HA_TOKEN']}\n"
-            if settings['HA_PIPELINE_ID']:
-                env_content += f"HA_PIPELINE_ID={settings['HA_PIPELINE_ID']}\n"
+            # Explicit blanks mask old values loaded by dotenv at startup.
+            env_content += f"HA_PIPELINE_ID={settings['HA_PIPELINE_ID']}\n"
             env_content += f"\n# === ESPHOME SATELLITE MODE ===\n"
             env_content += f"DEVICE_NAME={settings['DEVICE_NAME']}\n"
             env_content += f"ESPHOME_PORT={settings['ESPHOME_PORT']}\n"
@@ -2456,8 +2437,7 @@ class FletSettingsApp:
             env_content += f"HA_SOUND_ACTIVATION={settings['HA_SOUND_ACTIVATION']}\n"
             env_content += f"HA_SOUND_DEACTIVATION={settings['HA_SOUND_DEACTIVATION']}\n"
             env_content += f"HA_SOUND_PROCESSING={settings['HA_SOUND_PROCESSING']}\n"
-            if settings.get('HA_TIMER_SOUND'):
-                env_content += f"HA_TIMER_SOUND={settings['HA_TIMER_SOUND']}\n"
+            env_content += f"HA_TIMER_SOUND={settings.get('HA_TIMER_SOUND', '')}\n"
             env_content += f"HA_CONTINUE_ON_QUESTION={settings['HA_CONTINUE_ON_QUESTION']}\n"
             env_content += f"HA_CONVERSATION_TIMEOUT={settings['HA_CONVERSATION_TIMEOUT']}\n"
 
@@ -2577,27 +2557,60 @@ class FletSettingsApp:
             logger.error(f"Could not copy timer sound: {e}")
             return path
 
-    def close(self, timeout=3.0):
-        """Close the settings window (called by main app on shutdown)."""
+    def is_alive(self):
+        return self._thread is not None and self._thread.is_alive()
+
+    def bring_to_front(self):
+        """Raise the open window. False when there is no desktop window to raise."""
+        if self._web_fallback:
+            return False
+        if self._loop is not None:
+            try:
+                self._loop.call_soon_threadsafe(self._to_front)
+            except RuntimeError:
+                return False
+        return True
+
+    def _to_front(self):
         try:
-            if hasattr(self, 'page') and self.page:
-                self.page.window_close()
+            self.page.window.minimized = False
+            self.page.window.to_front()
+            self.page.update()
         except Exception:
-            pass
-        # Wait for the Flet thread/subprocess to actually exit
-        thread = getattr(self, '_thread', None)
-        if thread and thread.is_alive():
-            thread.join(timeout=timeout)
+            logger.exception("Could not bring the settings window to front")
+
+    def _destroy_window(self):
+        try:
+            self.page.window.destroy()
+        except Exception:
+            logger.exception("Could not close the settings window")
+
+    def close(self, timeout=3.0):
+        """Destroy the desktop view before the main process exits."""
+        self._closing.set()
+        if not self.is_alive():
+            return True
+        # If startup hasn't reached main() yet, it will see _closing there.
+        if self._loop is not None:
+            try:
+                self._loop.call_soon_threadsafe(self._destroy_window)
+            except RuntimeError:
+                pass  # The Flet loop already closed.
+        if self._thread is not threading.current_thread():
+            self._thread.join(timeout=timeout)
+        return not self.is_alive()
 
 
-def show_flet_settings(animation_server=None):
+def show_flet_settings(animation_server=None, on_saved=None):
     """Show Flet-based settings dialog - main entry point"""
     try:
-        app = FletSettingsApp(animation_server)
+        app = FletSettingsApp(animation_server, on_saved)
         # Use threading to avoid signal issues when called from tray menu
         import threading
         
         def run_flet():
+            if app._closing.is_set():
+                return
             try:
                 # Set UTF-8 encoding for Cyrillic support
                 import sys
@@ -2653,6 +2666,8 @@ def show_flet_settings(animation_server=None):
                     )
                     logger.info("Flet app started successfully")
                 except Exception as flet_error:
+                    if app._closing.is_set():
+                        return
                     logger.error(f"Flet app failed to start: {flet_error}")
                     logger.error(f"Error type: {type(flet_error).__name__}")
                     import traceback
@@ -2661,6 +2676,7 @@ def show_flet_settings(animation_server=None):
                     # Try alternative method - web view
                     try:
                         logger.info("Trying web view fallback...")
+                        app._web_fallback = True
                         ft.app(target=app.main, view=ft.WEB_BROWSER)
                         logger.info("Web view fallback successful")
                     except Exception as web_error:
@@ -2685,8 +2701,8 @@ def show_flet_settings(animation_server=None):
         
         # Run in separate daemon thread so it dies with main app
         thread = threading.Thread(target=run_flet, daemon=True)
-        thread.start()
         app._thread = thread
+        thread.start()
 
         logger.info("Flet settings started in daemon thread")
         return app

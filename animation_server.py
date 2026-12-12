@@ -43,13 +43,29 @@ class AnimationServer:
         
         try:
             self.loop.run_until_complete(self._start_websocket_server())
-            self.started.set()
+            self.loop.call_soon(self.started.set)
             logger.info(f"Animation server running at ws://{self.host}:{self.port}")
             self.loop.run_forever()
         except Exception as e:
             logger.exception(f"Animation server error: {e}")
         finally:
-            self.loop.close()
+            try:
+                if self.server:
+                    self.loop.run_until_complete(self._close_server())
+            finally:
+                self.loop.close()
+
+    async def _close_server(self):
+        """Close sockets and drain callbacks on the thread that owns the loop."""
+        self.server.close()
+        try:
+            await asyncio.wait_for(self.server.wait_closed(), timeout=2)
+        except asyncio.TimeoutError:
+            logger.warning("Animation clients did not disconnect in time")
+        pending = asyncio.all_tasks() - {asyncio.current_task()}
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
     
     async def _start_websocket_server(self):
         self.server = await websockets.serve(
@@ -276,16 +292,6 @@ class AnimationServer:
                 if self.loop.is_running():
                     self.loop.call_soon_threadsafe(self.loop.stop)
                 
-                # Cancel any pending tasks
-                try:
-                    pending = asyncio.all_tasks(self.loop)
-                    if pending:
-                        for task in pending:
-                            if not task.done():
-                                task.cancel()
-                except Exception as e:
-                    logger.error(f"Error cancelling animation server tasks: {e}")
-        
         except Exception as e:
             logger.error(f"Error stopping animation server loop: {e}")
         

@@ -3,6 +3,7 @@ import asyncio
 from contextlib import nullcontext
 import json
 import os
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
@@ -82,6 +83,7 @@ def test_windows_preview_configures_transparency_before_showing_the_window():
 @pytest.mark.parametrize('disk_failure', [False, True])
 def test_save_button_writes_rooms_or_reports_disk_error(tmp_path, disk_failure):
     app = make_app()
+    app.on_saved = Mock(return_value=['Rooms (beta)'])
     room = {'id': 'salon', 'name': 'Pokój', 'input_device': 1, 'output_device': 2, 'port': 6053}
     app.room_settings.add_room(room)
     text_fields = {
@@ -120,6 +122,7 @@ def test_save_button_writes_rooms_or_reports_disk_error(tmp_path, disk_failure):
             with patch('utils._read_from_env_file', side_effect=_read_from_env_file):
                 reopened = FletSettingsApp()._load_current_settings()
     if disk_failure:
+        app.on_saved.assert_not_called()
         assert not env.exists()
         dialog = app.page.open.call_args.args[0]
         assert dialog.title.value == 'Save Error'
@@ -142,6 +145,8 @@ def test_save_button_writes_rooms_or_reports_disk_error(tmp_path, disk_failure):
     assert values['HA_MIC_ON_DEMAND'] == 'true'
     dialog = app.page.open.call_args.args[0]
     assert dialog.title.value == 'Settings Saved'
+    app.on_saved.assert_called_once_with()
+    assert 'Restart' in dialog.content.value and 'Rooms (beta)' in dialog.content.value
 
 
 def test_esphome_controls_follow_mode_and_parent_switches():
@@ -211,3 +216,59 @@ def test_save_keeps_entries_the_dialog_does_not_manage(tmp_path):
     # Keys the dialog writes itself are not duplicated or resurrected.
     assert content.count('HA_HOTKEY=') == 1 and 'HA_HOTKEY=ctrl+shift+g' in content
     assert 'old-pipeline' not in content
+    with patch('utils.platform_utils.get_env_file_path', return_value=env), \
+         patch('utils._read_from_env_file', side_effect=_read_from_env_file), \
+         patch.dict(os.environ, {'HA_PIPELINE_ID': 'old-pipeline', 'HA_TIMER_SOUND': 'old.wav'}):
+        import utils
+        assert utils.get_env('HA_PIPELINE_ID') == utils.get_env('HA_TIMER_SOUND') == ''
+
+
+def test_close_while_settings_start():
+    app = FletSettingsApp()
+    app._create_ui = AsyncMock()
+    page = Mock(spec=ft.Page)
+    assert app.close()
+    asyncio.run(app.main(page))
+    page.window.destroy.assert_called_once_with()
+    app._create_ui.assert_not_awaited()
+
+
+def test_close_during_background_work():
+    app = FletSettingsApp()
+    page = Mock(spec=ft.Page, executor=None)
+    waiting = threading.Event()
+    release = threading.Event()
+    destroyed = threading.Event()
+
+    def work():
+        waiting.set()
+        release.wait(5)
+
+    async def create_ui(_):
+        await app._run_worker(work, 6)
+
+    app._create_ui = create_ui
+    page.window.destroy.side_effect = destroyed.set
+    app._thread = threading.Thread(target=lambda: asyncio.run(app.main(page)))
+    app._thread.start()
+    try:
+        assert waiting.wait(2)
+        assert not app.close(timeout=0)
+        assert destroyed.wait(1)
+        assert page.window.destroy.call_count == 1
+    finally:
+        release.set()
+        app._thread.join(2)
+    assert app.close() and not app.is_alive()
+
+
+def test_pipeline_survives_slow_or_failed_discovery(monkeypatch):
+    monkeypatch.setenv('HA_PIPELINE_ID', 'existing')
+    app = make_app()
+    asyncio.run(app._create_connection_tab(app._load_current_settings()))
+    assert app.pipeline_dropdown.value == 'existing'
+    assert [option.key for option in app.pipeline_dropdown.options] == ['', 'existing']
+    app.pipeline_dropdown.value = ''
+    app.pipelines_data = [{'name': 'Sample', 'id': 'existing'}]
+    asyncio.run(app._update_pipeline_dropdown())
+    assert app.pipeline_dropdown.value == ''

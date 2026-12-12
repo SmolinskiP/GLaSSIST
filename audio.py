@@ -226,6 +226,7 @@ class AudioManager:
 
         logger.info("Starting recording with VAD detection")
 
+        self.vad.reload_settings()
         self.vad.reset()
         self._flush_input_buffer()
         
@@ -333,6 +334,7 @@ class AudioManager:
         logger.info(f"Starting conversation audio recording (timeout: {timeout}s)")
         
         # Reset VAD with custom threshold if provided
+        self.vad.reload_settings()
         original_threshold = self.vad.silence_threshold_sec
         if silence_threshold != original_threshold:
             self.vad.silence_threshold_sec = silence_threshold

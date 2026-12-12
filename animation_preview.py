@@ -1,6 +1,5 @@
 """Play a short overlay preview using an isolated local animation server."""
 
-import asyncio
 import os
 from pathlib import Path
 import platform
@@ -32,6 +31,7 @@ def configure_classic_size(window, theme, size):
             window.load_css(f"#canvas {{ transform: scale({size / 100}); }}")
 
         window.events.loaded += scale_canvas
+        return scale_canvas
 
 
 def _configure_windows_preview(window):
@@ -102,12 +102,7 @@ def play_animation_preview(theme, size):
         if errors:
             raise errors[0]
     finally:
-        try:
-            if server.server and server.loop.is_running():
-                server.loop.call_soon_threadsafe(server.server.close)
-                asyncio.run_coroutine_threadsafe(server.server.wait_closed(), server.loop).result(3)
-        finally:
-            server.stop()
+        server.stop()
 
 
 def _play_sequence(window, server, taskbar_title):

@@ -572,17 +572,26 @@ class TestAnimationServer:
         server.loop = Mock()
         server.loop.is_closed.return_value = False
         server.loop.is_running.return_value = True
-        pending_task = Mock()
-        pending_task.done.return_value = False
         server.thread = Mock()
         server.thread.is_alive.return_value = True
 
-        with patch('asyncio.all_tasks', return_value={pending_task}):
-            server.stop()
+        server.stop()
 
         server.loop.call_soon_threadsafe.assert_called_once_with(server.loop.stop)
-        pending_task.cancel.assert_called_once()
         server.thread.join.assert_called_once_with(timeout=3)
+
+    def test_shutdown_drains_server_loop(self):
+        server = animation_server.AnimationServer(host="127.0.0.1", port=0)
+        server.start()
+        try:
+            assert server.started.wait(timeout=3)
+            pending = asyncio.run_coroutine_threadsafe(asyncio.sleep(60), server.loop)
+        finally:
+            server.stop()
+        assert pending.cancelled()
+        assert not server.thread.is_alive()
+        assert server.loop.is_closed()
+        assert not server.server.is_serving()
 
     def test_stop_loop_not_running(self):
         """Test server stop with a loop that is not running."""

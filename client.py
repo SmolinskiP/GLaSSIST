@@ -16,7 +16,7 @@ class HomeAssistantClient:
         """Initialize Home Assistant client."""
         self.host = utils.get_env("HA_HOST", "localhost:8123")
         self.token = utils.get_env("HA_TOKEN")
-        self.pipeline_id = utils.get_env("HA_PIPELINE_ID")
+        self.pipeline_id = utils.get_env("HA_PIPELINE_ID") or None
         self.ai_agent_id = utils.get_env("HA_AI_AGENT_ID")
         self.sample_rate = utils.get_capture_sample_rate()
         
@@ -34,9 +34,23 @@ class HomeAssistantClient:
         self.conversation_manager = None
         self.volumes_managed = False  # Flag to track if we're managing volumes
         self.saved_volumes_for_restore = None  # Store volumes for restoration
+        self._next_connection = None
+
+    def reload_on_next_connect(self):
+        """Publish the complete connection as one value, leaving active requests alone."""
+        self._next_connection = (utils.get_env("HA_HOST", "localhost:8123"),
+                                 utils.get_env("HA_TOKEN"), utils.get_env("HA_PIPELINE_ID") or None)
         
     async def connect(self):
         """Establish WebSocket connection with Home Assistant."""
+        connection, self._next_connection = self._next_connection, None
+        if connection and connection != (self.host, self.token, self.pipeline_id):
+            self.host, self.token, self.pipeline_id = connection
+            self._last_conversation_id = None
+            self._last_conversation_ts = 0
+            self.available_pipelines = []
+            self.preferred_pipeline_id = None
+
         if self.host.startswith(('localhost', '127.0.0.1', '192.168.', '10.', '172.')):
             protocol = "ws"
         else:

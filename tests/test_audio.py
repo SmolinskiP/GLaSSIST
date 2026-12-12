@@ -7,6 +7,20 @@ from unittest.mock import Mock, AsyncMock, patch
 import audio
 
 
+def test_reload_vad_keeps_open_stream_format(monkeypatch):
+    monkeypatch.setenv('HA_SAMPLE_RATE', '16000')
+    monkeypatch.setenv('HA_FRAME_DURATION_MS', '30')
+    monkeypatch.setenv('HA_VAD_MODE', '3')
+    detector = audio.VoiceActivityDetector()
+    monkeypatch.setenv('HA_SAMPLE_RATE', '32000')
+    monkeypatch.setenv('HA_FRAME_DURATION_MS', '20')
+    monkeypatch.setenv('HA_VAD_MODE', '1')
+    monkeypatch.setenv('HA_SILENCE_THRESHOLD_SEC', '1.2')
+    detector.reload_settings()
+    assert (detector.vad_mode, detector.silence_threshold_sec) == (1, 1.2)
+    assert (detector.sample_rate, detector.chunk_size) == (16000, 480)
+
+
 class TestAudioManager:
     """Test cases for AudioManager class."""
 

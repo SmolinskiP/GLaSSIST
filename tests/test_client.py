@@ -80,6 +80,38 @@ class TestHomeAssistantClient:
             assert sent_message["type"] == "auth"
             assert sent_message["access_token"] == ha_client.token
 
+    async def test_reload_waits_for_next_connection_and_forgets_old_context(self, monkeypatch):
+        ha = client.HomeAssistantClient()
+        ha._last_conversation_id = 'old'
+        ha.pipeline_id = 'old-pipeline'
+        monkeypatch.setenv('HA_HOST', 'localhost:8123')
+        monkeypatch.setenv('HA_TOKEN', 'changed')
+        monkeypatch.setenv('HA_PIPELINE_ID', '')
+        ha.reload_on_next_connect()
+        assert (ha.host, ha.token, ha.pipeline_id) == ('test-host:8123', 'test-token', 'old-pipeline')
+        ws = AsyncMock()
+        ws.recv.side_effect = ['{"type":"auth_required"}', '{"type":"auth_ok"}']
+        with patch('websockets.connect', AsyncMock(return_value=ws)) as connect, \
+             patch.object(ha, 'fetch_available_pipelines', AsyncMock()):
+            assert await ha.connect()
+        assert connect.call_args.args[0] == 'ws://localhost:8123/api/websocket'
+        assert json.loads(ws.send.call_args.args[0])['access_token'] == 'changed'
+        assert ha.pipeline_id is None and ha._last_conversation_id is None
+
+    async def test_reload_applies_once_and_keeps_context_after_invalid_pipeline(self, monkeypatch):
+        monkeypatch.setenv('HA_PIPELINE_ID', 'deleted')
+        ha = client.HomeAssistantClient()
+        ha.reload_on_next_connect()
+        ws = AsyncMock()
+        ws.recv.side_effect = ['{"type":"auth_required"}', '{"type":"auth_ok"}'] * 2
+        with patch('websockets.connect', AsyncMock(return_value=ws)), \
+             patch.object(ha, 'fetch_available_pipelines', AsyncMock()):
+            assert await ha.connect()
+            ha.pipeline_id = None  # start_assist_pipeline drops a pipeline HA doesn't have
+            ha._last_conversation_id = 'follow-up'
+            assert await ha.connect()
+        assert ha._last_conversation_id == 'follow-up'
+
     async def test_connect_timeout(self):
         """Test connection timeout."""
         ha_client = client.HomeAssistantClient()

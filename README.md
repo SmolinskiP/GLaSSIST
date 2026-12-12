@@ -121,8 +121,7 @@ effects, and media-player volume reduction are configured in Settings.
 
 Choose **Settings → Advanced → Animation theme** to select the classic ring or one of the
 70 bundled themes. **Animation size** sets the size relative to the selected theme. Use
-**Show animation** to preview both selections before saving. Save and restart GLaSSIST
-to apply the settings to voice interactions.
+**Show animation** to preview both selections before saving. Saving updates the running overlay.
 
 ![GLaSSIST animation themes](docs/themes.gif)
 
@@ -201,11 +200,23 @@ The complete set of supported settings and defaults is documented in [`.env.exam
 The application stores user configuration outside the installation directory for packaged builds;
 use the Settings UI unless you specifically need to edit the environment file.
 
+**Save Settings** applies the hotkey, wake-word detection threshold, interface language,
+overlay theme and size, and response text without restarting. Playback settings and media player
+volume changes take effect on the next use. WebSocket credentials and the Assist pipeline apply
+on the next connection. Voice activity sensitivity and silence detection update before recording.
+
+The confirmation lists any changes that still require restarting GLaSSIST, including switching
+connection modes, reconfiguring ESPHome devices or rooms, changing microphone capture settings
+or wake-word models, enabling or disabling animations, changing the animation port, and logging.
+Editing `.env` manually does not trigger a full reload.
+
 ### Languages
 
 The Settings window, tray menu and on-screen status messages can be translated. Pick the language in
-**Settings → Advanced → Interface & Performance → Language** (or set `HA_LANGUAGE=pl` / `HA_LANGUAGE=pt_BR` in the environment file)
-and restart GLaSSIST. English is the default and every text that has no translation stays in English.
+**Settings → Advanced → Interface & Performance → Language** and save. The tray menu updates
+immediately and the Settings window uses the new language when reopened. You can also set
+`HA_LANGUAGE=pl` or `HA_LANGUAGE=pt_BR` before startup. English is the default and every text
+that has no translation stays in English.
 
 To add a language, copy [`locales/pt_BR.json`](locales/pt_BR.json) to `locales/<code>.json`, translate the values
 (keep `{value}`, `{}` and `%s` placeholders), and add the code to `LANGUAGES` in [`i18n.py`](i18n.py).

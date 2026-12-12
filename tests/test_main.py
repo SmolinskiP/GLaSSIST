@@ -702,6 +702,82 @@ class TestHAAssistApp:
                     
                     mock_thread.assert_not_called()
     
+    def test_only_one_settings_window_and_no_reopen_during_shutdown(self):
+        with patch('main.WakeWordDetector'), patch('flet_settings.show_flet_settings') as show:
+            app = main.HAAssistApp()
+            app.open_settings()
+            app.open_settings()
+            app.cleanup()
+            app.open_settings()
+            show.assert_called_once_with(None, on_saved=app.reload_settings)
+            show.return_value.close.assert_called_once_with(timeout=3.0)
+
+    def test_open_settings_raises_the_open_window_or_replaces_a_browser_fallback(self):
+        with patch('main.WakeWordDetector'), patch('flet_settings.show_flet_settings') as show:
+            app = main.HAAssistApp()
+            app.open_settings()
+            show.return_value.bring_to_front.return_value = False
+            app.open_settings()
+            assert show.call_count == 2
+            show.return_value.bring_to_front.assert_called_once_with()
+
+    def test_reload_does_not_retry_a_hotkey_that_cannot_be_registered(self, monkeypatch):
+        monkeypatch.setitem(sys.modules, 'keyboard', None)
+        with patch('main.WakeWordDetector'), patch('main.i18n.init_from_env'):
+            app = main.HAAssistApp()
+            assert not app.setup_hotkey()
+            assert 'Activation Hotkey' not in app.reload_settings()
+            monkeypatch.setenv('HA_HOTKEY', 'ctrl+alt+j')
+            assert 'Activation Hotkey' in app.reload_settings()
+
+    def test_reload_applies_hotkey_threshold_and_response_but_preserves_pending_changes(self, monkeypatch):
+        keyboard = Mock()
+        keyboard.parse_hotkey_combinations.return_value = (((29, 42, 34),),)
+        old, new = Mock(), Mock()
+        keyboard.hook.side_effect = [old, new]
+        monkeypatch.setitem(sys.modules, 'keyboard', keyboard)
+        monkeypatch.setenv('HA_WAKE_WORD_ENABLED', 'true')
+        monkeypatch.setenv('HA_MICROPHONE_INDEX', '3')
+        monkeypatch.setenv('HA_HOTKEY', 'ctrl+shift+h')
+        with patch('main.WakeWordDetector'), patch('main.i18n.init_from_env'):
+            app = main.HAAssistApp()
+            app.ha_client = Mock()
+            app.conversation_manager = Mock()
+            assert app.setup_hotkey()
+            monkeypatch.setenv('HA_HOTKEY', 'ctrl+shift+g')
+            monkeypatch.setenv('HA_MICROPHONE_INDEX', '7')
+            monkeypatch.setenv('HA_RESPONSE_TEXT_ENABLED', 'false')
+            monkeypatch.setenv('HA_WAKE_WORD_THRESHOLD', '0.68')
+            assert app.reload_settings() == ['Microphone']
+            assert not app.response_text_enabled
+            app.wake_word_detector.update_threshold.assert_called_once_with(0.68)
+            app.wake_word_detector.stop_detection.assert_not_called()
+            assert app.reload_settings() == ['Microphone']
+            monkeypatch.setenv('HA_MICROPHONE_INDEX', '3')
+            assert app.reload_settings() == []
+            old.assert_called_once_with()
+            new.assert_not_called()
+            keyboard.add_hotkey.assert_called_once_with('escape', app.hide_interface)
+
+    def test_reload_overlay_uses_running_port_and_removes_classic_scaling(self, monkeypatch):
+        monkeypatch.setenv('HA_ANIMATION_THEME', 'classic')
+        monkeypatch.setenv('HA_ANIMATION_SIZE', '75')
+        with patch('main.WakeWordDetector'), patch('main.webview.create_window') as create:
+            app = main.HAAssistApp()
+            app.animation_server = Mock(port=4820)
+            assert app.setup_webview()
+            callback = app._scale_canvas
+            loaded = create.return_value.events.loaded
+            monkeypatch.setenv('ANIMATION_PORT', '9876')
+            monkeypatch.setenv('HA_ANIMATION_THEME', 'ember')
+            app._reload_overlay()
+            loaded.__isub__.assert_called_once_with(callback)
+            monkeypatch.setenv('HA_ANIMATION_SIZE', '65')
+            app._reload_overlay()
+            app._reload_overlay()
+            assert app.window.load_url.call_count == 2
+            assert app.window.load_url.call_args.args[0].endswith('ember.html?size=65#animation_port=4820&animation_size=65')
+
     def test_cleanup_success(self):
         """Test successful cleanup."""
         with patch.dict('os.environ', {
@@ -857,7 +933,7 @@ class TestMain:
             'HA_TOKEN': 'test_token'
         }):
             with patch('os.path.exists', return_value=True), \
-                 patch('builtins.open', mock_open(read_data='HA_HOST=localhost:8123\nHA_TOKEN=test_token')), \
+                 patch('main.open', mock_open(read_data='HA_HOST=localhost:8123\nHA_TOKEN=test_token')), \
                  patch('pyaudio.PyAudio') as mock_pyaudio:
                 
                 mock_audio = Mock()
@@ -949,7 +1025,7 @@ HA_SAMPLE_RATE=16000
 DEBUG=true"""
         
         with patch('os.path.exists', return_value=True), \
-             patch('builtins.open', mock_open(read_data=env_content)), \
+             patch('main.open', mock_open(read_data=env_content)), \
              patch('pyaudio.PyAudio') as mock_pyaudio:
             
             mock_audio = Mock()

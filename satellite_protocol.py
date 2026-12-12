@@ -196,7 +196,7 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
         self._on_tts_finished = on_tts_finished  # callback() — called when TTS done
         self._pipeline_id = pipeline_id
         self._feedback_enabled = feedback_enabled
-        # Read once: mic_needed is polled by the audio thread and get_env reads .env each time.
+        # Refresh per run, not on every mic_needed poll from the audio thread.
         self._continue_on_question = utils.get_env_bool("HA_CONTINUE_ON_QUESTION", False)
 
         # Pipeline state
@@ -495,6 +495,7 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
     # -------------------------------------------------------------------------
 
     def _start_pipeline_run(self) -> None:
+        self._continue_on_question = utils.get_env_bool("HA_CONTINUE_ON_QUESTION", False)
         request = VoiceAssistantRequest(start=True)
         # HA 2026.12+ applies these to the audio; left unset, the multiplier is 0 and STT hears silence (#75).
         request.audio_settings.volume_multiplier = 1.0
