@@ -1,8 +1,10 @@
-## 🎨 GLaSSIST 3.12.0 — 70 animation themes
+## 🎨 GLaSSIST 3.12.0 — Animation revolution
 
 ![GLaSSIST animation themes](https://raw.githubusercontent.com/SmolinskiP/GLaSSIST/main/docs/themes.gif)
 
 The overlay doesn't have to be the purple ring anymore. You can now pick from 70 themes, from a campfire and a thunderstorm to a black hole, a tarot card or a plasma globe. Every one of them reacts to your voice and shows all the states (listening, processing, responding, errors), plus the response text.
+
+Full honesty: these animations are AI slop. I'm terrible at frontend, so I let AI draw them. But in my opinion they came out awesome. My favorites are **Ember, HUD, Void, Pentagram, Vinyl, Pulsar, Swarm and Eye**, so start with those.
 
 **How to switch:** Settings → Advanced → Animation theme. Use the size slider (50–150%) to make it smaller or bigger. "Show animation" plays a short preview right away, without saving. Once you're happy, save and restart GLaSSIST.
 
