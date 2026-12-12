@@ -143,10 +143,15 @@ def _hide_from_taskbar_windows(window_title):
                     WS_EX_LAYERED = 0x00080000
                     WS_EX_TRANSPARENT = 0x00000020
 
+                    SW_HIDE = 0
+                    SW_SHOWNA = 8
+
+                    # The taskbar only drops the button when the window is shown again after the style change.
+                    ctypes.windll.user32.ShowWindow(hwnd, SW_HIDE)
                     current_style = ctypes.windll.user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
                     new_style = (current_style & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT
                     ctypes.windll.user32.SetWindowLongW(hwnd, GWL_EXSTYLE, new_style)
-                    
+
                     SWP_FRAMECHANGED = 0x0020
                     SWP_NOMOVE = 0x0002
                     SWP_NOSIZE = 0x0001
@@ -157,7 +162,8 @@ def _hide_from_taskbar_windows(window_title):
                         window_width, window_height,
                         SWP_FRAMECHANGED | SWP_NOZORDER
                     )
-                    
+                    ctypes.windll.user32.ShowWindow(hwnd, SW_SHOWNA)
+
                     logger.info(f"Window hidden from taskbar: '{window_text.value}'")
             
             return True

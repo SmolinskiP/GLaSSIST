@@ -907,10 +907,10 @@ class HAAssistApp:
             success = hide_window_from_taskbar("GLaSSIST")
             if success:
                 logger.info("Window successfully hidden from taskbar")
-            else:
-                logger.warning("Failed to hide window from taskbar")
+            return success
         except Exception as e:
             logger.exception(f"Error hiding window from taskbar: {e}")
+            return False
 
     def trigger_voice_command(self, icon=None, item=None):
         """Trigger from tray menu."""
@@ -1227,13 +1227,18 @@ class HAAssistApp:
 
             def on_window_loaded():
                 import time
-                time.sleep(2)
                 logger.info("Attempting to hide window from taskbar...")
 
                 old_level = logger.level
                 logger.setLevel(10)
 
-                self.hide_from_taskbar()
+                # On slower PCs the window can take longer than a couple of seconds to appear (#75).
+                for _ in range(20):
+                    time.sleep(1)
+                    if self.hide_from_taskbar():
+                        break
+                else:
+                    logger.warning("Failed to hide window from taskbar")
                 logger.setLevel(old_level)
 
                 # Open settings automatically if --settings flag was passed
