@@ -1,14 +1,16 @@
 ## 🎨 GLaSSIST 3.12.0 — 70 animation themes
 
-### ✨ New features
+![GLaSSIST animation themes](https://raw.githubusercontent.com/SmolinskiP/GLaSSIST/main/docs/themes.gif)
 
-- **70 animation themes.** Pick one in Settings → Advanced → Animation theme, or keep the classic ring. Every theme reacts to your voice and shows the same states as the classic ring (listening, processing, responding, errors). It also shows the response text. A few of them: Ember, Campfire, Black Hole, Aurora, Jellyfish, Thunderstorm, Radar, Plasma Globe, Tarot Card, Eclipse and Nebula.
-- **Animation size.** A slider sets the size from 50% to 150% of the theme's standard size.
-- **Show animation.** Previews the selected theme and size right in Settings, before you save. Save and restart GLaSSIST to use the new theme in conversations.
+The overlay doesn't have to be the purple ring anymore. You can now pick from 70 themes, from a campfire and a thunderstorm to a black hole, a tarot card or a plasma globe. Every one of them reacts to your voice and shows all the states (listening, processing, responding, errors), plus the response text.
+
+**How to switch:** Settings → Advanced → Animation theme. Use the size slider (50–150%) to make it smaller or bigger. "Show animation" plays a short preview right away, without saving. Once you're happy, save and restart GLaSSIST.
+
+The classic ring stays the default, so nothing changes until you pick something else.
 
 ### 🐛 Bug fixes
 
-- **The overlay window no longer stays in the taskbar on slower PCs** ([#75](https://github.com/SmolinskiP/GLaSSIST/issues/75)). GLaSSIST used to try to hide it from the taskbar only once, 2 seconds after start. If the window wasn't ready by then, it stayed in the taskbar. It now keeps trying for up to 20 seconds. Thanks to @danionescu17 for the analysis.
+- **The overlay no longer stays in the taskbar on slower PCs** ([#75](https://github.com/SmolinskiP/GLaSSIST/issues/75)). GLaSSIST tried to hide it only once, 2 seconds after start, so if the window took longer to show up, it stayed in the taskbar. Now it keeps trying for up to 20 seconds. Thanks @danionescu17 for figuring this out.
 
 ## 🩹 GLaSSIST 3.11.1 — ESPHome mode works again with Home Assistant 2026.12
 

@@ -124,6 +124,8 @@ Choose **Settings → Advanced → Animation theme** to select the classic ring 
 **Show animation** to preview both selections before saving. Save and restart GLaSSIST
 to apply the settings to voice interactions.
 
+![GLaSSIST animation themes](docs/themes.gif)
+
 ### Wake-word models
 
 GLaSSIST bundles more than 100 models from the
