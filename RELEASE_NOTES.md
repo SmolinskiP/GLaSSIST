@@ -1,3 +1,16 @@
+## 🖼️ GLaSSIST 3.13.0 — On your wallpaper, and no more restarts
+
+### ✨ New features
+
+- **The animation can live on your desktop wallpaper.** [Hestia](https://github.com/SmolinskiP/hestia), my Home Assistant wallpaper for Wallpaper Engine, can now show the GLaSSIST animation full screen while you talk, with the reply as text underneath, in the style of the wallpaper's theme. It uses whichever of the 70 themes you picked and switches when you pick another one. New option **Settings → Advanced → Animation output**: GLaSSIST window, wallpaper, both, or none. It's off by default, so nothing changes unless you turn it on. Setup on the Hestia side: [Hestia README](https://github.com/SmolinskiP/hestia#glassist).
+- **Most settings apply right after saving.** The hotkey, wake word threshold, language, animation theme and size, and response text change immediately. Playback, sounds, media player ducking, VAD and conversation options apply from the next conversation, and the HA address, token and pipeline on the next connection. The confirmation lists only what still needs a restart.
+- The settings window stays responsive while it talks to Home Assistant or audio devices, and clicking **Settings** again brings the open window to the front instead of doing nothing.
+
+### 🐛 Bug fixes
+
+- **Bundled and local wake word models work together.** Picking a bundled model next to your own file (for example `hey_jarvis,Scarlett`) silently loaded only the local one. Now both load.
+- **Announcements no longer hijack your next command.** A prompt sent with `wait_for_response: false` still kept its context, so the next thing you said went to the agent as an answer to that announcement.
+
 ## 🎨 GLaSSIST 3.12.0 — Animation revolution
 
 ![GLaSSIST animation themes](https://raw.githubusercontent.com/SmolinskiP/GLaSSIST/main/docs/themes.gif)
