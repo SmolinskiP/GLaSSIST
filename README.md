@@ -123,6 +123,11 @@ Choose **Settings → Advanced → Animation theme** to select the classic ring 
 70 bundled themes. **Animation size** sets the size relative to the selected theme. Use
 **Show animation** to preview both selections before saving. Saving updates the running overlay.
 
+**Animation output** in the same tab decides where the animation shows: in the GLaSSIST window,
+on your desktop wallpaper, on both, or nowhere. The wallpaper option works with
+[Hestia](https://github.com/SmolinskiP/hestia), a Home Assistant wallpaper for Wallpaper Engine,
+which shows the animation full screen with the reply as text. Changing the output needs a restart.
+
 ![GLaSSIST animation themes](docs/themes.gif)
 
 ### Wake-word models

@@ -62,11 +62,13 @@ def test_windows_preview_configures_transparency_before_showing_the_window():
 
     def create_window(title, url, **options):
         assert os.environ["WEBVIEW2_DEFAULT_BACKGROUND_COLOR"] == "00000000"
+        assert os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] == "--existing-flag"
         assert options["transparent"] is True
         assert url.endswith("ember.html#animation_port=12345&animation_size=65")
         return window
 
-    with patch.dict(os.environ, {"WEBVIEW2_DEFAULT_BACKGROUND_COLOR": "FF000000"}), \
+    with patch.dict(os.environ, {"WEBVIEW2_DEFAULT_BACKGROUND_COLOR": "FF000000",
+                                 "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": "--existing-flag"}), \
          patch("animation_preview.platform.system", return_value="Windows"), \
          patch("animation_preview.AnimationServer", return_value=server), \
          patch("animation_preview.webview.create_window", side_effect=create_window), \
@@ -74,14 +76,22 @@ def test_windows_preview_configures_transparency_before_showing_the_window():
          patch("animation_preview.webview.start", side_effect=lambda callback, **_: callback()) as start:
         animation_preview.play_animation_preview("ember", 65)
 
-    before_show.__iadd__.assert_called_once_with(animation_preview._configure_windows_preview)
+    before_show.__iadd__.assert_called_once_with(animation_preview.configure_windows_overlay)
     assert start.call_args.kwargs["gui"] == "edgechromium"
     play.assert_called_once_with(window, server, None)
     server.stop.assert_called_once()
 
 
 @pytest.mark.parametrize('disk_failure', [False, True])
-def test_save_button_writes_rooms_or_reports_disk_error(tmp_path, disk_failure):
+@pytest.mark.parametrize(('output', 'window_enabled', 'wallpaper_enabled'), [
+    ('none', 'false', 'false'),
+    ('window', 'true', 'false'),
+    ('wallpaper', 'false', 'true'),
+    ('both', 'true', 'true'),
+])
+def test_save_button_writes_rooms_or_reports_disk_error(
+    tmp_path, disk_failure, output, window_enabled, wallpaper_enabled,
+):
     app = make_app()
     app.on_saved = Mock(return_value=['Rooms (beta)'])
     room = {'id': 'salon', 'name': 'Pokój', 'input_device': 1, 'output_device': 2, 'port': 6053}
@@ -96,11 +106,12 @@ def test_save_button_writes_rooms_or_reports_disk_error(tmp_path, disk_failure):
         'frame_duration_dropdown': '30', 'media_player_entities_field': '',
         'timer_sound_field': '', 'device_name_field': 'GLaSSIST', 'esphome_port_field': '6053',
         'language_dropdown': 'pl', 'animation_theme_dropdown': 'hud',
+        'animation_output_dropdown': output,
     }
     for name, value in text_fields.items():
         setattr(app, name, SimpleNamespace(value=value))
     for name in ('wake_word_enabled', 'sound_feedback_switch', 'processing_sound_switch',
-                 'debug_switch', 'animations_switch', 'response_text_switch',
+                 'debug_switch', 'response_text_switch',
                  'noise_suppression_switch', 'continue_on_question_switch', 'save_detections_switch'):
         setattr(app, name, ft.Switch(value=False))
     app.tts_streaming_switch = ft.Switch(value=False)
@@ -139,6 +150,9 @@ def test_save_button_writes_rooms_or_reports_disk_error(tmp_path, disk_failure):
     assert json.loads(values['HA_ROOMS']) == [room]
     assert values['HA_LANGUAGE'] == 'pl'
     assert values['HA_ANIMATION_THEME'] == reopened['HA_ANIMATION_THEME'] == 'hud'
+    assert values['HA_ANIMATIONS_ENABLED'] == window_enabled
+    assert values['HA_WALLPAPER_ENABLED'] == wallpaper_enabled
+    assert reopened['ANIMATION_OUTPUT'] == output
     assert values['HA_ANIMATION_SIZE'] == '65'
     assert reopened['HA_ANIMATION_SIZE'] == 65
     assert values['HA_WAKE_WORD_SAVE_DETECTIONS'] == 'true'

@@ -1019,21 +1019,15 @@ class ImprovedSettingsDialog:
         interface_frame = ttk.LabelFrame(parent, text="Interface & Performance", padding="10")
         interface_frame.pack(fill=tk.X, pady=(0, 10))
 
-        self.animations_var = tk.BooleanVar(value=utils.get_env_bool('HA_ANIMATIONS_ENABLED', True))
-        animations_check = ttk.Checkbutton(
-            interface_frame, 
-            text="Enable visual animations", 
-            variable=self.animations_var
+        ttk.Label(interface_frame, text="Animation output").pack(anchor=tk.W)
+        self.animation_output_combo = ttk.Combobox(
+            interface_frame, state="readonly",
+            values=[label for label, _, _ in utils.ANIMATION_OUTPUTS.values()],
         )
-        animations_check.pack(anchor=tk.W)
-
-        animations_desc = ttk.Label(
-            interface_frame, 
-            text="Three.js animations with audio visualization. Disable to save CPU/memory.",
-            font=("Segoe UI", 9), 
-            foreground="gray"
+        self.animation_output_combo.pack(anchor=tk.W, fill=tk.X)
+        self.animation_output_combo.current(
+            list(utils.ANIMATION_OUTPUTS).index(utils.get_animation_output()),
         )
-        animations_desc.pack(anchor=tk.W, pady=(5, 0))
 
         self.response_text_var = tk.BooleanVar(value=utils.get_env_bool('HA_RESPONSE_TEXT_ENABLED', True))
         response_text_check = ttk.Checkbutton(
@@ -1384,6 +1378,9 @@ class ImprovedSettingsDialog:
             elif selected_pipeline_display.startswith("⚠️ Unknown:"):
                 selected_pipeline_id = selected_pipeline_display.split(": ", 1)[1]
             
+            _, show_window, share_wallpaper = list(utils.ANIMATION_OUTPUTS.values())[
+                self.animation_output_combo.current()
+            ]
             new_settings = {
                 'HA_HOST': self.host_entry.get().strip(),
                 'HA_TOKEN': self.token_entry.get().strip(),
@@ -1392,7 +1389,8 @@ class ImprovedSettingsDialog:
                 'HA_SILENCE_THRESHOLD_SEC': str(round(self.silence_scale.get(), 1)),
                 'HA_VAD_MODE': str(int(self.vad_mode_scale.get())),
                 'DEBUG': 'true' if self.debug_var.get() else 'false',
-                'HA_ANIMATIONS_ENABLED': 'true' if self.animations_var.get() else 'false',
+                'HA_ANIMATIONS_ENABLED': str(show_window).lower(),
+                'HA_WALLPAPER_ENABLED': str(share_wallpaper).lower(),
                 'HA_RESPONSE_TEXT_ENABLED': 'true' if self.response_text_var.get() else 'false',
                 'HA_SAMPLE_RATE': self.sample_rate_var.get(),
                 'HA_FRAME_DURATION_MS': self.frame_duration_var.get(),
@@ -1507,6 +1505,7 @@ class ImprovedSettingsDialog:
             
             env_content += "\n# === INTERFACE & PERFORMANCE ===\n"
             env_content += f"HA_ANIMATIONS_ENABLED={settings.get('HA_ANIMATIONS_ENABLED', 'true')}\n"
+            env_content += f"HA_WALLPAPER_ENABLED={settings.get('HA_WALLPAPER_ENABLED', 'false')}\n"
             env_content += f"HA_RESPONSE_TEXT_ENABLED={settings.get('HA_RESPONSE_TEXT_ENABLED', 'true')}\n"
 
             env_content += "\n# === NETWORK ===\n"

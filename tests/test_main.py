@@ -425,11 +425,15 @@ class TestHAAssistApp:
                 app = main.HAAssistApp()
                 app.setup_animation_server()
                 
-                mock_server.assert_called_once_with(port=expected_port)
+                mock_server.assert_called_once_with(
+                    port=expected_port, overlay_enabled=True, wallpaper_theme=None,
+                )
                 mock_server_instance.set_voice_command_callback.assert_called_once()
                 mock_server_instance.start.assert_called_once()
                 assert app.animation_server == mock_server_instance
-                mock_server_instance.set_window_visibility_callback.assert_not_called()
+                mock_server_instance.set_window_visibility_callback.assert_called_once_with(
+                    app._sync_windows_overlay_visibility,
+                )
 
     @patch('main.check_linux_dependencies', return_value=True)
     def test_setup_animation_server_linux_visibility_callback(self, mock_check_deps):
@@ -516,6 +520,8 @@ class TestHAAssistApp:
                 mock_create_window.assert_called_once()
                 assert mock_create_window.call_args.args[1].endswith(f"{filename}#animation_port=4820")
                 assert mock_create_window.call_args.kwargs["transparent"] is True
+                assert mock_create_window.call_args.kwargs["hidden"] is True
+                assert mock_create_window.call_args.kwargs["focus"] is False
 
     @pytest.mark.parametrize("theme", ["classic", "hud"])
     @patch('main.webview.create_window')
@@ -533,9 +539,24 @@ class TestHAAssistApp:
             assert url.endswith('hud.html#animation_port=4820&animation_size=70')
         else:
             assert url.endswith('index.html#animation_port=4820')
-            callback = loaded_event.__iadd__.call_args.args[0]
+            callback = loaded_event.__iadd__.call_args_list[0].args[0]
             callback(window)
             window.load_css.assert_called_once_with('#canvas { transform: scale(0.7); }')
+
+    def test_windows_overlay_visibility_handles_changes_before_load_and_after_idle(self):
+        app = main.HAAssistApp.__new__(main.HAAssistApp)
+        app.animation_server = Mock(current_state="listening")
+        app.window = Mock()
+        app.window.events.loaded.is_set.return_value = False
+        with patch("main.set_windows_overlay_visible") as show:
+            app._sync_windows_overlay_visibility(True)
+            show.assert_not_called()
+            app._sync_windows_overlay_visibility()
+            assert show.call_args.args[1]() is True
+            app.window.events.loaded.is_set.return_value = True
+            app.animation_server.current_state = "hidden"
+            app._sync_windows_overlay_visibility(False)
+            assert show.call_args.args[1]() is False
     
     @patch('main.webview.create_window')
     def test_setup_webview_missing_frontend(self, mock_create_window):

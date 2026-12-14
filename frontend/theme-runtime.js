@@ -6,6 +6,7 @@
     ]);
     const speech = new Set(["listening", "responding"]);
     const params = new URLSearchParams(location.hash.slice(1));
+    const wallpaper = window.GLaSSISTWallpaper === true;
     const size = Number(params.get("animation_size"));
     const scale = size >= 50 && size <= 150 ? size / 100 : 1;
     let level;
@@ -76,6 +77,33 @@
             }
         }
 
+        function acceptPacket(packet) {
+            switch (packet?.type) {
+                case "state_change":
+                    acceptState(packet);
+                    break;
+                case "audio_data":
+                    acceptAudio(packet);
+                    break;
+                case "response_text":
+                    if (currentState() === "processing" || currentState() === "responding") {
+                        response = typeof packet.text === "string" ? packet.text : "";
+                        if (currentState() === "responding" && response) receive(packet);
+                    }
+                    break;
+            }
+        }
+
+        if (wallpaper) {
+            window.addEventListener("message", event => {
+                if (event.source === parent && event.data?.source === "hestia-glasssist") {
+                    acceptPacket(event.data.packet);
+                }
+            });
+            parent.postMessage({ source: "glasssist-theme", type: "ready" }, "*");
+            return;
+        }
+
         function send(type) {
             if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type }));
         }
@@ -90,20 +118,7 @@
                 } catch {
                     return;
                 }
-                switch (packet?.type) {
-                    case "state_change":
-                        acceptState(packet);
-                        break;
-                    case "audio_data":
-                        acceptAudio(packet);
-                        break;
-                    case "response_text":
-                        if (currentState() === "processing" || currentState() === "responding") {
-                            response = typeof packet.text === "string" ? packet.text : "";
-                            if (currentState() === "responding" && response) receive(packet);
-                        }
-                        break;
-                }
+                acceptPacket(packet);
             });
             socket.addEventListener("close", () => {
                 acceptState({ type: "state_change", state: "hidden" });

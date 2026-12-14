@@ -175,6 +175,25 @@ ANIMATION_THEME_ALIASES = {"ognisko": "campfire", "pustka": "void"}
 ANIMATION_SIZE_MIN = 50
 ANIMATION_SIZE_MAX = 150
 
+ANIMATION_OUTPUTS = {
+    "none": ("No animations", False, False),
+    "window": ("GLaSSIST window only", True, False),
+    "wallpaper": ("Wallpaper only", False, True),
+    "both": ("GLaSSIST window and wallpaper", True, True),
+}
+
+
+def get_animation_output():
+    """Translate the two existing settings into a single output choice."""
+    enabled = (
+        get_env_bool("HA_ANIMATIONS_ENABLED", True),
+        get_env_bool("HA_WALLPAPER_ENABLED", False),
+    )
+    return next(
+        key for key, (_, window, wallpaper) in ANIMATION_OUTPUTS.items()
+        if (window, wallpaper) == enabled
+    )
+
 
 def get_animation_theme():
     """Return a supported overlay theme, with the original ring as the default."""

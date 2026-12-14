@@ -29,7 +29,7 @@ from animation_preview import configure_classic_size, overlay_page, play_animati
 from wake_word_detector import WakeWordDetector, validate_wake_word_config
 import platform
 from platform_utils import check_linux_dependencies, hide_window_from_taskbar, get_icon_path, is_flatpak, set_overlay_window_visible
-from platform_utils import guard_webview2_cleanup
+from platform_utils import configure_windows_overlay, set_windows_overlay_visible
 from dummy_animation_server import DummyAnimationServer
 from conversation_manager import ConversationManager
 from prompt_server import PromptServer
@@ -59,7 +59,7 @@ def _startup_settings():
                        get("HA_FRAME_DURATION_MS", 30, int), utils.get_mic_on_demand()) if not rooms else None,
         "Wake Word": (models, get("HA_WAKE_WORD_VAD_THRESHOLD", 0.3, float),
                       flag("HA_WAKE_WORD_NOISE_SUPPRESSION"), flag("HA_WAKE_WORD_SAVE_DETECTIONS")) if wake else None,
-        "Enable visual animations": flag("HA_ANIMATIONS_ENABLED", True),
+        "Animation output": utils.get_animation_output(),
         "Animation Server Port": get("ANIMATION_PORT", DEFAULT_ANIMATION_PORT, int),
         "Debug mode (detailed logs)": flag("DEBUG"),
     }
@@ -93,6 +93,7 @@ class HAAssistApp:
         self.multi_room_enabled = rooms_enabled()
         self.connection_mode = utils.get_env("CONNECTION_MODE", "websocket").lower()
         self.animations_enabled = utils.get_env_bool("HA_ANIMATIONS_ENABLED", True)
+        self.wallpaper_enabled = utils.get_env_bool("HA_WALLPAPER_ENABLED", False)
         self.response_text_enabled = utils.get_env_bool("HA_RESPONSE_TEXT_ENABLED", True)
         self.mic_on_demand = utils.get_mic_on_demand()
         self.open_settings_on_start = open_settings_on_start
@@ -470,15 +471,22 @@ class HAAssistApp:
 
     def setup_animation_server(self):
         """Setup animation server or dummy server based on configuration."""
-        if self.animations_enabled:
+        if self.animations_enabled or self.wallpaper_enabled:
             from animation_server import AnimationServer
             port = utils.get_env("ANIMATION_PORT", DEFAULT_ANIMATION_PORT, int)
             if not 1024 <= port <= 65535:
                 logger.warning("Invalid animation port %s, using %s", port, DEFAULT_ANIMATION_PORT)
                 port = DEFAULT_ANIMATION_PORT
-            self.animation_server = AnimationServer(port=port)
+            self.animation_server = AnimationServer(
+                port=port, overlay_enabled=self.animations_enabled,
+                wallpaper_theme=utils.get_animation_theme() if self.wallpaper_enabled else None,
+            )
             logger.info("Real animation server created")
-            if self.is_linux:
+            if self.is_windows and self.animations_enabled:
+                self.animation_server.set_window_visibility_callback(
+                    self._sync_windows_overlay_visibility,
+                )
+            elif self.is_linux and self.animations_enabled:
                 # WebKitGTK suspends JS for the unfocused click-through window,
                 # so the page cannot reliably clear its last frame - map/unmap
                 # the whole window on state changes instead.
@@ -540,6 +548,8 @@ class HAAssistApp:
         icon_path = os.path.join(os.path.dirname(__file__), 'img', 'icon.ico')
         window_width = utils.get_env("WINDOW_WIDTH", 400, int)
         window_height = utils.get_env("WINDOW_HEIGHT", 400, int)
+        if self.is_windows:
+            webview.settings["OPEN_DEVTOOLS_IN_DEBUG"] = False
         
         self.window = webview.create_window(
             'GLaSSIST',
@@ -553,16 +563,27 @@ class HAAssistApp:
             shadow=False,
             frameless=True,
             transparent=True,
+            hidden=self.is_windows,
+            focus=not self.is_windows,
             y=10
         )
         
         if self.is_windows:
-            self.window.events.before_show += guard_webview2_cleanup
+            self.window.events.before_show += configure_windows_overlay
         self._overlay = (theme, size)
         self._scale_canvas = configure_classic_size(self.window, theme, size)
+        if self.is_windows:
+            self.window.events.loaded += self._sync_windows_overlay_visibility
 
         logger.info(f"Webview window configured ({window_width}x{window_height}, hidden from taskbar)")
         return True
+
+    def _sync_windows_overlay_visibility(self, _visible=None):
+        """Sync the native overlay on animation state changes and page load."""
+        if self.window and (_visible is None or self.window.events.loaded.is_set()):
+            set_windows_overlay_visible(
+                self.window, lambda: self.animation_server.current_state != "hidden",
+            )
 
     def open_settings(self, icon=None, item=None):
         """Open enhanced settings window."""
@@ -647,6 +668,12 @@ class HAAssistApp:
             pending.append("Activation Hotkey")
         i18n.init_from_env()
         self._refresh_tray_menu()
+        if self.wallpaper_enabled and self.animation_server:
+            try:
+                self.animation_server.set_wallpaper_theme(utils.get_animation_theme())
+            except (OSError, ValueError):
+                logger.exception("Could not reload wallpaper animation")
+                pending.append("Animation theme")
         if self.animations_enabled and self.window:
             try:
                 self._reload_overlay()
@@ -980,7 +1007,7 @@ class HAAssistApp:
                 task.cancel()
     
     def hide_from_taskbar(self):
-        """Hide window from taskbar using cross-platform implementation."""
+        """Apply the taskbar hints once GTK has created the Linux overlay."""
         try:
             success = hide_window_from_taskbar("GLaSSIST")
             if success:
@@ -1296,7 +1323,7 @@ class HAAssistApp:
             if self.connection_mode == "esphome" and self.audio_manager:
                 self._start_esphome_mode()
 
-            if not self.setup_webview():
+            if self.animations_enabled and not self.setup_webview():
                 logger.error("Failed to configure interface")
                 return
 
@@ -1310,18 +1337,18 @@ class HAAssistApp:
 
             def on_window_loaded():
                 import time
-                logger.info("Attempting to hide window from taskbar...")
-
                 old_level = logger.level
                 logger.setLevel(10)
 
-                # On slower PCs the window can take longer than a couple of seconds to appear (#75).
-                for _ in range(20):
-                    time.sleep(1)
-                    if self.hide_from_taskbar():
-                        break
-                else:
-                    logger.warning("Failed to hide window from taskbar")
+                if self.animations_enabled and not self.is_windows:
+                    logger.info("Attempting to hide window from taskbar...")
+                    # The window can take longer than a couple of seconds to appear (#75).
+                    for _ in range(20):
+                        time.sleep(1)
+                        if self.hide_from_taskbar():
+                            break
+                    else:
+                        logger.warning("Failed to hide window from taskbar")
                 logger.setLevel(old_level)
 
                 # Open settings automatically if --settings flag was passed
@@ -1330,7 +1357,8 @@ class HAAssistApp:
                     time.sleep(1)  # Give the app a moment to fully initialize
                     self.open_settings()
 
-            threading.Thread(target=on_window_loaded, daemon=True).start()
+            if self.open_settings_on_start or (self.animations_enabled and not self.is_windows):
+                threading.Thread(target=on_window_loaded, daemon=True).start()
 
             # Background update check + "update available" animation (both modes)
             if utils.get_env("HA_UPDATE_CHECK", True, bool):

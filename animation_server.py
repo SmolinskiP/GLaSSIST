@@ -4,22 +4,36 @@ WebSocket server for communication with Three.js animation.
 import asyncio
 import json
 import threading
+from http import HTTPStatus
+from urllib.parse import parse_qs, urlsplit
 import websockets
+from websockets.datastructures import Headers
+from websockets.http11 import Response
 import numpy as np
 from typing import Dict, List, Optional
 import utils
 import i18n
+from wallpaper_themes import (
+    WALLPAPER_EVENTS, WALLPAPER_PREFIX, WALLPAPER_THEMES, export_theme, resolve_wallpaper_theme,
+)
 
 logger = utils.setup_logger()
 
 DEFAULT_ANIMATION_PORT = 8765
+WALLPAPER_STATES = {"listening", "processing", "responding", "error"}
 
 class AnimationServer:
-    def __init__(self, port: int = DEFAULT_ANIMATION_PORT, *, host: str = "localhost"):
+    def __init__(self, port: int = DEFAULT_ANIMATION_PORT, *, host: str = "localhost",
+                 overlay_enabled: bool = True, wallpaper_theme: Optional[str] = None):
         self.port = port
         self.host = host
         self.started = threading.Event()
         self.clients: set = set()
+        self.overlay_enabled = overlay_enabled
+        self.wallpaper_manifest = (
+            resolve_wallpaper_theme(wallpaper_theme) if wallpaper_theme else None
+        )
+        self.wallpaper_clients = {}
         self.server = None
         self.loop = None
         self.thread = None
@@ -72,6 +86,7 @@ class AnimationServer:
             self._handle_client, 
             self.host,
             self.port,
+            process_request=self._wallpaper_request,
             ping_interval=None,
             ping_timeout=None
         )
@@ -79,6 +94,9 @@ class AnimationServer:
             self.port = self.server.sockets[0].getsockname()[1]
     
     async def _handle_client(self, websocket):
+        if self.wallpaper_manifest and urlsplit(websocket.request.path).path == WALLPAPER_EVENTS:
+            await self._handle_wallpaper_client(websocket)
+            return
         logger.info(f"New animation client connected: {websocket.remote_address}")
         self.clients.add(websocket)
         
@@ -104,6 +122,88 @@ class AnimationServer:
             logger.exception(f"Error handling animation client: {e}")
         finally:
             self.clients.discard(websocket)
+
+    def _wallpaper_request(self, connection, request):
+        """Serve the wallpaper documents or admit a local wallpaper subscriber."""
+        url = urlsplit(request.path)
+        path = url.path
+        if not path.startswith(WALLPAPER_PREFIX + "/"):
+            if self.overlay_enabled:
+                return None
+            return connection.respond(HTTPStatus.NOT_FOUND, "Overlay disabled")
+        if self.wallpaper_manifest is None:
+            return connection.respond(HTTPStatus.NOT_FOUND, "Wallpaper integration disabled")
+        if path == WALLPAPER_EVENTS:
+            if request.headers.get("Origin") in (None, "null", "file://"):
+                return None
+            return connection.respond(HTTPStatus.FORBIDDEN, "Local wallpaper required")
+        if path.startswith(WALLPAPER_THEMES):
+            try:
+                manifest, document = export_theme(path[len(WALLPAPER_THEMES):])
+            except (OSError, ValueError):
+                return connection.respond(HTTPStatus.NOT_FOUND, "Theme unavailable")
+            versions = parse_qs(url.query).get("v")
+            if versions is not None and versions != [manifest["version"]]:
+                return connection.respond(HTTPStatus.NOT_FOUND, "Theme version unavailable")
+            return Response(200, "OK", Headers({
+                "Content-Type": "text/html; charset=utf-8",
+                "Access-Control-Allow-Origin": "*",
+                "Cache-Control": "no-cache",
+                "Content-Length": str(len(document)),
+                "X-Content-Type-Options": "nosniff",
+            }), document)
+        return connection.respond(HTTPStatus.NOT_FOUND, "Unknown wallpaper resource")
+
+    async def _handle_wallpaper_client(self, websocket):
+        """Send a snapshot and listen for disconnects on the read-only channel."""
+        query = parse_qs(urlsplit(websocket.request.path).query)
+        show_text = query.get("text") == ["1"]
+        self.wallpaper_clients[websocket] = show_text
+        try:
+            await self._send_to_client(
+                websocket, {"type": "theme_change", **self.wallpaper_manifest},
+            )
+            await self._send_to_client(websocket, self._wallpaper_state_packet(
+                self.current_state, self.current_state_message if show_text else None,
+            ))
+            async for _ in websocket:
+                await websocket.close(code=1008, reason="Wallpaper channel is read-only")
+                break
+        except websockets.exceptions.ConnectionClosed:
+            pass
+        finally:
+            self.wallpaper_clients.pop(websocket, None)
+
+    @staticmethod
+    def _wallpaper_state_packet(state: str, error_message: Optional[str] = None) -> Dict:
+        """Forward conversation states and attach error text for subscribers that want it."""
+        packet = {"type": "state_change", "state": state if state in WALLPAPER_STATES else "hidden"}
+        if state == "error" and error_message:
+            packet["errorMessage"] = error_message
+        return packet
+
+    def set_wallpaper_theme(self, theme: str):
+        """Publish the active theme when its exported animation changes."""
+        manifest = resolve_wallpaper_theme(theme)
+        if manifest != self.wallpaper_manifest:
+            self.wallpaper_manifest = manifest
+            self._safe_broadcast({"type": "theme_change", **manifest})
+
+    async def _broadcast_wallpaper(self, data: Dict):
+        """Send only the fields that the wallpaper uses."""
+        kind = data["type"]
+        for client, show_text in tuple(self.wallpaper_clients.items()):
+            if kind == "response_text" and not show_text:
+                continue
+            packet = data
+            if kind == "state_change":
+                packet = self._wallpaper_state_packet(
+                    data["state"], data.get("errorMessage") if show_text else None,
+                )
+            try:
+                await self._send_to_client(client, packet)
+            except websockets.exceptions.ConnectionClosed:
+                self.wallpaper_clients.pop(client, None)
     
     async def _handle_message(self, websocket, data: Dict):
         msg_type = data.get("type")
@@ -129,6 +229,10 @@ class AnimationServer:
         await client.send(json.dumps(data))
     
     async def _broadcast(self, data: Dict):
+        if self.wallpaper_clients:
+            await self._broadcast_wallpaper(data)
+        if data.get("type") == "theme_change":
+            return
         if not self.clients:
             return
             

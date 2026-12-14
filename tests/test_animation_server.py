@@ -6,6 +6,8 @@ import json
 import asyncio
 import numpy as np
 from unittest.mock import Mock, patch, AsyncMock
+from urllib.request import urlopen
+import websockets
 import animation_server
 
 
@@ -82,10 +84,59 @@ class TestAnimationServer:
             server._handle_client,
             "localhost",
             8765,
+            process_request=server._wallpaper_request,
             ping_interval=None,
             ping_timeout=None
         )
         assert server.server == mock_server
+
+    async def test_wallpaper_exports_fallback_and_streams_without_overlay(self):
+        """A wallpaper can load Constellation and receive events in headless mode."""
+        server = animation_server.AnimationServer(
+            port=0, host="127.0.0.1", overlay_enabled=False, wallpaper_theme="classic",
+        )
+        await server._start_websocket_server()
+        address = f"127.0.0.1:{server.port}"
+
+        def download():
+            path = animation_server.WALLPAPER_THEMES + "constellation"
+            with urlopen(f"http://{address}{path}", timeout=3) as response:
+                return response.read()
+
+        async def receive(client):
+            return json.loads(await asyncio.wait_for(client.recv(), timeout=3))
+
+        try:
+            doc = await asyncio.to_thread(download)
+            assert b"window.GLaSSISTWallpaper = true" in doc
+            assert b'<script src="theme-runtime.js">' not in doc
+            url = f"ws://{address}{animation_server.WALLPAPER_EVENTS}"
+            async with websockets.connect(url, origin="null") as animation, \
+                    websockets.connect(f"{url}?text=1", origin="null") as with_text:
+                for client in (animation, with_text):
+                    theme = await receive(client)
+                    assert theme["type"] == "theme_change"
+                    assert theme["id"] == "constellation"
+                    assert await receive(client) == {"type": "state_change", "state": "hidden"}
+                await server._broadcast({"type": "response_text", "text": "Test reply"})
+                await server._broadcast({"type": "state_change", "state": "responding"})
+                assert await receive(animation) == {"type": "state_change", "state": "responding"}
+                assert await receive(with_text) == {"type": "response_text", "text": "Test reply"}
+                assert await receive(with_text) == {"type": "state_change", "state": "responding"}
+                error = {"type": "state_change", "state": "error", "errorMessage": "Assist failed"}
+                await server._broadcast(error)
+                assert await receive(animation) == {"type": "state_change", "state": "error"}
+                assert await receive(with_text) == error
+                server.change_state("error", error_message="Assist failed")
+                async with websockets.connect(f"{url}?text=1", origin="null") as reconnected:
+                    assert (await receive(reconnected))["type"] == "theme_change"
+                    assert await receive(reconnected) == error
+                await animation.send('{"type":"activate_voice_command"}')
+                await asyncio.wait_for(animation.wait_closed(), timeout=3)
+                assert animation.close_code == 1008
+        finally:
+            server.server.close()
+            await server.server.wait_closed()
 
     async def test_handle_client_connection(self):
         """Test client connection handling."""

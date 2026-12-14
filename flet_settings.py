@@ -148,7 +148,7 @@ class FletSettingsApp:
             'HA_OUTPUT_DEVICE_INDEX': utils.get_env('HA_OUTPUT_DEVICE_INDEX', -1, int),
             'HA_OUTPUT_SAMPLE_RATE': utils.get_env('HA_OUTPUT_SAMPLE_RATE', '-1'),
             'DEBUG': utils.get_env('DEBUG', 'false'),
-            'HA_ANIMATIONS_ENABLED': utils.get_env('HA_ANIMATIONS_ENABLED', 'true'),
+            'ANIMATION_OUTPUT': utils.get_animation_output(),
             'HA_ANIMATION_THEME': utils.get_animation_theme(),
             'HA_ANIMATION_SIZE': utils.get_animation_size(),
             'HA_RESPONSE_TEXT_ENABLED': utils.get_env('HA_RESPONSE_TEXT_ENABLED', 'true'),
@@ -1135,10 +1135,11 @@ class FletSettingsApp:
     async def _create_advanced_tab(self, current_settings):
         """Create advanced settings tab"""
         # Interface settings
-        self.animations_switch = ft.Switch(
-            label="Enable visual animations",
-            value=current_settings['HA_ANIMATIONS_ENABLED'] == 'true',
-            active_color=ft.Colors.PURPLE_600
+        self.animation_output_dropdown = ft.Dropdown(
+            label="Animation output",
+            value=current_settings['ANIMATION_OUTPUT'],
+            options=[ft.dropdown.Option(key=key, text=label)
+                     for key, (label, _, _) in utils.ANIMATION_OUTPUTS.items()],
         )
 
         self.animation_theme_dropdown = ft.Dropdown(
@@ -1243,7 +1244,7 @@ class FletSettingsApp:
                             ft.Text("🎨 Interface & Performance", size=18, weight=ft.FontWeight.BOLD),
                             self.language_dropdown,
                             ft.Container(height=10),
-                            self.animations_switch,
+                            self.animation_output_dropdown,
                             self.animation_theme_dropdown,
                             ft.Text("Animation size"),
                             ft.Row([self.animation_size_slider, self.animation_size_value]),
@@ -2289,6 +2290,9 @@ class FletSettingsApp:
             logger.info(f"  Wake word enabled: {self.wake_word_enabled.value}")
             
             # Prepare settings dictionary
+            _, show_window, share_wallpaper = utils.ANIMATION_OUTPUTS[
+                self.animation_output_dropdown.value or "window"
+            ]
             new_settings = {
                 'HA_HOST': self.host_field.value.strip(),
                 'HA_TOKEN': self.token_field.value.strip(),
@@ -2306,7 +2310,8 @@ class FletSettingsApp:
                 'HA_SOUND_DEACTIVATION': self.deactivation_sound_dropdown.value or 'deactivation.wav',
                 'HA_SOUND_PROCESSING': self.processing_sound_dropdown.value or 'processing.wav',
                 'DEBUG': 'true' if self.debug_switch.value else 'false',
-                'HA_ANIMATIONS_ENABLED': 'true' if self.animations_switch.value else 'false',
+                'HA_ANIMATIONS_ENABLED': str(show_window).lower(),
+                'HA_WALLPAPER_ENABLED': str(share_wallpaper).lower(),
                 'HA_ANIMATION_THEME': self.animation_theme_dropdown.value or 'classic',
                 'HA_ANIMATION_SIZE': str(round(self.animation_size_slider.value)),
                 'HA_RESPONSE_TEXT_ENABLED': 'true' if self.response_text_switch.value else 'false',
@@ -2421,6 +2426,7 @@ class FletSettingsApp:
             
             env_content += "\n# === INTERFACE & PERFORMANCE ===\n"
             env_content += f"HA_ANIMATIONS_ENABLED={settings['HA_ANIMATIONS_ENABLED']}\n"
+            env_content += f"HA_WALLPAPER_ENABLED={settings.get('HA_WALLPAPER_ENABLED', 'false')}\n"
             env_content += f"HA_ANIMATION_THEME={settings['HA_ANIMATION_THEME']}\n"
             env_content += f"HA_ANIMATION_SIZE={settings['HA_ANIMATION_SIZE']}\n"
             env_content += f"HA_RESPONSE_TEXT_ENABLED={settings['HA_RESPONSE_TEXT_ENABLED']}\n"

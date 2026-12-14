@@ -10,7 +10,7 @@ import webview
 
 from animation_server import AnimationServer
 import i18n
-from platform_utils import guard_webview2_cleanup, hide_window_from_taskbar
+from platform_utils import configure_windows_overlay, hide_window_from_taskbar
 import utils
 
 
@@ -32,34 +32,6 @@ def configure_classic_size(window, theme, size):
 
         window.events.loaded += scale_canvas
         return scale_canvas
-
-
-def _configure_windows_preview(window):
-    """Set up the click-through preview before WinForms first shows it."""
-    import ctypes
-    from ctypes import wintypes
-
-    from System.Windows.Forms import FormStartPosition, Screen
-
-    guard_webview2_cleanup(window)
-    form = window.native
-    area = Screen.PrimaryScreen.WorkingArea
-    form.StartPosition = FormStartPosition.Manual
-    form.Left = area.Left + max(0, (area.Width - form.Width) // 2)
-    form.Top = area.Top + max(0, area.Height - form.Height)
-
-    # Keep WinForms' existing layered-window settings. Changing the layer or
-    # hiding and resizing an already visible WebView2 can expose its backing surface.
-    hwnd = wintypes.HWND(form.Handle.ToInt64())
-    user32 = ctypes.windll.user32
-    GWL_EXSTYLE = -20
-    WS_EX_APPWINDOW = 0x00040000
-    WS_EX_TOOLWINDOW = 0x00000080
-    WS_EX_TRANSPARENT = 0x00000020
-    style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-    user32.SetWindowLongW(
-        hwnd, GWL_EXSTYLE, (style & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT,
-    )
 
 
 def play_animation_preview(theme, size):
@@ -86,7 +58,7 @@ def play_animation_preview(theme, size):
             on_top=True, focus=False,
         )
         if is_windows:
-            window.events.before_show += _configure_windows_preview
+            window.events.before_show += configure_windows_overlay
         configure_classic_size(window, theme, size)
 
         def play():

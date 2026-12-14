@@ -101,81 +101,59 @@ def guard_webview2_cleanup(window):
     browser.clear_user_data = clear_user_data_safely
 
 
-def hide_window_from_taskbar(window_title="GLaSSIST"):
-    """Hide window from taskbar - cross-platform implementation."""
-    if platform.system() == "Windows":
-        return _hide_from_taskbar_windows(window_title)
-    elif platform.system() == "Linux":
-        return _hide_from_taskbar_linux(window_title)
-    else:
-        logger.info("Taskbar hiding not implemented for this platform")
-        return False
+def configure_windows_overlay(window):
+    """Position the click-through overlay before WinForms first shows it."""
+    import ctypes
+    from ctypes import wintypes
+    from System.Windows.Forms import FormStartPosition, Screen
 
-def _hide_from_taskbar_windows(window_title):
-    """Windows-specific taskbar hiding using ctypes."""
+    guard_webview2_cleanup(window)
+    form = window.native
+    area = Screen.PrimaryScreen.WorkingArea
+    form.StartPosition = FormStartPosition.Manual
+    form.Left = area.Left + max(0, (area.Width - form.Width) // 2)
+    form.Top = area.Top + max(0, area.Height - form.Height)
+
+    hwnd = wintypes.HWND(form.Handle.ToInt64())
+    user32 = ctypes.windll.user32
+    extended_style = -20
+    app_window, tool_window, click_through, no_activate = 0x40000, 0x80, 0x20, 0x08000000
+    style = user32.GetWindowLongW(hwnd, extended_style)
+    user32.SetWindowLongW(
+        hwnd, extended_style, (style & ~app_window) | tool_window | click_through | no_activate,
+    )
+
+
+def set_windows_overlay_visible(window, should_show):
+    """Apply the latest visibility on the WinForms thread without activating the window."""
+    from System import Action
+
+    form = window.native
+    if form is None or form.IsDisposed or not form.IsHandleCreated:
+        return
+
+    def apply():
+        if form.IsDisposed:
+            return
+        visible = should_show()
+        if visible != form.Visible:
+            if visible:
+                form.Show()
+            else:
+                form.Hide()
+
     try:
-        import ctypes
-        from ctypes import wintypes
-        
-        user32 = ctypes.windll.user32
-        screen_width = user32.GetSystemMetrics(0)
-        screen_height = user32.GetSystemMetrics(1)
-        window_width = 500
-        window_height = 500
-        pos_x = (screen_width - window_width) // 2
-        pos_y = screen_height - window_height + 50
+        form.BeginInvoke(Action(apply))
+    except Exception:
+        if not (form.IsDisposed or window.events.closed.is_set()):
+            logger.exception("Could not change Windows overlay visibility")
 
-        found_windows = []
-        
-        def enum_windows_proc(hwnd, lParam):
-            if ctypes.windll.user32.IsWindowVisible(hwnd):
-                window_text = ctypes.create_unicode_buffer(512)
-                ctypes.windll.user32.GetWindowTextW(hwnd, window_text, 512)
-                class_name = ctypes.create_unicode_buffer(512)
-                ctypes.windll.user32.GetClassNameW(hwnd, class_name, 512)
-                
-                if window_text.value == window_title and "WindowsForms10" in class_name.value:
-                    found_windows.append((hwnd, window_text.value, class_name.value))
 
-                    GWL_EXSTYLE = -20
-                    WS_EX_TOOLWINDOW = 0x00000080
-                    WS_EX_APPWINDOW = 0x00040000
-                    WS_EX_LAYERED = 0x00080000
-                    WS_EX_TRANSPARENT = 0x00000020
-
-                    SW_HIDE = 0
-                    SW_SHOWNA = 8
-
-                    # The taskbar only drops the button when the window is shown again after the style change.
-                    ctypes.windll.user32.ShowWindow(hwnd, SW_HIDE)
-                    current_style = ctypes.windll.user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-                    new_style = (current_style & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT
-                    ctypes.windll.user32.SetWindowLongW(hwnd, GWL_EXSTYLE, new_style)
-
-                    SWP_FRAMECHANGED = 0x0020
-                    SWP_NOMOVE = 0x0002
-                    SWP_NOSIZE = 0x0001
-                    SWP_NOZORDER = 0x0004
-                    ctypes.windll.user32.SetWindowPos(
-                        hwnd, 0,
-                        pos_x, pos_y,
-                        window_width, window_height,
-                        SWP_FRAMECHANGED | SWP_NOZORDER
-                    )
-                    ctypes.windll.user32.ShowWindow(hwnd, SW_SHOWNA)
-
-                    logger.info(f"Window hidden from taskbar: '{window_text.value}'")
-            
-            return True
-        
-        EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
-        ctypes.windll.user32.EnumWindows(EnumWindowsProc(enum_windows_proc), 0)
-        
-        return len(found_windows) > 0
-        
-    except Exception as e:
-        logger.error(f"Windows taskbar hiding failed: {e}")
-        return False
+def hide_window_from_taskbar(window_title="GLaSSIST"):
+    """Apply taskbar hints to the Linux overlay after GTK creates its window."""
+    if platform.system() == "Linux":
+        return _hide_from_taskbar_linux(window_title)
+    return False
 
 def _hide_from_taskbar_linux(window_title):
     """Linux-specific taskbar hiding + click-through, GTK first (works in Flatpak)."""
