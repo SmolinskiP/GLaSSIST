@@ -21,6 +21,7 @@ logger = utils.setup_logger()
 
 DEFAULT_ANIMATION_PORT = 8765
 WALLPAPER_STATES = {"listening", "processing", "responding", "error"}
+WALLPAPER_SEND_TIMEOUT = 2.0
 
 class AnimationServer:
     def __init__(self, port: int = DEFAULT_ANIMATION_PORT, *, host: str = "localhost",
@@ -39,6 +40,8 @@ class AnimationServer:
         self.thread = None
         self.current_state = "hidden"
         self.current_state_message = ""
+        # The reply of the current turn, for a wallpaper that connects while it is shown.
+        self.current_reply = ""
         self.audio_data_buffer = []
         self.window_visibility_callback = None
 
@@ -166,6 +169,10 @@ class AnimationServer:
             await self._send_to_client(websocket, self._wallpaper_state_packet(
                 self.current_state, self.current_state_message if show_text else None,
             ))
+            if show_text and self.current_reply and self.current_state != "hidden":
+                await self._send_to_client(
+                    websocket, {"type": "response_text", "text": self.current_reply},
+                )
             async for _ in websocket:
                 await websocket.close(code=1008, reason="Wallpaper channel is read-only")
                 break
@@ -190,8 +197,9 @@ class AnimationServer:
             self._safe_broadcast({"type": "theme_change", **manifest})
 
     async def _broadcast_wallpaper(self, data: Dict):
-        """Send only the fields that the wallpaper uses."""
+        """Send only the fields that the wallpaper uses, to all wallpapers at once."""
         kind = data["type"]
+        sends = []
         for client, show_text in tuple(self.wallpaper_clients.items()):
             if kind == "response_text" and not show_text:
                 continue
@@ -200,10 +208,16 @@ class AnimationServer:
                 packet = self._wallpaper_state_packet(
                     data["state"], data.get("errorMessage") if show_text else None,
                 )
-            try:
-                await self._send_to_client(client, packet)
-            except websockets.exceptions.ConnectionClosed:
-                self.wallpaper_clients.pop(client, None)
+            sends.append(self._send_to_wallpaper(client, packet))
+        await asyncio.gather(*sends)
+
+    async def _send_to_wallpaper(self, client, packet: Dict):
+        """A wallpaper that stops reading is dropped instead of holding up the others."""
+        try:
+            await asyncio.wait_for(self._send_to_client(client, packet), WALLPAPER_SEND_TIMEOUT)
+        except (websockets.exceptions.ConnectionClosed, asyncio.TimeoutError):
+            if self.wallpaper_clients.pop(client, None) is not None:
+                asyncio.ensure_future(client.close(code=1013, reason="Wallpaper too slow"))
     
     async def _handle_message(self, websocket, data: Dict):
         msg_type = data.get("type")
@@ -229,13 +243,14 @@ class AnimationServer:
         await client.send(json.dumps(data))
     
     async def _broadcast(self, data: Dict):
-        if self.wallpaper_clients:
-            await self._broadcast_wallpaper(data)
-        if data.get("type") == "theme_change":
-            return
-        if not self.clients:
-            return
-            
+        # Wallpapers and the desktop overlay are served side by side, so neither waits for the other.
+        overlay = data.get("type") != "theme_change" and self.clients
+        await asyncio.gather(
+            *([self._broadcast_wallpaper(data)] if self.wallpaper_clients else []),
+            *([self._broadcast_overlay(data)] if overlay else []),
+        )
+
+    async def _broadcast_overlay(self, data: Dict):
         disconnected = set()
         
         for client in self.clients.copy():
@@ -266,6 +281,8 @@ class AnimationServer:
         
         self.current_state = new_state
         self.current_state_message = success_message or error_message or ""
+        if new_state in ("hidden", "listening"):
+            self.current_reply = ""
 
         message = {
             "type": "state_change",
@@ -377,6 +394,7 @@ class AnimationServer:
     def send_response_text(self, text: str):
         """Send response text to frontend for display."""
         logger.info(f"Sending response text: {text}")
+        self.current_reply = text
         
         message = {
             "type": "response_text",

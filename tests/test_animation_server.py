@@ -138,6 +138,55 @@ class TestAnimationServer:
             server.server.close()
             await server.server.wait_closed()
 
+    async def test_wallpaper_reconnect_gets_the_current_reply(self):
+        """A text wallpaper that connects mid-reply still shows the reply."""
+        server = animation_server.AnimationServer(
+            port=0, host="127.0.0.1", overlay_enabled=False, wallpaper_theme="classic",
+        )
+        await server._start_websocket_server()
+        url = f"ws://127.0.0.1:{server.port}{animation_server.WALLPAPER_EVENTS}"
+
+        async def receive(client):
+            return json.loads(await asyncio.wait_for(client.recv(), timeout=3))
+
+        try:
+            server.change_state("responding")
+            server.send_response_text("Twenty past ten")
+            async with websockets.connect(f"{url}?text=1", origin="null") as late, \
+                    websockets.connect(url, origin="null") as silent:
+                assert (await receive(late))["type"] == "theme_change"
+                assert await receive(late) == {"type": "state_change", "state": "responding"}
+                assert await receive(late) == {"type": "response_text", "text": "Twenty past ten"}
+                assert (await receive(silent))["type"] == "theme_change"
+                assert await receive(silent) == {"type": "state_change", "state": "responding"}
+                with pytest.raises(asyncio.TimeoutError):
+                    await asyncio.wait_for(silent.recv(), timeout=0.3)
+            server.change_state("hidden")
+            assert server.current_reply == ""
+        finally:
+            server.server.close()
+            await server.server.wait_closed()
+
+    async def test_slow_wallpaper_does_not_hold_up_the_overlay(self):
+        """A wallpaper that stops reading is dropped and the overlay still gets the update."""
+        server = animation_server.AnimationServer(port=0, wallpaper_theme="classic")
+        slow, overlay = Mock(), Mock()
+        slow.close = AsyncMock()
+        sent = []
+
+        async def send(client, data):
+            if client is slow:
+                await asyncio.sleep(10)
+            sent.append(data["type"])
+
+        server._send_to_client = send
+        server.wallpaper_clients[slow] = True
+        server.clients.add(overlay)
+        with patch.object(animation_server, "WALLPAPER_SEND_TIMEOUT", 0.05):
+            await asyncio.wait_for(server._broadcast({"type": "state_change", "state": "listening"}), timeout=2)
+        assert sent == ["state_change"]
+        assert slow not in server.wallpaper_clients
+
     async def test_handle_client_connection(self):
         """Test client connection handling."""
         server = animation_server.AnimationServer()

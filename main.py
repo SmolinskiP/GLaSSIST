@@ -573,6 +573,7 @@ class HAAssistApp:
         self._overlay = (theme, size)
         self._scale_canvas = configure_classic_size(self.window, theme, size)
         if self.is_windows:
+            self._overlay_loaded = False
             self.window.events.loaded += self._sync_windows_overlay_visibility
 
         logger.info(f"Webview window configured ({window_width}x{window_height}, hidden from taskbar)")
@@ -580,7 +581,11 @@ class HAAssistApp:
 
     def _sync_windows_overlay_visibility(self, _visible=None):
         """Sync the native overlay on animation state changes and page load."""
-        if self.window and (_visible is None or self.window.events.loaded.is_set()):
+        # pywebview can run the loaded handler before events.loaded is set, so the load
+        # handler marks the page ready itself before its first sync.
+        if _visible is None:
+            self._overlay_loaded = True
+        if self.window and getattr(self, "_overlay_loaded", False):
             set_windows_overlay_visible(
                 self.window, lambda: self.animation_server.current_state != "hidden",
             )
