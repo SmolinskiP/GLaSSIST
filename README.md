@@ -128,6 +128,8 @@ on your desktop wallpaper, on both, or nowhere. The wallpaper option works with
 [Hestia](https://github.com/SmolinskiP/hestia), a Home Assistant wallpaper for Wallpaper Engine,
 which shows the animation full screen with the reply as text. Changing the output needs a restart.
 
+![GLaSSIST on the Hestia wallpaper](docs/hestia-wallpaper.gif)
+
 ![GLaSSIST animation themes](docs/themes.gif)
 
 ### Wake-word models
