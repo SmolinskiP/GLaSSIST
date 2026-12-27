@@ -1,4 +1,6 @@
-# ![blur](https://capsule-render.vercel.app/api?type=blur&height=300&color=gradient&text=GLaSSIST&strokeWidth=2&section=footer&reversal=true&fontAlign=50&stroke=E0E0E0&fontSize=55&textBg=false)
+<h1 align="center">
+  <img src="docs/eye.webp" alt="GLaSSIST" width="400">
+</h1>
 
 GLaSSIST turns a Windows or Linux computer into a desktop voice satellite for
 [Home Assistant](https://www.home-assistant.io/voice_control/) — because clicking through six
@@ -33,7 +35,7 @@ mode: separate microphone/speaker pairs and one active conversation at a time.
 - **Practical controls** — selectable audio devices, feedback sounds, pipelines, and media-player volume management
 
 <div align="center">
-  <img src="docs/eye.gif" alt="GLaSSIST Eye animation theme" width="300">
+  <img src="docs/constellation.webp" alt="GLaSSIST Constellation animation theme" width="300">
 </div>
 
 ## For users
