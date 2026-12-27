@@ -17,6 +17,8 @@ Features enabled via feature flags:
   - START_CONVERSATION: conversation mode (continue listening after TTS)
   - TIMERS: timer events from HA
 
+A media_player entity lets HA use GLaSSIST as a speaker (satellite_media_player.py).
+
 Adapted from linux-voice-assistant/satellite.py
 (https://github.com/OHF-Voice/linux-voice-assistant)
 """
@@ -38,7 +40,9 @@ from aioesphomeapi.api_pb2 import (  # type: ignore[attr-defined]
     DeviceInfoResponse,
     ListEntitiesDoneResponse,
     ListEntitiesRequest,
+    MediaPlayerCommandRequest,
     SubscribeHomeAssistantStatesRequest,
+    SubscribeStatesRequest,
     VoiceAssistantAnnounceFinished,
     VoiceAssistantAnnounceRequest,
     VoiceAssistantAudio,
@@ -62,6 +66,8 @@ import ai_errors
 import utils
 from esphome_server import ESPhomeAPIServer
 from media_ducking import media_ducker
+from satellite_media_player import SatelliteMediaPlayer
+from speech_filters import NoiseGate, SpeechStartDetector
 
 PROTO_TO_MESSAGE_TYPE = {v: k for k, v in MESSAGE_TYPE_TO_PROTO.items()}
 
@@ -70,6 +76,8 @@ _LOGGER = logging.getLogger(__name__)
 TIMER_SOUND_PATH = "sound/timer_finished.wav"
 MDNS_RETRY_SECONDS = 30
 ERROR_SPEECH_TIMEOUT = 10
+# The microphone can hear the activation sound at the start of a run.
+ACTIVATION_SOUND_SECONDS = 1.0
 
 
 def _generate_timer_beep(path: str) -> None:
@@ -177,6 +185,8 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
     Audio chunks are fed via handle_audio(). Wake word triggers are sent via wakeup().
     """
 
+    exposes_media_player = True
+
     def __init__(
         self,
         device_name: str,
@@ -186,6 +196,7 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
         on_tts_finished: callable,
         pipeline_id: Optional[str] = None,
         feedback_enabled: bool = True,
+        media_player: Optional[SatelliteMediaPlayer] = None,
     ) -> None:
         super().__init__(device_name)
 
@@ -196,6 +207,7 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
         self._on_tts_finished = on_tts_finished  # callback() — called when TTS done
         self._pipeline_id = pipeline_id
         self._feedback_enabled = feedback_enabled
+        self._media_player = media_player or SatelliteMediaPlayer()
         # Refresh per run, not on every mic_needed poll from the audio thread.
         self._continue_on_question = utils.get_env_bool("HA_CONTINUE_ON_QUESTION", False)
 
@@ -217,6 +229,9 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
         self._timer_active = False
         self._speech_end_handled = False
         self._known_timer_ids: Set[str] = set()  # timers started in this session
+        self._noise_gate: Optional[NoiseGate] = None
+        self._speech_start: Optional[SpeechStartDetector] = None
+        self._no_speech_timer: Optional[asyncio.TimerHandle] = None
 
         self._loop: Optional[asyncio.AbstractEventLoop] = None
 
@@ -250,6 +265,11 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
         """Feed a microphone audio chunk — called from audio capture thread."""
         if not self._is_streaming_audio:
             return
+        gate, speech_start = self._noise_gate, self._speech_start
+        if gate is not None:
+            audio_chunk = gate.process(audio_chunk)
+        if speech_start is not None:
+            speech_start.process(audio_chunk)
         self.send_messages([VoiceAssistantAudio(data=audio_chunk)])
 
     def wakeup(self) -> None:
@@ -286,6 +306,7 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
         if not self._pipeline_active and self._playback_cancel is None:
             return False
 
+        self._stop_no_speech_timer()
         if self._pipeline_active:
             self.send_messages([VoiceAssistantRequest(start=False)])
             self._ignore_cancelled_events = True
@@ -311,6 +332,8 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
             self._release_block()
             if self._timer_active:
                 self._play_timer_sound()
+            elif self._feedback_enabled:
+                utils.play_feedback_sound("deactivation")
         return True
 
     # -------------------------------------------------------------------------
@@ -344,10 +367,20 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
             yield from self._respond_device_info()
 
         elif isinstance(msg, ListEntitiesRequest):
+            if self.exposes_media_player:
+                yield self._media_player.describe()
             yield ListEntitiesDoneResponse()
 
+        elif isinstance(msg, SubscribeStatesRequest):
+            if self.exposes_media_player:
+                yield self._media_player.state()
+
+        elif isinstance(msg, MediaPlayerCommandRequest):
+            if self.exposes_media_player:
+                self._media_player.handle_command(msg, self._loop)
+
         elif isinstance(msg, SubscribeHomeAssistantStatesRequest):
-            pass  # No entities to report state for
+            pass  # GLaSSIST needs no states from Home Assistant
 
         elif isinstance(msg, VoiceAssistantConfigurationRequest):
             yield VoiceAssistantConfigurationResponse(
@@ -381,6 +414,17 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
             if event_type != VoiceAssistantEventType.VOICE_ASSISTANT_RUN_START or not self._pipeline_active:
                 return
             self._ignore_cancelled_events = False
+
+        if event_type == VoiceAssistantEventType.VOICE_ASSISTANT_STT_START:
+            self._start_no_speech_timer()
+        elif event_type in (
+            VoiceAssistantEventType.VOICE_ASSISTANT_STT_VAD_START,
+            VoiceAssistantEventType.VOICE_ASSISTANT_STT_VAD_END,
+            VoiceAssistantEventType.VOICE_ASSISTANT_STT_END,
+            VoiceAssistantEventType.VOICE_ASSISTANT_RUN_END,
+            VoiceAssistantEventType.VOICE_ASSISTANT_ERROR,
+        ):
+            self._stop_no_speech_timer()
 
         if event_type == VoiceAssistantEventType.VOICE_ASSISTANT_RUN_START:
             self._tts_url = data.get("url")
@@ -505,6 +549,7 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
             if hasattr(request, "pipeline_id"):
                 request.pipeline_id = self._pipeline_id
 
+        self._prepare_audio_filters()
         self._pipeline_active = True
         self._block_wake_words = True
         self._is_streaming_audio = True
@@ -528,6 +573,36 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
             utils.play_feedback_sound("activation")
         self._set_animation("listening")
         _LOGGER.info("Pipeline run started")
+
+    def _prepare_audio_filters(self) -> None:
+        rate = utils.get_capture_sample_rate()
+        self._noise_gate = self._speech_start = None
+        plays_sound = self._feedback_enabled and utils.get_env_bool("HA_SOUND_FEEDBACK", True)
+        skip = ACTIVATION_SOUND_SECONDS if plays_sound else 0
+        if utils.get_env_bool("HA_NOISE_GATE_ENABLED", False):
+            self._noise_gate = NoiseGate(
+                rate, utils.get_env("HA_NOISE_GATE_THRESHOLD_DB", 10, float),
+                utils.get_env("HA_NOISE_GATE_HOLD_MS", 600, int), skip)
+        self._no_speech_timeout = utils.get_env("HA_NO_SPEECH_TIMEOUT", 0, float)
+        if self._no_speech_timeout > 0:
+            # Home Assistant reports the start of speech only when it runs the speech detection itself.
+            self._speech_start = SpeechStartDetector(rate, utils.get_env("HA_VAD_MODE", 3, int), skip)
+
+    def _start_no_speech_timer(self) -> None:
+        self._stop_no_speech_timer()
+        if self._speech_start is not None and self._loop is not None:
+            self._no_speech_timer = self._loop.call_later(self._no_speech_timeout, self._no_speech_expired)
+
+    def _stop_no_speech_timer(self) -> None:
+        if self._no_speech_timer is not None:
+            self._no_speech_timer.cancel()
+            self._no_speech_timer = None
+
+    def _no_speech_expired(self) -> None:
+        self._no_speech_timer = None
+        if self._is_streaming_audio and not self._speech_start.detected:
+            _LOGGER.info("Nobody spoke for %g s — ending the interaction", self._no_speech_timeout)
+            self.cancel_interaction()
 
     def _send_end_of_stream(self) -> None:
         try:
@@ -623,7 +698,8 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
                     return
                 self._tts_finished_on_loop()
                 return
-            self._on_tts_url(url, done_callback=finished, cancel_event=cancel_event, streaming=streaming)
+            self._on_tts_url(url, done_callback=finished, cancel_event=cancel_event, streaming=streaming,
+                             volume=self._media_player.gain)
 
         def finished(success=True):
             if self._loop is not None:
@@ -709,7 +785,7 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
         def _loop_sound():
             if not self._timer_active:
                 return
-            self._on_tts_url(sound_path, done_callback=_check_repeat)
+            self._on_tts_url(sound_path, done_callback=_check_repeat, volume=self._media_player.gain)
 
         def _check_repeat(_success=True):
             if not self._timer_active:
@@ -774,12 +850,19 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
     # asyncio.Protocol overrides
     # -------------------------------------------------------------------------
 
+    def _send_media_state(self) -> None:
+        self.send_messages([self._media_player.state()])
+
+    def _voice_active(self) -> bool:
+        return self._pipeline_active or self._playback_cancel is not None
+
     def connection_made(self, transport) -> None:
         super().connection_made(transport)
         try:
             self._loop = asyncio.get_running_loop()
         except RuntimeError:
             self._loop = None
+        self._media_player.add_listener(self._send_media_state, self._voice_active)
         if self._animation_server:
             try:
                 self._animation_server.show_success("Connected to Home Assistant", duration=2.0)
@@ -788,6 +871,8 @@ class VoiceSatelliteProtocol(ESPhomeAPIServer):
 
     def connection_lost(self, exc) -> None:
         super().connection_lost(exc)
+        self._stop_no_speech_timer()
+        self._media_player.remove_listener(self._send_media_state)
         if self._playback_cancel:
             self._playback_cancel.set()
             self._playback_cancel = None
@@ -841,6 +926,7 @@ class SatelliteServer:
         self._mac_address = mac_address or utils.get_env("DEVICE_MAC", "") or _make_mac_address()
         self._protocol_factory = protocol_factory or VoiceSatelliteProtocol
 
+        self._media_player = SatelliteMediaPlayer()
         self._server = None
         self._protocol: Optional[VoiceSatelliteProtocol] = None
         self._zeroconf = None
@@ -855,6 +941,7 @@ class SatelliteServer:
             on_tts_url=self._on_tts_url,
             on_tts_finished=self._on_tts_finished,
             pipeline_id=self._pipeline_id,
+            media_player=self._media_player,
         )
         self._protocol = protocol
         return protocol

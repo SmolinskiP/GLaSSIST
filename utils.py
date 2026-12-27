@@ -229,6 +229,18 @@ def get_output_sample_rate():
         return None
     return output_rate
 
+def get_output_format():
+    """Return (sample rate, channels) that suit the selected output device."""
+    rate, channels = 48000, 2
+    try:
+        device = sd.query_devices(get_output_device_index(), 'output')
+        rate = int(device['default_samplerate'])
+        channels = min(2, device['max_output_channels'])
+    except Exception as e:
+        logger.warning(f"Cannot read the output device format: {e}")
+    return get_output_sample_rate() or rate, channels
+
+
 def normalize_audio_device_name(value):
     """Repair PortAudio UTF-8 names misdecoded by Windows legacy code pages.
 
@@ -411,6 +423,7 @@ class _ByteFeeder:
     """Pull-based reader over an iterator of byte chunks (blocking)."""
 
     _END = object()
+    _MAX_CHUNKS = 8192      # 8 MB; long media must not be downloaded into memory at once
 
     def __init__(self, chunks, cancel_event=None):
         self._buf = bytearray()
@@ -418,20 +431,33 @@ class _ByteFeeder:
         self._cancel_event = cancel_event
         # A stalled server would block next() until the read timeout; reading
         # in another thread lets a cancel stop playback right away.
-        self._chunks = queue.Queue()
+        self._chunks = queue.Queue(self._MAX_CHUNKS)
+        self._closed = False
         threading.Thread(target=self._pump, args=(chunks,), daemon=True,
                          name='tts-stream-reader').start()
 
     def _pump(self, chunks):
         try:
             for chunk in chunks:
-                if self._cancel_event is not None and self._cancel_event.is_set():
+                if not self._put(chunk):
                     break
-                self._chunks.put(chunk)
         except Exception as e:
-            self._chunks.put(e)
+            self._put(e)
         finally:
-            self._chunks.put(self._END)
+            self._put(self._END)
+
+    def _put(self, item):
+        """Wait for space in the queue; False once nobody reads it anymore."""
+        while not (self._closed or (self._cancel_event is not None and self._cancel_event.is_set())):
+            try:
+                self._chunks.put(item, timeout=0.1)
+                return True
+            except queue.Full:
+                continue
+        return False
+
+    def close(self):
+        self._closed = True
 
     def _fill(self, n):
         while len(self._buf) < n and not self._eof:
@@ -559,7 +585,8 @@ def _iter_pcm_blocks(feeder, fmt, target_rate):
             pass
 
 
-def _play_stream_from_url(full_url, animation_server, output_device_index, logger, cancel_event):
+def _play_stream_from_url(full_url, animation_server, output_device_index, logger, cancel_event,
+                          volume=None, any_rate=False):
     """Download and play TTS audio at the same time. Returns True on success.
 
     Raises _StreamingNotPossible if nothing has been played yet, so the caller
@@ -574,6 +601,7 @@ def _play_stream_from_url(full_url, animation_server, output_device_index, logge
         response.close()
         raise _StreamingNotPossible(f'HTTP {response.status_code}')
 
+    feeder = None
     try:
         try:
             feeder = _ByteFeeder(iter(response.iter_content(chunk_size=1024)), cancel_event)
@@ -603,7 +631,7 @@ def _play_stream_from_url(full_url, animation_server, output_device_index, logge
                 if cancel_event is not None and cancel_event.is_set():
                     return False
                 if stream is None:
-                    if configured_rate and rate != configured_rate:
+                    if configured_rate and rate != configured_rate and not any_rate:
                         raise _StreamingNotPossible(
                             f'WAV rate {rate} differs from configured output rate')
                     stream = sd.OutputStream(device=output_device_index,
@@ -616,7 +644,7 @@ def _play_stream_from_url(full_url, animation_server, output_device_index, logge
                 if animation_server is not None:
                     mono = block[:, 0] if block.ndim > 1 else block
                     _send_fft_to_animation(mono, animation_server)
-                stream.write(block)
+                stream.write(_apply_volume(block, volume))
         except _StreamingNotPossible:
             if played:
                 logger.warning("Streaming TTS failed after playback started", exc_info=True)
@@ -644,6 +672,8 @@ def _play_stream_from_url(full_url, animation_server, output_device_index, logge
         logger.info(f"Streaming TTS: finished after {time.perf_counter() - t0:.2f}s")
         return True
     finally:
+        if feeder is not None:
+            feeder.close()
         if cancel_event is not None and cancel_event.is_set():
             # close() waits for the reader thread's pending read, which can
             # last until the read timeout when the server stalls.
@@ -651,12 +681,21 @@ def _play_stream_from_url(full_url, animation_server, output_device_index, logge
         else:
             response.close()
 
+def _apply_volume(data, volume):
+    """Scale samples by volume(), a callable so it can change during playback."""
+    gain = 1.0 if volume is None else volume()
+    return data if gain == 1.0 else (data * gain).astype(data.dtype)
+
+
 def play_audio_from_url(url, host, animation_server=None, done_callback=None,
-                        output_device_index=None, *, streaming=False, cancel_event=None):
+                        output_device_index=None, *, streaming=False, cancel_event=None,
+                        volume=None, stream_only=False):
     """
     Play audio from given URL using sounddevice and soundfile.
     Optionally send FFT data to animation server during playback.
     done_callback is called when playback finishes (used by ESPHome satellite mode).
+    volume is a callable returning the gain (0-1). stream_only never falls back to a full
+    download, which would not end for internet radio.
     """
     logger = setup_logger()
     
@@ -687,15 +726,19 @@ def play_audio_from_url(url, host, animation_server=None, done_callback=None,
             else:
                 full_url = url
 
-            if streaming and get_env_bool('HA_TTS_STREAMING', True):
+            if stream_only or (streaming and get_env_bool('HA_TTS_STREAMING', True)):
                 stream_device = output_device_index
                 if stream_device is None:
                     stream_device = get_output_device_index()
                 try:
                     return _play_stream_from_url(
-                        full_url, animation_server, stream_device, logger, cancel_event)
+                        full_url, animation_server, stream_device, logger, cancel_event,
+                        volume, any_rate=stream_only)
                 except _StreamingNotPossible as e:
                     if cancel_event is not None and cancel_event.is_set():
+                        return False
+                    if stream_only:
+                        logger.error(f"Cannot play media: {e}")
                         return False
                     logger.warning(f"Streaming TTS not possible ({e}); "
                                    f"falling back to full download")
@@ -724,7 +767,8 @@ def play_audio_from_url(url, host, animation_server=None, done_callback=None,
             samplerate = output_sample_rate
         if cancel_event is not None:
             return _play_cancellable_audio(
-                data, samplerate, animation_server, output_device_index, cancel_event)
+                data, samplerate, animation_server, output_device_index, cancel_event, volume)
+        data = _apply_volume(data, volume)
         if explicit_output:
             # A dedicated stream avoids sounddevice.play's process-global stream,
             # which can interrupt another room or a feedback sound.
@@ -764,7 +808,7 @@ def play_audio_from_url(url, host, animation_server=None, done_callback=None,
                 logger.error(f"done_callback error: {e}")
 
 
-def _play_cancellable_audio(data, samplerate, animation_server, device, cancel_event):
+def _play_cancellable_audio(data, samplerate, animation_server, device, cancel_event, volume=None):
     """Play on a dedicated stream so cancelling TTS doesn't stop other audio."""
     if cancel_event.is_set():
         return False
@@ -776,7 +820,7 @@ def _play_cancellable_audio(data, samplerate, animation_server, device, cancel_e
             if cancel_event.is_set():
                 break
             block = data[start:start + block_frames]
-            output.write(block.astype(np.float32))
+            output.write(_apply_volume(block.astype(np.float32), volume))
             if animation_server is not None and not cancel_event.is_set():
                 mono = block.mean(axis=1) if block.ndim == 2 else block
                 _send_fft_to_animation((np.clip(mono, -1, 1) * 32767).astype(np.int16), animation_server)

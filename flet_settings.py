@@ -141,6 +141,9 @@ class FletSettingsApp:
             'HA_PROCESSING_SOUND': utils.get_env('HA_PROCESSING_SOUND', 'false'),
             'HA_PROCESSING_SOUND_START': utils.get_env('HA_PROCESSING_SOUND_START', 'stt_vad_end').lower(),
             'HA_TTS_STREAMING': utils.get_env_bool('HA_TTS_STREAMING', True),
+            'HA_NO_SPEECH_TIMEOUT': utils.get_env('HA_NO_SPEECH_TIMEOUT', 0, float),
+            'HA_NOISE_GATE_ENABLED': utils.get_env_bool('HA_NOISE_GATE_ENABLED', False),
+            'HA_NOISE_GATE_THRESHOLD_DB': utils.get_env('HA_NOISE_GATE_THRESHOLD_DB', 10, float),
             'HA_SOUND_ACTIVATION': utils.get_env('HA_SOUND_ACTIVATION', 'activation.wav'),
             'HA_SOUND_DEACTIVATION': utils.get_env('HA_SOUND_DEACTIVATION', 'deactivation.wav'),
             'HA_SOUND_PROCESSING': utils.get_env('HA_SOUND_PROCESSING', 'processing.wav'),
@@ -638,6 +641,31 @@ class FletSettingsApp:
         
         self.silence_value_text = ft.Text(f"Current: {current_settings['HA_SILENCE_THRESHOLD_SEC']:.1f}s", size=14)
         
+        self.no_speech_slider = ft.Slider(
+            min=0, max=15, divisions=15,
+            value=max(0, min(15, current_settings['HA_NO_SPEECH_TIMEOUT'])),
+            label="{value}s",
+            on_change=self._on_no_speech_change,
+            active_color=ft.Colors.ORANGE_600
+        )
+        self.no_speech_value_text = ft.Text(
+            self._format_no_speech_timeout(current_settings['HA_NO_SPEECH_TIMEOUT']), size=14)
+        self.noise_gate_switch = ft.Switch(
+            label="Ignore sounds much quieter than your voice (ESPHome)",
+            tooltip="Helps when a TV in the background keeps Home Assistant listening.",
+            value=current_settings['HA_NOISE_GATE_ENABLED'],
+            active_color=ft.Colors.ORANGE_600,
+            on_change=self._on_esphome_audio_setting_changed,
+        )
+        self.noise_gate_slider = ft.Slider(
+            min=4, max=20, divisions=16,
+            value=max(4, min(20, current_settings['HA_NOISE_GATE_THRESHOLD_DB'])),
+            label="{value} dB",
+            on_change=self._on_noise_gate_change,
+            active_color=ft.Colors.ORANGE_600
+        )
+        self.noise_gate_value_text = ft.Text(f"Current: {self.noise_gate_slider.value:.0f} dB", size=14)
+
         # Microphone dropdown
         self.microphone_dropdown = ft.Dropdown(
             label="Microphone Device",
@@ -757,6 +785,16 @@ class FletSettingsApp:
                             self.silence_slider,
                             self.silence_value_text,
                             ft.Text("How long to wait for silence before ending recording",
+                                   size=12, color=ft.Colors.GREY_600),
+                            ft.Container(height=15),
+                            ft.Text("Stop listening if nobody speaks (ESPHome):", size=14, weight=ft.FontWeight.W_500),
+                            self.no_speech_slider,
+                            self.no_speech_value_text,
+                            ft.Container(height=15),
+                            self.noise_gate_switch,
+                            self.noise_gate_slider,
+                            self.noise_gate_value_text,
+                            ft.Text("How much quieter than your voice a sound must be to be ignored",
                                    size=12, color=ft.Colors.GREY_600)
                         ]),
                         padding=20
@@ -1481,6 +1519,17 @@ class FletSettingsApp:
         self.silence_value_text.value = f"Current: {e.control.value:.1f}s"
         self.page.update()
 
+    def _format_no_speech_timeout(self, value):
+        return f"Current: {value:.0f}s" if value > 0 else "Current: Off (Home Assistant decides)"
+
+    def _on_no_speech_change(self, e):
+        self.no_speech_value_text.value = self._format_no_speech_timeout(e.control.value)
+        self.page.update()
+
+    def _on_noise_gate_change(self, e):
+        self.noise_gate_value_text.value = f"Current: {e.control.value:.0f} dB"
+        self.page.update()
+
     def _format_conversation_timeout(self, value):
         value = int(value)
         if value <= 0:
@@ -1515,6 +1564,9 @@ class FletSettingsApp:
         esphome = self.connection_mode_dropdown.value == "esphome"
         self.processing_sound_start_dropdown.disabled = not (esphome and self.processing_sound_switch.value)
         self.tts_streaming_switch.disabled = not esphome
+        self.no_speech_slider.disabled = not esphome
+        self.noise_gate_switch.disabled = not esphome
+        self.noise_gate_slider.disabled = not (esphome and self.noise_gate_switch.value)
         self.wake_word_interrupt_switch.disabled = not (esphome and self.wake_word_enabled.value)
         
     async def _toggle_wake_word_controls(self):
@@ -2306,6 +2358,9 @@ class FletSettingsApp:
                 'HA_PROCESSING_SOUND': 'true' if self.processing_sound_switch.value else 'false',
                 'HA_PROCESSING_SOUND_START': self.processing_sound_start_dropdown.value or 'stt_vad_end',
                 'HA_TTS_STREAMING': 'true' if self.tts_streaming_switch.value else 'false',
+                'HA_NO_SPEECH_TIMEOUT': str(round(self.no_speech_slider.value)),
+                'HA_NOISE_GATE_ENABLED': 'true' if self.noise_gate_switch.value else 'false',
+                'HA_NOISE_GATE_THRESHOLD_DB': str(round(self.noise_gate_slider.value)),
                 'HA_SOUND_ACTIVATION': self.activation_sound_dropdown.value or 'activation.wav',
                 'HA_SOUND_DEACTIVATION': self.deactivation_sound_dropdown.value or 'deactivation.wav',
                 'HA_SOUND_PROCESSING': self.processing_sound_dropdown.value or 'processing.wav',
@@ -2324,6 +2379,7 @@ class FletSettingsApp:
                 # Preserved settings
                 'HA_CHANNELS': utils.get_env('HA_CHANNELS', '1'),
                 'HA_PADDING_MS': utils.get_env('HA_PADDING_MS', '300'),
+                'HA_NOISE_GATE_HOLD_MS': utils.get_env('HA_NOISE_GATE_HOLD_MS', '600'),
                 
                 # Wake word settings
                 'HA_WAKE_WORD_ENABLED': 'true' if self.wake_word_enabled.value else 'false',
@@ -2440,6 +2496,9 @@ class FletSettingsApp:
             env_content += f"HA_PROCESSING_SOUND={settings['HA_PROCESSING_SOUND']}\n"
             env_content += f"HA_PROCESSING_SOUND_START={settings.get('HA_PROCESSING_SOUND_START', 'stt_vad_end')}\n"
             env_content += f"HA_TTS_STREAMING={settings.get('HA_TTS_STREAMING', 'true')}\n"
+            for key, default in (('HA_NO_SPEECH_TIMEOUT', '0'), ('HA_NOISE_GATE_ENABLED', 'false'),
+                                 ('HA_NOISE_GATE_THRESHOLD_DB', '10'), ('HA_NOISE_GATE_HOLD_MS', '600')):
+                env_content += f"{key}={settings.get(key, default)}\n"
             env_content += f"HA_SOUND_ACTIVATION={settings['HA_SOUND_ACTIVATION']}\n"
             env_content += f"HA_SOUND_DEACTIVATION={settings['HA_SOUND_DEACTIVATION']}\n"
             env_content += f"HA_SOUND_PROCESSING={settings['HA_SOUND_PROCESSING']}\n"

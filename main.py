@@ -889,6 +889,9 @@ class HAAssistApp:
         except asyncio.CancelledError:
             logger.info("Voice interaction cancelled")
             self.animation_server.change_state("hidden")
+            if cancel_event is not None and cancel_event.is_set():
+                utils.processing_sound_loop.stop()     # it would cut the sound off in finally
+                utils.play_feedback_sound("deactivation")
             raise
         except asyncio.TimeoutError:
             logger.error("Timeout during voice command processing")

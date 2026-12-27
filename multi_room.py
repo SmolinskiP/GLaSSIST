@@ -110,6 +110,8 @@ def room_protocol_factory(gate):
     from aioesphomeapi.model import VoiceAssistantEventType, VoiceAssistantFeature
 
     class RoomProtocol(VoiceSatelliteProtocol):
+        exposes_media_player = False
+
         def __init__(self, **kwargs):
             super().__init__(**kwargs, feedback_enabled=False)
             self._watchdog = None

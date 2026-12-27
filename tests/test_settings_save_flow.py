@@ -117,9 +117,10 @@ def test_save_button_writes_rooms_or_reports_disk_error(
     app.tts_streaming_switch = ft.Switch(value=False)
     app.wake_word_interrupt_switch = ft.Switch(value=True)
     app.mic_on_demand_switch = ft.Switch(value=True)
+    app.noise_gate_switch = ft.Switch(value=True)
     for name, value in {'silence_slider': 0.8, 'vad_slider': 3, 'wake_threshold_slider': 0.5,
                         'vad_threshold_slider': 0.3, 'target_volume_slider': 0.3,
-                        'conversation_timeout_slider': 300, 'animation_size_slider': 65}.items():
+                        'conversation_timeout_slider': 300, 'no_speech_slider': 5, 'noise_gate_slider': 8, 'animation_size_slider': 65}.items():
         setattr(app, name, SimpleNamespace(value=value))
     app.save_detections_switch.value = True
     app.selected_models_column = ft.Column()
@@ -147,6 +148,10 @@ def test_save_button_writes_rooms_or_reports_disk_error(
     assert reopened['HA_PROCESSING_SOUND_START'] == 'stt_end'
     assert reopened['HA_TTS_STREAMING'] is False
     assert reopened['HA_WAKE_WORD_INTERRUPT'] is True
+    assert reopened['HA_NO_SPEECH_TIMEOUT'] == 5
+    assert reopened['HA_NOISE_GATE_ENABLED'] is True
+    assert reopened['HA_NOISE_GATE_THRESHOLD_DB'] == 8
+    assert values['HA_NOISE_GATE_HOLD_MS'] == '600'
     assert json.loads(values['HA_ROOMS']) == [room]
     assert values['HA_LANGUAGE'] == 'pl'
     assert values['HA_ANIMATION_THEME'] == reopened['HA_ANIMATION_THEME'] == 'hud'
@@ -180,12 +185,15 @@ def test_esphome_controls_follow_mode_and_parent_switches():
 
     assert app.processing_sound_start_dropdown.disabled
     assert app.tts_streaming_switch.disabled
+    assert app.no_speech_slider.disabled and app.noise_gate_switch.disabled
     assert app.wake_word_interrupt_switch.disabled
     assert not app.mic_on_demand_switch.disabled
 
     app.connection_mode_dropdown.value = "esphome"
     app._on_esphome_audio_setting_changed(None)
     assert not app.tts_streaming_switch.disabled
+    assert not app.no_speech_slider.disabled and not app.noise_gate_switch.disabled
+    assert app.noise_gate_slider.disabled
     assert app.processing_sound_start_dropdown.disabled
     assert app.wake_word_interrupt_switch.disabled
 
