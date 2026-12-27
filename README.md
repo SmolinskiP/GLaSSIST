@@ -26,13 +26,14 @@ mode: separate microphone/speaker pairs and one active conversation at a time.
 - **Home Assistant Assist** — local microphone capture and speaker playback, without dedicated hardware
 - **Any Assist conversation agent** — local Ollama, cloud-based Claude or GPT, and whatever HA supports next
 - **ESPHome Satellite mode** — timers and conversation follow-up instead of one command and awkward silence
+- **Speaker for Home Assistant** — a `media_player` entity in ESPHome mode for alarms, TTS, and other media
 - **Flexible activation** — wake word, configurable hotkey, or system tray
 - **WebRTC VAD** — detects when you stop speaking without reacting to every fridge beep
 - **Three.js overlay** — animated audio feedback and optional response text, because a static circle was too easy
 - **Practical controls** — selectable audio devices, feedback sounds, pipelines, and media-player volume management
 
 <div align="center">
-  <img src="https://github.com/user-attachments/assets/23c012ed-11c0-4f3b-9eef-b9fa16071e13" alt="Alt text" width="300">
+  <img src="docs/eye.gif" alt="GLaSSIST Eye animation theme" width="300">
 </div>
 
 ## For users
@@ -217,6 +218,10 @@ connection modes, reconfiguring ESPHome devices or rooms, changing microphone ca
 or wake-word models, enabling or disabling animations, changing the animation port, and logging.
 Editing `.env` manually does not trigger a full reload.
 
+ESPHome mode has two optional listening settings, both off by default, in the **Voice Activity
+Detection** section of Settings: stop listening when nobody starts speaking, and ignore sounds much
+quieter than your voice, such as a TV in the background.
+
 ### Languages
 
 The Settings window, tray menu and on-screen status messages can be translated. Pick the language in
@@ -253,6 +258,7 @@ See [`tests/README.md`](tests/README.md) for the complete test-runner reference.
 - `main.py` — application lifecycle, tray integration, activation, and component orchestration
 - `client.py` — Home Assistant WebSocket API and Assist pipeline communication
 - `satellite_protocol.py` — ESPHome voice-satellite protocol, timers, and conversation follow-up
+- `satellite_media_player.py`, `speech_filters.py` — ESPHome speaker entity and microphone filters
 - `audio.py`, `vad.py`, `wake_word_detector.py` — capture, speech detection, and wake words
 - `animation_server.py`, `frontend/` — overlay state, audio data, and Three.js visualization
 - `flet_settings.py` — the settings interface and configuration persistence
@@ -292,6 +298,10 @@ GLaSSIST is available under the [MIT License](LICENSE).
 
 If GLaSSIST helped you and you want to support its development:
 [☕ Buy me a coffee](https://buymeacoffee.com/smolinskip)
+
+## ⭐ Star History
+
+[![Star History Chart](https://api.star-history.com/svg?repos=SmolinskiP/GLaSSIST&type=Date)](https://star-history.com/#SmolinskiP/GLaSSIST&Date)
 
 ---
 
