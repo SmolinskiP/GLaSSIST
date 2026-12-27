@@ -1,3 +1,16 @@
+## 🔈 GLaSSIST 3.14.0 — Your PC is now a Home Assistant speaker
+
+### ✨ New features
+
+- **GLaSSIST is now a speaker in Home Assistant (ESPHome mode).** You get a `media_player` entity, so alarms, TTS and automations can play straight on your PC. It supports play, stop, volume and mute. Announcements play over the music, and the music goes quieter while you talk to the assistant. The volume also applies to spoken replies and the timer sound, and goes back to 100% after restarting GLaSSIST. Not available in multi-room mode. (#81)
+- **Stop listening when nobody speaks (ESPHome mode).** Set 1–15 seconds in the Voice Activity Detection section of Settings, and GLaSSIST closes the microphone if nobody starts talking. Off by default. (#80)
+- **Ignore the TV in the background (ESPHome mode, experimental).** An optional filter silences sounds much quieter than your voice, so Home Assistant should notice sooner that you stopped talking. Off by default, with an adjustable threshold in the same section. I haven't tested it with a real TV yet, so let me know how it works for you. (#77)
+
+### 🐛 Bug fixes
+
+- **Streamed replies start without the MP3 delay (ESPHome mode).** Home Assistant now sends replies as WAV, so the first sentence no longer waits for the next one. Very short sentences can still be delayed a bit on the Home Assistant side. Multi-room mode still uses the old format. (#79)
+- **Cancelling with the hotkey plays the deactivation sound**, so you can hear that the microphone closed. (#78)
+
 ## 🖼️ GLaSSIST 3.13.0 — On your wallpaper, and no more restarts
 
 ### ✨ New features
